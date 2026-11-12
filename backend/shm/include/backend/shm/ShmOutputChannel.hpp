@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/channel/IOutputChannel.hpp"
+#include "common/net/FlowController.hpp"
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -27,8 +28,10 @@ public:
 
     using ::Backend::IOutputChannel::send;
     using ::Backend::IOutputChannel::sendBatch;
+    using ::Backend::IOutputChannel::sendWithStatus;
 
     bool send(Common::Compat::span<const std::byte> message) override;
+    ::Backend::ChannelSendStatus sendWithStatus(Common::Compat::span<const std::byte> message) override;
     std::size_t sendBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages) override;
 
     /**
@@ -39,6 +42,7 @@ public:
 private:
     std::string m_destPath;
     std::unique_ptr<ShmRingBuffer> m_ring;
+    std::unique_ptr<Common::Net::FlowController> m_flowController;
     std::atomic<std::uint64_t> m_backpressureTimeoutCount { 0 };
 };
 

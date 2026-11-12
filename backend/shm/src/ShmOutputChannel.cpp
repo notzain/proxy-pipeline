@@ -29,6 +29,7 @@ ShmOutputChannel::ShmOutputChannel(std::string name, std::string destPath, std::
     : ::Backend::IOutputChannel(std::move(name))
     , m_destPath(std::move(destPath))
     , m_ring(std::make_unique<ShmRingBuffer>(m_destPath, capacity))
+    , m_flowController(std::make_unique<Common::Net::FlowController>(capacity))
 {
 }
 
@@ -39,10 +40,10 @@ bool ShmOutputChannel::isValid() const noexcept
     return m_ring && m_ring->isValid();
 }
 
-bool ShmOutputChannel::send(Common::Compat::span<const std::byte> message)
+::Backend::ChannelSendStatus ShmOutputChannel::sendWithStatus(Common::Compat::span<const std::byte> message)
 {
     if (!isValid() || message.size() > ShmRingBuffer::MaxPayloadBytes) {
-        return false;
+        return ::Backend::ChannelSendStatus::FatalError;
     }
 
     bool wasEmpty = false;
@@ -50,10 +51,13 @@ bool ShmOutputChannel::send(Common::Compat::span<const std::byte> message)
         if (wasEmpty) {
             ShmSignaler::notifyOne(m_ring->notEmptySync());
         }
-        return true;
+        if (m_flowController && m_flowController->update(m_ring->size())) {
+            return ::Backend::ChannelSendStatus::HighWatermarkReached;
+        }
+        return ::Backend::ChannelSendStatus::Success;
     }
 
-    // Adaptive backpressure: spin, then yield, then wait on notFullSync
+    // Adaptive backpressure retry loop
     auto start = std::chrono::steady_clock::now();
     constexpr auto timeout = std::chrono::seconds(2);
 
@@ -70,7 +74,10 @@ bool ShmOutputChannel::send(Common::Compat::span<const std::byte> message)
             if (wasEmpty) {
                 ShmSignaler::notifyOne(m_ring->notEmptySync());
             }
-            return true;
+            if (m_flowController && m_flowController->update(m_ring->size())) {
+                return ::Backend::ChannelSendStatus::HighWatermarkReached;
+            }
+            return ::Backend::ChannelSendStatus::Success;
         }
     }
 
@@ -79,7 +86,12 @@ bool ShmOutputChannel::send(Common::Compat::span<const std::byte> message)
         PROXY_LOG_WARN("Backpressure timeout on channel '{channel}'",
             name(), count);
     }
-    return false;
+    return ::Backend::ChannelSendStatus::QueueFull;
+}
+
+bool ShmOutputChannel::send(Common::Compat::span<const std::byte> message)
+{
+    return ::Backend::isAccepted(sendWithStatus(message));
 }
 
 std::size_t ShmOutputChannel::sendBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages)

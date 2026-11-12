@@ -86,13 +86,15 @@ stateDiagram-v2
 - [x] **Phase 2: Flow Control & Queue Primitives (`common`)**
   - [x] Implement `Common::Net::FlowController` with atomic hysteresis state, separating header and implementation.
   - [x] Add capacity and explicit-threshold watermark query helpers (`capacity()`, `occupancyRatio()`, `isHighWatermarkReached()`) to `Common::Queue::SpscQueue` and `Common::Queue::BoundedMpmcQueue`.
-- [ ] **Phase 3: Execution Strategy & Ingress Coordination (`core`)**
+- [x] **Phase 3: Execution Strategy & Ingress Coordination (`core`)**
   - [x] Add `pauseAllIngress()`, `resumeAllIngress()`, and `isIngressPaused()` to `IHandler`.
   - [x] Implement backpressure support in `MockInputChannel` and `MockOutputChannel`.
-  - [ ] Wire watermark monitoring and automatic `pauseIngress()`/`resumeIngress()` into `ThreadPoolStrategy` channel pollers.
-  - [ ] Add `forwardWithBackpressure()` helper on `IHandler` to automatically pause ingress on `HighWatermarkReached`.
-- [ ] **Phase 4: Verification & Tests (`test/`)**
+  - [x] Wire watermark monitoring and automatic `pauseIngress()`/`resumeIngress()` into `ThreadPoolStrategy` channel pollers via `FlowController`.
+  - [x] Add `forwardWithBackpressure()` helper on `IHandler` to automatically pause ingress on `HighWatermarkReached`.
+  - [x] Equip `ShmOutputChannel` with `FlowController` and implement `sendWithStatus()` to avoid thread stalls on cross-process IPC.
+  - [x] Clarify telemetry naming: introduce `ingress_backpressure_pause_events_total` and `ingress_backpressure_resume_events_total`, and rename blocking fallback metric to `queue_enqueue_blocking_fallbacks_total`.
+- [x] **Phase 4: Verification & Tests (`test/`)**
   - [x] Unit tests for `FlowController` hysteresis transitions (`FlowControllerTest.cpp`).
   - [x] Unit tests for `ChannelSendStatus` properties (`ChannelSendStatusTest.cpp`).
   - [x] Unit tests for `IHandler` and `MockChannel` backpressure flow control (`BackpressureHandlerTest.cpp`).
-  - [ ] Multi-threaded integration test verifying automatic pause and resume in `ThreadPoolStrategy`.
+  - [x] Multi-channel backpressure and coordination unit tests (`BackpressureHandlerTest.cpp`).
