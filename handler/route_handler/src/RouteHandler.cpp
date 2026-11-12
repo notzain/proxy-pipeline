@@ -17,20 +17,15 @@ bool RouteHandler::onConfigure(const Core::Config::Configuration& config)
         return false;
     }
 
-    auto inChan = backend().createInputChannel(cfg.inputChannel.value(), config);
-    if (!inChan) {
-        PROXY_LOG_ERROR("Failed to create input channel '{}'", cfg.inputChannel);
-        return false;
-    }
-    registerInputChannel(std::move(inChan));
+    backend().channels().bindInput(cfg.inputChannel.value(), config);
 
     // Register default output if configured
     if (!cfg.defaultOutputChannel->empty()) {
-        auto defChan = backend().createOutputChannel(cfg.defaultOutputChannel.value(), config);
-        if (defChan) {
-            m_defaultOutputChannel = registerOutputChannel(std::move(defChan));
-        } else {
-            PROXY_LOG_WARN("Failed to create default output channel '{}'", cfg.defaultOutputChannel);
+        try {
+            m_defaultOutputChannel = backend().channels().bindOutput(cfg.defaultOutputChannel.value(), config);
+            backend().channels().connect(cfg.inputChannel.value(), cfg.defaultOutputChannel.value());
+        } catch (const std::exception& e) {
+            PROXY_LOG_WARN("Failed to create default output channel '{}': {}", cfg.defaultOutputChannel, e.what());
         }
     }
 
@@ -51,12 +46,13 @@ bool RouteHandler::onConfigure(const Core::Config::Configuration& config)
                 auto it = createdChannels.find(target);
                 Common::Memory::ObserverPtr<::Backend::IOutputChannel> outPtr;
                 if (it == createdChannels.end()) {
-                    auto outChan = backend().createOutputChannel(target, config);
-                    if (outChan) {
-                        outPtr = registerOutputChannel(std::move(outChan));
+                    try {
+                        auto borrow = backend().channels().bindOutput(target, config);
+                        backend().channels().connect(cfg.inputChannel.value(), target);
+                        outPtr = borrow;
                         createdChannels[target] = outPtr;
-                    } else {
-                        PROXY_LOG_ERROR("Failed to create target output channel '{}' for rule '{}'", target, ruleCfg.name);
+                    } catch (const std::exception& e) {
+                        PROXY_LOG_ERROR("Failed to create target output channel '{}' for rule '{}': {}", target, ruleCfg.name, e.what());
                     }
                 } else {
                     outPtr = it->second;

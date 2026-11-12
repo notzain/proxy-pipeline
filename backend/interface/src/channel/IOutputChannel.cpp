@@ -52,6 +52,59 @@ std::string_view IOutputChannel::name() const noexcept
     return m_name;
 }
 
+void IOutputChannel::setBackpressureListener(BackpressureListener listener)
+{
+    m_backpressureListener = std::move(listener);
+}
+
+void IOutputChannel::notifyBackpressure(bool throttled) noexcept
+{
+    if (m_backpressureListener) {
+        try {
+            m_backpressureListener(throttled);
+        } catch (...) {
+        }
+    }
+}
+
+ChannelSendStatus IOutputChannel::sendWithStatus(Common::Compat::span<const std::byte> message)
+{
+    return send(message) ? ChannelSendStatus::Success : ChannelSendStatus::QueueFull;
+}
+
+ChannelSendStatus IOutputChannel::sendWithStatus(const MessageView& message)
+{
+    if (message.hasWireEnvelope()) {
+        return sendWithStatus(message.rawBuffer());
+    }
+
+    const std::size_t totalSize = sizeof(EnvelopeHeader) + message.metadata().size() + message.payload().size();
+    constexpr std::size_t StackBufferBytes = 4096;
+    if (totalSize <= StackBufferBytes) {
+        std::array<std::byte, StackBufferBytes> stackBuf;
+        const std::size_t written = MessageView::packInto(
+            Common::Compat::span<std::byte>(stackBuf.data(), totalSize),
+            message.protocol(),
+            message.metadata(),
+            message.payload(),
+            message.timestampNs());
+        if (written == 0) {
+            return ChannelSendStatus::FatalError;
+        }
+        return sendWithStatus(Common::Compat::span<const std::byte>(stackBuf.data(), written));
+    }
+
+    const auto packed = MessageView::pack(
+        message.protocol(),
+        message.metadata(),
+        message.payload(),
+        message.timestampNs());
+    if (!packed) {
+        return ChannelSendStatus::FatalError;
+    }
+    return sendWithStatus(Common::Compat::span<const std::byte>(packed->data(), packed->size()));
+}
+
 bool IOutputChannel::send(const MessageView& message)
 {
     return sendViewAsEnvelope(*this, message);

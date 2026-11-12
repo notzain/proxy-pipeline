@@ -65,9 +65,9 @@ TEST_CASE("Scatter-Gather Pipeline: Fork-Join Inspection Flow", "[handler][scatt
         auto* rawPtr1 = outChan1.get();
         auto* rawPtr2 = outChan2.get();
 
-        auto ptr0 = scatter.registerOutputChannel(std::move(outChan0));
-        auto ptr1 = scatter.registerOutputChannel(std::move(outChan1));
-        auto ptr2 = scatter.registerOutputChannel(std::move(outChan2));
+        auto ptr0 = backend.channels().registerOutputChannel(std::move(outChan0));
+        auto ptr1 = backend.channels().registerOutputChannel(std::move(outChan1));
+        auto ptr2 = backend.channels().registerOutputChannel(std::move(outChan2));
 
         scatter.addOutputChannel(ptr0);
         scatter.addOutputChannel(ptr1);
@@ -134,7 +134,7 @@ TEST_CASE("Scatter-Gather Pipeline: Fork-Join Inspection Flow", "[handler][scatt
 
         auto egressChannel = std::make_unique<MockRecordingChannel>("egress_out");
         auto* egressPtr = egressChannel.get();
-        auto egressReg = gather.registerOutputChannel(std::move(egressChannel));
+        auto egressReg = backend.channels().registerOutputChannel(std::move(egressChannel));
         gather.setOutputChannel(egressReg);
 
         std::string payloadStr = "SECURE_PAYLOAD_DATA";
@@ -204,7 +204,7 @@ TEST_CASE("Scatter-Gather Pipeline: Fork-Join Inspection Flow", "[handler][scatt
 
         auto egressChannel = std::make_unique<MockRecordingChannel>("egress_out");
         auto* egressPtr = egressChannel.get();
-        auto egressReg = gather.registerOutputChannel(std::move(egressChannel));
+        auto egressReg = backend.channels().registerOutputChannel(std::move(egressChannel));
         gather.setOutputChannel(egressReg);
 
         std::string payloadStr = "MALICIOUS_PAYLOAD";

@@ -164,8 +164,9 @@ TEST_CASE("Core::Simulation::SimulationBackend integration with IHandler", "[sim
 
         bool onConfigure(const Core::Config::Configuration& cfg) override
         {
-            registerInputChannel(backend().createInputChannel("ingress", cfg));
-            out = registerOutputChannel(backend().createOutputChannel("egress", cfg));
+            backend().channels().bindInput("ingress", cfg);
+            out = backend().channels().bindOutput("egress", cfg);
+            backend().channels().connect("ingress", "egress");
             return true;
         }
 

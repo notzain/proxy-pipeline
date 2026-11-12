@@ -1,5 +1,6 @@
 #pragma once
 
+#include "backend/channel/ChannelRegistry.hpp"
 #include "backend/channel/IInputChannel.hpp"
 #include "backend/channel/IOutputChannel.hpp"
 #include "backend/memory/Lease.hpp"
@@ -14,12 +15,12 @@
 #include <type_traits>
 #include <vector>
 
+#include "backend/IBackend.hpp"
 #include "backend/message/MessageResult.hpp"
 #include "core/handler/HandlerTraits.hpp"
 
 namespace Backend {
 class IConfig;
-class IBackend;
 class MessageView;
 } // namespace Backend
 
@@ -65,61 +66,7 @@ public:
      */
     bool configure(const Config::Configuration& config);
 
-    // --- Input Channel Management (Ingress) ---
-
-    /**
-     * @brief Registers an input channel to be polled by the handler event loop.
-     *
-     * @param channel The input channel instance (which owns its name).
-     * @return Common::Memory::Borrow<::Backend::IInputChannel> Rebindable, non-null borrow of the registered channel.
-     */
-    Common::Memory::Borrow<::Backend::IInputChannel> registerInputChannel(std::unique_ptr<::Backend::IInputChannel> channel);
-
-    /**
-     * @brief Creates and registers an input channel from backend and configuration.
-     *
-     * @param channelName Logical name of the channel.
-     * @param config Configuration store.
-     * @return Common::Memory::Borrow<::Backend::IInputChannel> Borrowed reference to the bound channel.
-     * @throws std::runtime_error if channel creation fails.
-     */
-    Common::Memory::Borrow<::Backend::IInputChannel> bindInputChannel(
-        std::string_view channelName,
-        const Config::Configuration& config);
-
-    /**
-     * @brief Attempts to create and register an input channel from backend and configuration.
-     *
-     * @param channelName Logical name of the channel.
-     * @param config Configuration store.
-     * @return std::optional<Common::Memory::Borrow<::Backend::IInputChannel>> Borrowed reference or std::nullopt.
-     */
-    std::optional<Common::Memory::Borrow<::Backend::IInputChannel>> tryBindInputChannel(
-        std::string_view channelName,
-        const Config::Configuration& config) noexcept;
-
-    /**
-     * @brief Creates and registers an output channel from backend and configuration.
-     *
-     * @param channelName Logical name of the channel.
-     * @param config Configuration store.
-     * @return Common::Memory::Borrow<::Backend::IOutputChannel> Borrowed reference to the bound channel.
-     * @throws std::runtime_error if channel creation fails.
-     */
-    Common::Memory::Borrow<::Backend::IOutputChannel> bindOutputChannel(
-        std::string_view channelName,
-        const Config::Configuration& config);
-
-    /**
-     * @brief Attempts to create and register an output channel from backend and configuration.
-     *
-     * @param channelName Logical name of the channel.
-     * @param config Configuration store.
-     * @return std::optional<Common::Memory::Borrow<::Backend::IOutputChannel>> Borrowed reference or std::nullopt.
-     */
-    std::optional<Common::Memory::Borrow<::Backend::IOutputChannel>> tryBindOutputChannel(
-        std::string_view channelName,
-        const Config::Configuration& config) noexcept;
+    // --- Ingress Channel Iteration ---
 
     /**
      * @brief Visits registered input channels without exposing their ownership storage.
@@ -130,15 +77,15 @@ public:
         std::enable_if_t<std::is_invocable_v<Visitor&, ::Backend::IInputChannel&>, int> = 0>
     void forEachInputChannel(Visitor&& visitor) const
     {
-        for (const auto& inputChannel : m_inputChannels) {
-            std::invoke(visitor, *inputChannel);
-        }
+        m_backend.channels().forEachInputChannel(std::forward<Visitor>(visitor));
     }
 
     /**
      * @brief Gets the number of registered input channels.
      */
     [[nodiscard]] std::size_t inputChannelCount() const noexcept;
+
+    // --- Ingress Callbacks & Batching ---
 
     /**
      * @brief Ingress callback invoked when an enveloped message has been received on an input channel.
@@ -187,16 +134,6 @@ public:
         Common::Compat::span<const Backend::MessageView> messages,
         Common::Compat::span<::Backend::Lease> leases = { });
 
-    // --- Output Channel Management (Egress) ---
-
-    /**
-     * @brief Registers an output channel to be managed by the handler.
-     *
-     * @param channel The output channel instance.
-     * @return Common::Memory::Borrow<::Backend::IOutputChannel> Rebindable, non-null borrow of the registered channel.
-     */
-    Common::Memory::Borrow<::Backend::IOutputChannel> registerOutputChannel(std::unique_ptr<::Backend::IOutputChannel> channel);
-
     // --- Operational Metadata & Classification ---
 
     /**
@@ -243,8 +180,6 @@ protected:
     }
 
 private:
-    std::vector<std::unique_ptr<::Backend::IInputChannel>> m_inputChannels;
-    std::vector<std::unique_ptr<::Backend::IOutputChannel>> m_outputChannels;
     ::Backend::IBackend& m_backend;
 };
 

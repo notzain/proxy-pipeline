@@ -1,7 +1,9 @@
 #pragma once
 
+#include "backend/channel/ChannelSendStatus.hpp"
 #include "common/compat/Span.hpp"
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -30,12 +32,42 @@ public:
     [[nodiscard]] std::string_view name() const noexcept;
 
     /**
+     * @brief Signature of the callback invoked when backpressure transitions between throttled and clear.
+     *
+     * @param throttled True if downstream reached HighWatermarkReached; false if cleared to low watermark/normal.
+     */
+    using BackpressureListener = std::function<void(bool throttled)>;
+
+    /**
+     * @brief Registers a backpressure listener that the channel triggers autonomously upon watermark transitions.
+     */
+    void setBackpressureListener(BackpressureListener listener);
+
+    /**
      * @brief Transmits a raw or pre-packed byte buffer through this output channel.
      *
      * @param message View of the byte buffer to transmit.
      * @return true If the message was successfully dispatched/written, false otherwise.
      */
     virtual bool send(Common::Compat::span<const std::byte> message) = 0;
+
+    /**
+     * @brief Transmits a raw or pre-packed byte buffer through this output channel with rich status feedback.
+     *
+     * Default implementation delegates to `send()` and maps true to Success and false to QueueFull/FatalError.
+     * Transports supporting queue-depth monitoring override this to report HighWatermarkReached.
+     *
+     * @param message View of the byte buffer to transmit.
+     * @return ChannelSendStatus indicating success, backpressure watermark status, or failure reason.
+     */
+    virtual ChannelSendStatus sendWithStatus(Common::Compat::span<const std::byte> message);
+
+    /**
+     * @brief Transmits an already-formed in-flight MessageView with rich status feedback.
+     *
+     * Default implementation extracts `message.rawBuffer()` and calls `sendWithStatus(span)`.
+     */
+    virtual ChannelSendStatus sendWithStatus(const MessageView& message);
 
     /**
      * @brief Transmits an already-formed in-flight MessageView through this output channel.
@@ -78,8 +110,14 @@ protected:
     IOutputChannel(IOutputChannel&&) noexcept = default;
     IOutputChannel& operator=(IOutputChannel&&) noexcept = default;
 
+    /**
+     * @brief Helper invoked by subclasses when their send or queue status changes.
+     */
+    void notifyBackpressure(bool throttled) noexcept;
+
 private:
     std::string m_name;
+    BackpressureListener m_backpressureListener;
 };
 
 } // namespace Backend

@@ -220,6 +220,30 @@ public:
         return size() == 0;
     }
 
+    /**
+     * @brief Returns total capacity of the queue.
+     */
+    [[nodiscard]] constexpr std::size_t capacity() const noexcept
+    {
+        return Capacity;
+    }
+
+    /**
+     * @brief Returns current occupancy ratio [0.0, 1.0].
+     */
+    [[nodiscard]] double occupancyRatio() const noexcept
+    {
+        return static_cast<double>(size()) / static_cast<double>(Capacity);
+    }
+
+    /**
+     * @brief Checks whether the queue occupancy has reached or exceeded an explicit ratio threshold.
+     */
+    [[nodiscard]] bool isHighWatermarkReached(double thresholdRatio) const noexcept
+    {
+        return size() >= static_cast<std::size_t>(Capacity * thresholdRatio);
+    }
+
 private:
     struct alignas(64) Cell {
         std::atomic<std::size_t> sequence;

@@ -56,7 +56,7 @@ TEST_CASE("SimpleExecutionStrategy runs deterministic message loop", "[threading
 
     auto channel = std::make_unique<Core::Simulation::MockInputChannel>("in");
     auto* rawChannel = channel.get();
-    handler.registerInputChannel(std::move(channel));
+    backend.channels().registerInputChannel(std::move(channel));
 
     SECTION("Processes standard Proxy envelopes deterministically")
     {

@@ -1,7 +1,27 @@
 #include "backend/IBackend.hpp"
+#include "backend/channel/ChannelRegistry.hpp"
 #include <utility>
 
 namespace Backend {
+
+IBackend::IBackend()
+    : m_channelRegistry(std::make_unique<ChannelRegistry>(*this))
+{
+}
+
+IBackend::~IBackend() = default;
+IBackend::IBackend(IBackend&&) noexcept = default;
+IBackend& IBackend::operator=(IBackend&&) noexcept = default;
+
+ChannelRegistry& IBackend::channels() noexcept
+{
+    return *m_channelRegistry;
+}
+
+const ChannelRegistry& IBackend::channels() const noexcept
+{
+    return *m_channelRegistry;
+}
 
 bool IBackend::tracksMessageResults() const noexcept
 {

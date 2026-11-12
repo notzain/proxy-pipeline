@@ -22,12 +22,12 @@ bool DummySendHandler::onConfigure(const Core::Config::Configuration& config)
     m_delay = std::chrono::milliseconds(delayMs);
     m_lastSendTime = std::chrono::steady_clock::now() - m_delay;
 
-    auto optOut = tryBindOutputChannel(channelName, config);
-    if (!optOut) {
+    try {
+        m_outputChannel = backend().channels().bindOutput(channelName, config);
+        return true;
+    } catch (...) {
         return false;
     }
-    m_outputChannel = optOut.value();
-    return true;
 }
 
 void DummySendHandler::step()

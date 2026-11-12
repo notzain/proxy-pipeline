@@ -47,4 +47,17 @@ Common::Net::BatchResult IInputChannel::receiveBatch(
     return Common::Net::BatchResult::ok(count);
 }
 
+void IInputChannel::pauseIngress() noexcept
+{
+}
+
+void IInputChannel::resumeIngress() noexcept
+{
+}
+
+bool IInputChannel::isIngressPaused() const noexcept
+{
+    return false;
+}
+
 } // namespace Backend

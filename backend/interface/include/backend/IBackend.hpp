@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/IConfig.hpp"
+#include "backend/channel/ChannelRegistry.hpp"
 #include "backend/channel/IInputChannel.hpp"
 #include "backend/channel/IOutputChannel.hpp"
 #include "backend/message/MessageResult.hpp"
@@ -20,10 +21,13 @@ namespace Backend {
  */
 class IBackend {
 public:
-    /**
-     * @brief Virtual destructor for polymorphic cleanup.
-     */
-    virtual ~IBackend() = default;
+    IBackend();
+    virtual ~IBackend();
+
+    IBackend(const IBackend&) = delete;
+    IBackend& operator=(const IBackend&) = delete;
+    IBackend(IBackend&&) noexcept;
+    IBackend& operator=(IBackend&&) noexcept;
 
     /**
      * @brief Configures the backend instance using an abstract IConfig store.
@@ -78,6 +82,12 @@ public:
     virtual void onHandlerStarted();
 
     /**
+     * @brief Accesses the authoritative ChannelRegistry owned by this backend.
+     */
+    [[nodiscard]] ChannelRegistry& channels() noexcept;
+    [[nodiscard]] const ChannelRegistry& channels() const noexcept;
+
+    /**
      * @brief Injects a custom BufferPool into this backend.
      */
     void setBufferPool(std::shared_ptr<Common::Memory::BufferPool> pool) noexcept;
@@ -89,6 +99,7 @@ public:
 
 private:
     mutable std::shared_ptr<Common::Memory::BufferPool> m_bufferPool;
+    std::unique_ptr<ChannelRegistry> m_channelRegistry;
 };
 
 /**

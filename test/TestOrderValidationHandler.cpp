@@ -49,7 +49,7 @@ TEST_CASE("OrderValidationHandler deserialization and domain validation", "[orde
     Proxy::Handler::OrderValidationHandler handler(backend);
     auto mockOut = std::make_unique<TestMockOutputChannel>("validated_orders");
     auto* mockOutPtr = mockOut.get();
-    handler.setOutputChannel(handler.registerOutputChannel(std::move(mockOut)));
+    handler.setOutputChannel(backend.channels().registerOutputChannel(std::move(mockOut)));
 
     SECTION("Valid order passes deserialization and validation")
     {
@@ -233,7 +233,7 @@ TEST_CASE("OrderValidationHandler Catch2 Benchmarks", "[!benchmark][order_valida
     Core::Simulation::SimulationBackend backend;
     Proxy::Handler::OrderValidationHandler handler(backend);
     auto mockOut = std::make_unique<TestMockOutputChannel>("bench_out");
-    handler.setOutputChannel(handler.registerOutputChannel(std::move(mockOut)));
+    handler.setOutputChannel(backend.channels().registerOutputChannel(std::move(mockOut)));
 
     std::string validXml = "<order><customer>Alice Smith</customer><item>Widget-Pro</item><quantity>42</quantity></order>";
     Common::Memory::ByteView span(validXml);

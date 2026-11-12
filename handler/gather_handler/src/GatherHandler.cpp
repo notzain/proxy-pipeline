@@ -31,12 +31,6 @@ namespace Proxy::Handler {
 bool GatherHandler::onConfigure(const Core::Config::Configuration& config)
 {
     std::string outChannelName = config.getOr<std::string>("gather.output_channel", "gather_out");
-    auto optOutput = tryBindOutputChannel(outChannelName, config);
-    if (!optOutput) {
-        return false;
-    }
-    m_outputChannel = optOutput.value();
-
     std::string inChannelsStr = config.getOr<std::string>("gather.input_channels", "");
     std::vector<std::string> inChannelNames = splitString(inChannelsStr, ',');
     if (inChannelNames.empty()) {
@@ -44,12 +38,17 @@ bool GatherHandler::onConfigure(const Core::Config::Configuration& config)
         return false;
     }
 
-    for (const auto& inName : inChannelNames) {
-        auto optInput = tryBindInputChannel(inName, config);
-        if (!optInput) {
-            return false;
+    try {
+        m_outputChannel = backend().channels().bindOutput(outChannelName, config);
+
+        for (const auto& inName : inChannelNames) {
+            auto inChan = backend().channels().bindInput(inName, config);
+            m_inputChannelsList.push_back(&inChan.get());
         }
-        m_inputChannelsList.push_back(optInput.value());
+        backend().channels().connect(inChannelNames, outChannelName);
+    } catch (const std::exception& e) {
+        PROXY_LOG_ERROR("Failed to configure gather routes: {}", e.what());
+        return false;
     }
 
     auto timeoutMs = config.getOr<std::int64_t>("gather.timeout_ms", 5000);

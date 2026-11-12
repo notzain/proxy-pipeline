@@ -18,7 +18,25 @@ MockOutputChannel::MockOutputChannel(const SimulationClock* clock)
 
 MockOutputChannel::~MockOutputChannel() = default;
 
+void MockOutputChannel::setBackpressureLimits(std::size_t maxCapacity, std::size_t highWatermark) noexcept
+{
+    std::lock_guard lock(m_mutex);
+    m_maxCapacity = maxCapacity;
+    if (m_maxCapacity > 0) {
+        double highRatio = highWatermark > 0 ? static_cast<double>(highWatermark) / static_cast<double>(maxCapacity)
+                                             : Common::Net::DefaultHighWatermarkRatio;
+        m_flowController = std::make_unique<Common::Net::FlowController>(m_maxCapacity, highRatio);
+    } else {
+        m_flowController.reset();
+    }
+}
+
 bool MockOutputChannel::send(Common::Compat::span<const std::byte> message)
+{
+    return ::Backend::isAccepted(sendWithStatus(message));
+}
+
+::Backend::ChannelSendStatus MockOutputChannel::sendWithStatus(Common::Compat::span<const std::byte> message)
 {
     std::uint64_t now = m_clock ? m_clock->nowNs()
                                 : static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -26,11 +44,23 @@ bool MockOutputChannel::send(Common::Compat::span<const std::byte> message)
                                           .count());
 
     std::lock_guard lock(m_mutex);
+    if (m_maxCapacity > 0 && m_recorded.size() >= m_maxCapacity) {
+        return ::Backend::ChannelSendStatus::QueueFull;
+    }
+
     RecordedMessage rec;
     rec.recordedTimeNs = now;
     rec.data.assign(message.begin(), message.end());
     m_recorded.push_back(std::move(rec));
-    return true;
+
+    if (m_flowController) {
+        bool throttled = m_flowController->update(m_recorded.size());
+        notifyBackpressure(throttled);
+        if (throttled) {
+            return ::Backend::ChannelSendStatus::HighWatermarkReached;
+        }
+    }
+    return ::Backend::ChannelSendStatus::Success;
 }
 
 std::size_t MockOutputChannel::sendBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages)

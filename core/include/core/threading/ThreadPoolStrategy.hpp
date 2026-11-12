@@ -2,6 +2,7 @@
 
 #include "common/compat/Jthread.hpp"
 #include "common/memory/BufferPool.hpp"
+#include "common/net/FlowController.hpp"
 #include "common/queue/MpmcQueue.hpp"
 #include "common/queue/SpscQueue.hpp"
 #include "core/threading/IExecutionStrategy.hpp"
@@ -62,9 +63,11 @@ private:
 
     using QueueType = Common::Queue::SpscQueue<MessageTask, 1024>;
     std::vector<std::unique_ptr<QueueType>> m_workerQueues;
+    std::vector<std::unique_ptr<Common::Net::FlowController>> m_workerFlowControllers;
 
     using SharedQueueType = Common::Queue::MpmcQueue<MessageTask, 4096>;
     std::unique_ptr<SharedQueueType> m_sharedQueue;
+    std::unique_ptr<Common::Net::FlowController> m_sharedFlowController;
     std::shared_ptr<Common::Memory::BufferPool> m_bufferPool;
 
     std::vector<Common::Compat::jthread> m_channelThreads;
