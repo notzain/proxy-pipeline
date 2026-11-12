@@ -177,6 +177,13 @@ namespace {
         Handler::IHandler::Timeout timeout,
         Common::Compat::stop_token stoken)
     {
+        // Dynamic Ingress Flow Control: Check shared queue watermark
+        if (sharedQueue.isHighWatermarkReached(0.80)) {
+            channel.pauseIngress();
+        } else if (channel.isIngressPaused() && sharedQueue.occupancyRatio() <= 0.50) {
+            channel.resumeIngress();
+        }
+
         auto batchSlots = scratch.preparePooled(channel, bufferPool);
 
         auto result = channel.receiveBatch(batchSlots, timeout);
@@ -212,6 +219,24 @@ namespace {
         Handler::IHandler::Timeout timeout,
         Common::Compat::stop_token stoken)
     {
+        // Dynamic Ingress Flow Control: Check worker queues saturation
+        bool anyHighWatermark = false;
+        bool allLowWatermark = true;
+        for (const auto& q : queues) {
+            if (q->isHighWatermarkReached(0.80)) {
+                anyHighWatermark = true;
+            }
+            if (q->occupancyRatio() > 0.50) {
+                allLowWatermark = false;
+            }
+        }
+
+        if (anyHighWatermark) {
+            channel.pauseIngress();
+        } else if (channel.isIngressPaused() && allLowWatermark) {
+            channel.resumeIngress();
+        }
+
         // Strict FIFO must inspect packet headers (IP/port) BEFORE choosing which worker SPSC queue to push to,
         // so we cannot write directly into a worker's SPSC ring before receiveBatch(). Instead, we pre-attach
         // BufferSlices so the kernel writes once into pool memory, then route each contiguous flow run to its worker.

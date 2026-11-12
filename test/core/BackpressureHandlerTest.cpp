@@ -124,3 +124,44 @@ TEST_CASE("MockOutputChannel enforces backpressure limits and status", "[core][s
     REQUIRE_FALSE(Backend::isAccepted(status4));
     REQUIRE(out.messageCount() == 3); // Dropped, not recorded
 }
+
+TEST_CASE("IHandler forwardWithBackpressure coordinates ingress pause and resume", "[core][handler][backpressure]")
+{
+    DummyTestBackend backend;
+    BackpressureEchoHandler handler(backend);
+    handler.setupChannels();
+
+    auto* input = handler.rawInput();
+    auto* output = handler.rawOutput();
+    REQUIRE(input != nullptr);
+    REQUIRE(output != nullptr);
+
+    output->setBackpressureLimits(5, 2); // capacity=5, high_watermark=2
+
+    std::vector<std::byte> payload = { std::byte { 0xAA }, std::byte { 0xBB } };
+
+    REQUIRE_FALSE(handler.isIngressPaused());
+    REQUIRE_FALSE(input->isIngressPaused());
+
+    // Send msg 1 (count=1, < 2)
+    auto st1 = handler.forwardWithBackpressure(*output, payload);
+    REQUIRE(st1 == Backend::ChannelSendStatus::Success);
+    REQUIRE_FALSE(handler.isIngressPaused());
+    REQUIRE_FALSE(input->isIngressPaused());
+
+    // Send msg 2 (count=2, >= high watermark) -> automatically pauses ingress!
+    auto st2 = handler.forwardWithBackpressure(*output, payload);
+    REQUIRE(st2 == Backend::ChannelSendStatus::HighWatermarkReached);
+    REQUIRE(handler.isIngressPaused());
+    REQUIRE(input->isIngressPaused());
+
+    // Clear output channel
+    output->clear();
+    REQUIRE(output->messageCount() == 0);
+
+    // Send msg 3 after clear -> returns Success, automatically resumes ingress!
+    auto st3 = handler.forwardWithBackpressure(*output, payload);
+    REQUIRE(st3 == Backend::ChannelSendStatus::Success);
+    REQUIRE_FALSE(handler.isIngressPaused());
+    REQUIRE_FALSE(input->isIngressPaused());
+}

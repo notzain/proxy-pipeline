@@ -169,6 +169,32 @@ void IHandler::processBatch(
     }
 }
 
+::Backend::ChannelSendStatus IHandler::forwardWithBackpressure(
+    ::Backend::IOutputChannel& channel,
+    Common::Compat::span<const std::byte> message)
+{
+    const auto status = channel.sendWithStatus(message);
+    if (status == ::Backend::ChannelSendStatus::HighWatermarkReached) {
+        pauseAllIngress();
+    } else if (status == ::Backend::ChannelSendStatus::Success && isIngressPaused()) {
+        resumeAllIngress();
+    }
+    return status;
+}
+
+::Backend::ChannelSendStatus IHandler::forwardWithBackpressure(
+    ::Backend::IOutputChannel& channel,
+    const Backend::MessageView& message)
+{
+    const auto status = channel.sendWithStatus(message);
+    if (status == ::Backend::ChannelSendStatus::HighWatermarkReached) {
+        pauseAllIngress();
+    } else if (status == ::Backend::ChannelSendStatus::Success && isIngressPaused()) {
+        resumeAllIngress();
+    }
+    return status;
+}
+
 ::Backend::IBackend& IHandler::backend() noexcept
 {
     return m_backend;

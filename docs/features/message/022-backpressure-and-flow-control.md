@@ -79,17 +79,20 @@ stateDiagram-v2
 
 ## 4. Implementation Tasks
 
-- [ ] **Phase 1: Channel Contract (`backend/interface`)**
-  - [ ] Define `ChannelSendStatus` enum in `backend/interface/include/backend/channel/ChannelSendStatus.hpp`.
-  - [ ] Update `IOutputChannel` to support `sendWithStatus()` while maintaining backwards compatibility for `send()`.
-  - [ ] Add `pauseIngress()`, `resumeIngress()`, and `isIngressPaused()` virtual methods to `IInputChannel`.
-- [ ] **Phase 2: Flow Control & Queue Primitives (`common`)**
-  - [ ] Implement `Common::Net::FlowController` with atomic hysteresis state.
-  - [ ] Add capacity and watermark query helpers to `Common::Queue::SpscQueue` and `Common::Queue::BoundedMpmcQueue`.
+- [x] **Phase 1: Channel Contract (`backend/interface`)**
+  - [x] Define `ChannelSendStatus` enum in `backend/interface/include/backend/channel/ChannelSendStatus.hpp`.
+  - [x] Update `IOutputChannel` to support `sendWithStatus()` while maintaining backwards compatibility for `send()`.
+  - [x] Add `pauseIngress()`, `resumeIngress()`, and `isIngressPaused()` virtual methods to `IInputChannel`.
+- [x] **Phase 2: Flow Control & Queue Primitives (`common`)**
+  - [x] Implement `Common::Net::FlowController` with atomic hysteresis state, separating header and implementation.
+  - [x] Add capacity and explicit-threshold watermark query helpers (`capacity()`, `occupancyRatio()`, `isHighWatermarkReached()`) to `Common::Queue::SpscQueue` and `Common::Queue::BoundedMpmcQueue`.
 - [ ] **Phase 3: Execution Strategy & Ingress Coordination (`core`)**
-  - [ ] Update `HandlerRunner` execution loops to monitor output channel status and coordinate ingress pausing.
-  - [ ] Add StatsD telemetry metrics for backpressure events (`backpressure.paused`, `backpressure.resumed`, `queue.occupancy_ratio`).
+  - [x] Add `pauseAllIngress()`, `resumeAllIngress()`, and `isIngressPaused()` to `IHandler`.
+  - [x] Implement backpressure support in `MockInputChannel` and `MockOutputChannel`.
+  - [ ] Wire watermark monitoring and automatic `pauseIngress()`/`resumeIngress()` into `ThreadPoolStrategy` channel pollers.
+  - [ ] Add `forwardWithBackpressure()` helper on `IHandler` to automatically pause ingress on `HighWatermarkReached`.
 - [ ] **Phase 4: Verification & Tests (`test/`)**
-  - [ ] Unit tests for `FlowController` hysteresis transitions.
-  - [ ] Queue backpressure unit tests under producer-consumer speed disparities.
-  - [ ] Integration tests demonstrating zero packet drops across a simulated pipeline with burst ingress.
+  - [x] Unit tests for `FlowController` hysteresis transitions (`FlowControllerTest.cpp`).
+  - [x] Unit tests for `ChannelSendStatus` properties (`ChannelSendStatusTest.cpp`).
+  - [x] Unit tests for `IHandler` and `MockChannel` backpressure flow control (`BackpressureHandlerTest.cpp`).
+  - [ ] Multi-threaded integration test verifying automatic pause and resume in `ThreadPoolStrategy`.

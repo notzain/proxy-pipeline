@@ -209,6 +209,27 @@ public:
     // --- Output Channel Management (Egress) ---
 
     /**
+     * @brief Transmits a message through the output channel, automatically coordinating ingress backpressure.
+     *
+     * If the channel returns HighWatermarkReached, pauseAllIngress() is automatically invoked.
+     * If the channel returns Success and ingress was paused, resumeAllIngress() is automatically invoked.
+     *
+     * @param channel Destination output channel.
+     * @param message Message payload span to transmit.
+     * @return ChannelSendStatus The transmission result returned by the channel.
+     */
+    ::Backend::ChannelSendStatus forwardWithBackpressure(
+        ::Backend::IOutputChannel& channel,
+        Common::Compat::span<const std::byte> message);
+
+    /**
+     * @brief Transmits an in-flight MessageView through the output channel, automatically coordinating ingress backpressure.
+     */
+    ::Backend::ChannelSendStatus forwardWithBackpressure(
+        ::Backend::IOutputChannel& channel,
+        const Backend::MessageView& message);
+
+    /**
      * @brief Registers an output channel to be managed by the handler.
      *
      * @param channel The output channel instance.

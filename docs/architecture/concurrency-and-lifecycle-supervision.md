@@ -84,7 +84,53 @@ classDiagram
 
 ---
 
-## 4. Signal Safety & Graceful Shutdown
+## 4. Backpressure Signaling & Ingress Flow Control
+
+When downstream consumer workers or output transport channels experience processing bottlenecks or network congestion, queues naturally fill up. To prevent unconstrained memory growth, unpredictable latency spikes, or mid-pipeline drops, the concurrency runtime coordinates flow control across channels and queues.
+
+```mermaid
+flowchart LR
+    subgraph Ingress [Input Transport]
+        Socket[Socket / IPC Channel]
+    end
+
+    subgraph Runtime [Execution Strategy]
+        Poller[Poller Thread]
+        Queue[SpscQueue / BoundedMpmcQueue]
+        FC[FlowController<br/>High: 80%, Low: 50%]
+        Worker[Worker Threads]
+    end
+
+    subgraph Egress [Output Transport]
+        OutChan[IOutputChannel]
+    end
+
+    Socket -->|receiveBatch| Poller
+    Poller -->|tryPush| Queue
+    Queue -.->|occupancy query| FC
+    FC -.->|HighWatermarkReached| Poller
+    Poller -.->|pauseIngress| Socket
+    Queue -->|drainBatch| Worker
+    Worker -->|sendWithStatus| OutChan
+    FC -.->|LowWatermarkReached| Poller
+    Poller -.->|resumeIngress| Socket
+```
+
+### Flow Control Principles:
+1. **Dual-Threshold Hysteresis (`Common::Net::FlowController`)**:
+   - **High Watermark (Default 80%)**: Triggers backpressure. Poller suspends ingestion on upstream channels (`pauseIngress()`).
+   - **Low Watermark (Default 50%)**: Clears backpressure. Poller resumes ingestion (`resumeIngress()`).
+   - Hysteresis avoids rapid toggling (chattering) between paused and flowing states, allowing worker threads to batch-drain substantial queue segments.
+2. **Transport Boundary Backpressure**:
+   - On reliable transports (TCP, Unix Domain Sockets, Shared Memory IPC), pausing ingress directly stalls the sender without dropping packets (e.g. shrinking TCP window to `Win=0`, or halting SHM slot acquisition).
+   - On datagram transports (UDP), pausing ingress shifts drops to the OS socket buffer boundary (`SO_RCVBUF`), eliminating wasted CPU and cache on partial processing of doomed packets.
+3. **Rich Status Propagation (`Backend::ChannelSendStatus`)**:
+   - `sendWithStatus()` on `IOutputChannel` returns `Success`, `HighWatermarkReached`, `QueueFull`, or `FatalError`.
+   - Downstream saturation signals are bubbled up to `IHandler` to pause ingress across all bound input channels (`pauseAllIngress()`).
+
+---
+
+## 5. Signal Safety & Graceful Shutdown
 
 Handling operating system termination signals (`SIGINT`, `SIGTERM`) cleanly in multi-threaded C++ applications is notoriously tricky:
 - Performing non-async-signal-safe operations (such as acquiring mutexes, heap allocations, or socket flushes) inside a signal handler causes deadlocks or undefined behavior.
