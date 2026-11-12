@@ -1,5 +1,6 @@
 #pragma once
 
+#include "backend/channel/ChannelSendStatus.hpp"
 #include "common/compat/Span.hpp"
 #include <cstddef>
 #include <string>
@@ -36,6 +37,24 @@ public:
      * @return true If the message was successfully dispatched/written, false otherwise.
      */
     virtual bool send(Common::Compat::span<const std::byte> message) = 0;
+
+    /**
+     * @brief Transmits a raw or pre-packed byte buffer through this output channel with rich status feedback.
+     *
+     * Default implementation delegates to `send()` and maps true to Success and false to QueueFull/FatalError.
+     * Transports supporting queue-depth monitoring override this to report HighWatermarkReached.
+     *
+     * @param message View of the byte buffer to transmit.
+     * @return ChannelSendStatus indicating success, backpressure watermark status, or failure reason.
+     */
+    virtual ChannelSendStatus sendWithStatus(Common::Compat::span<const std::byte> message);
+
+    /**
+     * @brief Transmits an already-formed in-flight MessageView with rich status feedback.
+     *
+     * Default implementation extracts `message.rawBuffer()` and calls `sendWithStatus(span)`.
+     */
+    virtual ChannelSendStatus sendWithStatus(const MessageView& message);
 
     /**
      * @brief Transmits an already-formed in-flight MessageView through this output channel.

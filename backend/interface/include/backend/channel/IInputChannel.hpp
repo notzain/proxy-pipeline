@@ -69,6 +69,26 @@ public:
         Common::Compat::span<BufferSlot> slots,
         Timeout timeout);
 
+    /**
+     * @brief Signals this input channel to pause message ingestion from the underlying transport.
+     *
+     * Invoked when downstream channels or processing queues reach high watermark saturation.
+     * Channels supporting selective ingress polling (e.g. sockets or file watchers) suspend reading.
+     */
+    virtual void pauseIngress() noexcept;
+
+    /**
+     * @brief Signals this input channel to resume message ingestion.
+     *
+     * Invoked when downstream queues drain below the low watermark threshold.
+     */
+    virtual void resumeIngress() noexcept;
+
+    /**
+     * @brief Returns true if this input channel's ingress is currently suspended due to backpressure.
+     */
+    [[nodiscard]] virtual bool isIngressPaused() const noexcept;
+
 protected:
     IInputChannel(IInputChannel&&) noexcept = default;
     IInputChannel& operator=(IInputChannel&&) noexcept = default;

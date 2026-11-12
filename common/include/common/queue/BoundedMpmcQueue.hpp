@@ -14,20 +14,20 @@ namespace Common::Queue {
 
 namespace Detail {
 
-[[nodiscard]] constexpr std::size_t nextPowerOfTwo(std::size_t v) noexcept
-{
-    if (v <= 2) {
-        return 2;
+    [[nodiscard]] constexpr std::size_t nextPowerOfTwo(std::size_t v) noexcept
+    {
+        if (v <= 2) {
+            return 2;
+        }
+        --v;
+        v |= v >> 1;
+        v |= v >> 2;
+        v |= v >> 4;
+        v |= v >> 8;
+        v |= v >> 16;
+        v |= v >> 32;
+        return v + 1;
     }
-    --v;
-    v |= v >> 1;
-    v |= v >> 2;
-    v |= v >> 4;
-    v |= v >> 8;
-    v |= v >> 16;
-    v |= v >> 32;
-    return v + 1;
-}
 
 } // namespace Detail
 
@@ -223,6 +223,22 @@ public:
         return size() == 0;
     }
 
+    /**
+     * @brief Returns current occupancy ratio [0.0, 1.0].
+     */
+    [[nodiscard]] double occupancyRatio() const noexcept
+    {
+        return m_capacity > 0 ? static_cast<double>(size()) / static_cast<double>(m_capacity) : 0.0;
+    }
+
+    /**
+     * @brief Checks whether the queue occupancy has reached or exceeded an explicit ratio threshold.
+     */
+    [[nodiscard]] bool isHighWatermarkReached(double thresholdRatio) const noexcept
+    {
+        return size() >= static_cast<std::size_t>(m_capacity * thresholdRatio);
+    }
+
 private:
     struct alignas(64) Cell {
         std::atomic<std::size_t> sequence;
@@ -239,4 +255,3 @@ private:
 };
 
 } // namespace Common::Queue
-
