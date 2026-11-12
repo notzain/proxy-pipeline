@@ -22,7 +22,13 @@ void MockOutputChannel::setBackpressureLimits(std::size_t maxCapacity, std::size
 {
     std::lock_guard lock(m_mutex);
     m_maxCapacity = maxCapacity;
-    m_highWatermark = highWatermark;
+    if (m_maxCapacity > 0) {
+        double highRatio = highWatermark > 0 ? static_cast<double>(highWatermark) / static_cast<double>(maxCapacity)
+                                             : Common::Net::DefaultHighWatermarkRatio;
+        m_flowController = std::make_unique<Common::Net::FlowController>(m_maxCapacity, highRatio);
+    } else {
+        m_flowController.reset();
+    }
 }
 
 bool MockOutputChannel::send(Common::Compat::span<const std::byte> message)
@@ -47,7 +53,7 @@ bool MockOutputChannel::send(Common::Compat::span<const std::byte> message)
     rec.data.assign(message.begin(), message.end());
     m_recorded.push_back(std::move(rec));
 
-    if (m_highWatermark > 0 && m_recorded.size() >= m_highWatermark) {
+    if (m_flowController && m_flowController->update(m_recorded.size())) {
         return ::Backend::ChannelSendStatus::HighWatermarkReached;
     }
     return ::Backend::ChannelSendStatus::Success;

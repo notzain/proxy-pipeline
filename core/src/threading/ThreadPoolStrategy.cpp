@@ -171,17 +171,20 @@ namespace {
         std::string_view channelName,
         ::Backend::IInputChannel& channel,
         SharedQueueType& sharedQueue,
+        Common::Net::FlowController* flowController,
         const std::shared_ptr<Common::Memory::BufferPool>& bufferPool,
         Detail::IngressBatchScratch<16>& scratch,
         Core::Telemetry::Counter& enqueueBackpressureCounter,
         Handler::IHandler::Timeout timeout,
         Common::Compat::stop_token stoken)
     {
-        // Dynamic Ingress Flow Control: Check shared queue watermark
-        if (sharedQueue.isHighWatermarkReached(0.80)) {
-            channel.pauseIngress();
-        } else if (channel.isIngressPaused() && sharedQueue.occupancyRatio() <= 0.50) {
-            channel.resumeIngress();
+        // Dynamic Ingress Flow Control via FlowController
+        if (flowController) {
+            if (flowController->update(sharedQueue.size())) {
+                channel.pauseIngress();
+            } else if (channel.isIngressPaused()) {
+                channel.resumeIngress();
+            }
         }
 
         auto batchSlots = scratch.preparePooled(channel, bufferPool);
@@ -213,27 +216,24 @@ namespace {
         ::Backend::IInputChannel& channel,
         std::size_t channelIdx,
         Common::Compat::span<const std::unique_ptr<QueueType>> queues,
+        Common::Compat::span<const std::unique_ptr<Common::Net::FlowController>> flowControllers,
         const std::shared_ptr<Common::Memory::BufferPool>& bufferPool,
         Detail::IngressBatchScratch<16>& scratch,
         Core::Telemetry::Counter& enqueueBackpressureCounter,
         Handler::IHandler::Timeout timeout,
         Common::Compat::stop_token stoken)
     {
-        // Dynamic Ingress Flow Control: Check worker queues saturation
-        bool anyHighWatermark = false;
-        bool allLowWatermark = true;
-        for (const auto& q : queues) {
-            if (q->isHighWatermarkReached(0.80)) {
-                anyHighWatermark = true;
-            }
-            if (q->occupancyRatio() > 0.50) {
-                allLowWatermark = false;
+        // Dynamic Ingress Flow Control via per-worker FlowControllers
+        bool anyThrottled = false;
+        for (std::size_t i = 0; i < queues.size() && i < flowControllers.size(); ++i) {
+            if (flowControllers[i] && flowControllers[i]->update(queues[i]->size())) {
+                anyThrottled = true;
             }
         }
 
-        if (anyHighWatermark) {
+        if (anyThrottled) {
             channel.pauseIngress();
-        } else if (channel.isIngressPaused() && allLowWatermark) {
+        } else if (channel.isIngressPaused()) {
             channel.resumeIngress();
         }
 
@@ -292,12 +292,15 @@ ThreadPoolStrategy::ThreadPoolStrategy(
     }
 
     m_workerQueues.reserve(m_numWorkerThreads);
+    m_workerFlowControllers.reserve(m_numWorkerThreads);
     for (std::size_t i = 0; i < m_numWorkerThreads; ++i) {
         m_workerQueues.emplace_back(std::make_unique<QueueType>());
+        m_workerFlowControllers.emplace_back(std::make_unique<Common::Net::FlowController>(QueueType::BufferCapacity));
     }
 
     if (!m_strictFifo) {
         m_sharedQueue = std::make_unique<SharedQueueType>();
+        m_sharedFlowController = std::make_unique<Common::Net::FlowController>(SharedQueueType::BufferCapacity);
     }
 }
 
@@ -306,6 +309,7 @@ void ThreadPoolStrategy::setStrictFifo(bool enable) noexcept
     m_strictFifo = enable;
     if (!enable && !m_sharedQueue) {
         m_sharedQueue = std::make_unique<SharedQueueType>();
+        m_sharedFlowController = std::make_unique<Common::Net::FlowController>(SharedQueueType::BufferCapacity);
     }
 }
 
@@ -390,11 +394,11 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
 
             while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {
                 if (!enforceFifo) {
-                    if (!pollUnconstrained(channelName, *channelPtr, *m_sharedQueue, m_bufferPool, scratch, *enqueueBackpressureCounter, channelTimeout, stoken)) {
+                    if (!pollUnconstrained(channelName, *channelPtr, *m_sharedQueue, m_sharedFlowController.get(), m_bufferPool, scratch, *enqueueBackpressureCounter, channelTimeout, stoken)) {
                         break;
                     }
                 } else {
-                    if (!pollStrictFifo(channelName, *channelPtr, currentChannelIdx, m_workerQueues, m_bufferPool, scratch, *enqueueBackpressureCounter, channelTimeout, stoken)) {
+                    if (!pollStrictFifo(channelName, *channelPtr, currentChannelIdx, m_workerQueues, m_workerFlowControllers, m_bufferPool, scratch, *enqueueBackpressureCounter, channelTimeout, stoken)) {
                         break;
                     }
                 }

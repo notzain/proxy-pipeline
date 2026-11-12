@@ -2,6 +2,7 @@
 
 #include "backend/channel/IOutputChannel.hpp"
 #include "common/compat/Span.hpp"
+#include "common/net/FlowController.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -81,7 +82,7 @@ private:
     mutable std::mutex m_mutex;
     std::vector<RecordedMessage> m_recorded;
     std::size_t m_maxCapacity { 0 };
-    std::size_t m_highWatermark { 0 };
+    std::unique_ptr<Common::Net::FlowController> m_flowController;
 };
 
 } // namespace Core::Simulation
