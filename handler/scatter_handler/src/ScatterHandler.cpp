@@ -42,11 +42,6 @@ void ScatterHandler::addOutputChannel(Common::Memory::ObserverPtr<Backend::IOutp
 bool ScatterHandler::onConfigure(const Core::Config::Configuration& config)
 {
     const auto inputChannelName = config.getOr<std::string>("scatter.input_channel", "scatter_in");
-    auto optInput = tryBindInputChannel(inputChannelName, config);
-    if (!optInput) {
-        return false;
-    }
-
     m_outputChannelsStr = config.getOr<std::string>("scatter.output_channels", "");
     std::vector<std::string> outChannelNames = splitString(m_outputChannelsStr, ',');
     if (outChannelNames.empty()) {
@@ -54,16 +49,18 @@ bool ScatterHandler::onConfigure(const Core::Config::Configuration& config)
         return false;
     }
 
-    for (const auto& outName : outChannelNames) {
-        auto optOut = tryBindOutputChannel(outName, config);
-        if (!optOut) {
-            return false;
-        }
-        m_outputChannelsList.push_back(optOut.value());
-    }
+    try {
+        auto borrows = backend().channels().createRoutes({ { inputChannelName }, outChannelNames }, config);
 
-    PROXY_LOG_INFO("Configured with {} inspection branches", m_outputChannelsList.size());
-    return true;
+        for (auto borrow : borrows) {
+            m_outputChannelsList.push_back(borrow);
+        }
+        PROXY_LOG_INFO("Configured with {} inspection branches", m_outputChannelsList.size());
+        return true;
+    } catch (const std::exception& e) {
+        PROXY_LOG_ERROR("Failed to configure scatter routes: {}", e.what());
+        return false;
+    }
 }
 
 Backend::MessageResult ScatterHandler::onMessageReceived(

@@ -68,9 +68,9 @@ TEST_CASE("RouteHandler content-based routing rules", "[handler][router]")
     auto* stdPtr = stdChan.get();
     auto* defPtr = defChan.get();
 
-    router.registerOutputChannel(std::move(vipChan));
-    router.registerOutputChannel(std::move(stdChan));
-    router.setDefaultChannel(router.registerOutputChannel(std::move(defChan)));
+    backend.channels().registerOutputChannel(std::move(vipChan));
+    backend.channels().registerOutputChannel(std::move(stdChan));
+    router.setDefaultChannel(backend.channels().registerOutputChannel(std::move(defChan)));
 
     // Rule 1: contains "VIP" -> vip_out
     Proxy::Handler::RouteRule ruleVip(Proxy::Handler::MatchCriteria::PayloadContains { "VIP" }, "vip_out");
@@ -155,7 +155,7 @@ TEST_CASE("RouteHandler content-based routing rules", "[handler][router]")
         Proxy::Handler::RouteHandler portRouter(backend);
         auto portChan = std::make_unique<MockChannel>("port_out");
         auto* portPtr = portChan.get();
-        portRouter.registerOutputChannel(std::move(portChan));
+        backend.channels().registerOutputChannel(std::move(portChan));
 
         Proxy::Handler::RouteRule portRule(Proxy::Handler::MatchCriteria::ClientPort { 9050 }, "port_out");
         portRule.bindTargetChannel(portPtr);
@@ -187,7 +187,7 @@ TEST_CASE("RouteHandler composable rules, fluent builder and rejection reasons",
 
     auto validChan = std::make_unique<MockChannel>("valid_out");
     auto* validPtr = validChan.get();
-    router.registerOutputChannel(std::move(validChan));
+    backend.channels().registerOutputChannel(std::move(validChan));
 
     // Rule 1: Text.contains('\n').times(3) -> Reject("Too many newlines", 422)
     auto rejectNewlines = Proxy::Handler::RouteRule::when(

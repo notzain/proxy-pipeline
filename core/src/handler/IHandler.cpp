@@ -24,102 +24,9 @@ bool IHandler::configure(const Config::Configuration& config)
     return onConfigure(config);
 }
 
-Common::Memory::Borrow<::Backend::IInputChannel> IHandler::registerInputChannel(std::unique_ptr<::Backend::IInputChannel> channel)
-{
-    if (!channel) {
-        PROXY_LOG_ERROR("Attempted to register null input channel");
-        throw std::invalid_argument("Attempted to register null input channel");
-    }
-    auto* rawPtr = channel.get();
-    m_inputChannels.push_back(std::move(channel));
-    return Common::Memory::Borrow<::Backend::IInputChannel>(*rawPtr);
-}
-
-Common::Memory::Borrow<::Backend::IInputChannel> IHandler::bindInputChannel(
-    std::string_view channelName,
-    const Config::Configuration& config)
-{
-    auto channel = m_backend.createInputChannel(channelName, config);
-    if (!channel) {
-        PROXY_LOG_ERROR("Failed to create input channel '{channel}'", channelName);
-        throw std::runtime_error(std::string("Failed to create input channel: ") + std::string(channelName));
-    }
-    return registerInputChannel(std::move(channel));
-}
-
-std::optional<Common::Memory::Borrow<::Backend::IInputChannel>> IHandler::tryBindInputChannel(
-    std::string_view channelName,
-    const Config::Configuration& config) noexcept
-{
-    try {
-        auto channel = m_backend.createInputChannel(channelName, config);
-        if (!channel) {
-            PROXY_LOG_ERROR("Failed to create input channel '{channel}'", channelName);
-            return std::nullopt;
-        }
-        return registerInputChannel(std::move(channel));
-    } catch (const std::exception& e) {
-        PROXY_LOG_ERROR("Exception creating input channel '{channel}': {errorMessage}", channelName, e.what());
-        return std::nullopt;
-    }
-}
-
-Common::Memory::Borrow<::Backend::IOutputChannel> IHandler::bindOutputChannel(
-    std::string_view channelName,
-    const Config::Configuration& config)
-{
-    auto channel = m_backend.createOutputChannel(channelName, config);
-    if (!channel) {
-        PROXY_LOG_ERROR("Failed to create output channel '{channel}'", channelName);
-        throw std::runtime_error(std::string("Failed to create output channel: ") + std::string(channelName));
-    }
-    return registerOutputChannel(std::move(channel));
-}
-
-std::optional<Common::Memory::Borrow<::Backend::IOutputChannel>> IHandler::tryBindOutputChannel(
-    std::string_view channelName,
-    const Config::Configuration& config) noexcept
-{
-    try {
-        auto channel = m_backend.createOutputChannel(channelName, config);
-        if (!channel) {
-            PROXY_LOG_ERROR("Failed to create output channel '{channel}'", channelName);
-            return std::nullopt;
-        }
-        return registerOutputChannel(std::move(channel));
-    } catch (const std::exception& e) {
-        PROXY_LOG_ERROR("Exception creating output channel '{channel}': {errorMessage}", channelName, e.what());
-        return std::nullopt;
-    }
-}
-
 std::size_t IHandler::inputChannelCount() const noexcept
 {
-    return m_inputChannels.size();
-}
-
-void IHandler::pauseAllIngress() noexcept
-{
-    for (auto& channel : m_inputChannels) {
-        channel->pauseIngress();
-    }
-}
-
-void IHandler::resumeAllIngress() noexcept
-{
-    for (auto& channel : m_inputChannels) {
-        channel->resumeIngress();
-    }
-}
-
-bool IHandler::isIngressPaused() const noexcept
-{
-    for (const auto& channel : m_inputChannels) {
-        if (channel->isIngressPaused()) {
-            return true;
-        }
-    }
-    return false;
+    return m_backend.channels().inputChannelCount();
 }
 
 ::Backend::MessageResult IHandler::onMessageReceived(std::string_view, const Backend::MessageView&)
@@ -169,46 +76,9 @@ void IHandler::processBatch(
     }
 }
 
-::Backend::ChannelSendStatus IHandler::forwardWithBackpressure(
-    ::Backend::IOutputChannel& channel,
-    Common::Compat::span<const std::byte> message)
-{
-    const auto status = channel.sendWithStatus(message);
-    if (status == ::Backend::ChannelSendStatus::HighWatermarkReached) {
-        pauseAllIngress();
-    } else if (status == ::Backend::ChannelSendStatus::Success && isIngressPaused()) {
-        resumeAllIngress();
-    }
-    return status;
-}
-
-::Backend::ChannelSendStatus IHandler::forwardWithBackpressure(
-    ::Backend::IOutputChannel& channel,
-    const Backend::MessageView& message)
-{
-    const auto status = channel.sendWithStatus(message);
-    if (status == ::Backend::ChannelSendStatus::HighWatermarkReached) {
-        pauseAllIngress();
-    } else if (status == ::Backend::ChannelSendStatus::Success && isIngressPaused()) {
-        resumeAllIngress();
-    }
-    return status;
-}
-
 ::Backend::IBackend& IHandler::backend() noexcept
 {
     return m_backend;
-}
-
-Common::Memory::Borrow<::Backend::IOutputChannel> IHandler::registerOutputChannel(std::unique_ptr<::Backend::IOutputChannel> channel)
-{
-    if (!channel) {
-        PROXY_LOG_ERROR("Attempted to register null output channel");
-        throw std::invalid_argument("Attempted to register null output channel");
-    }
-    auto* rawPtr = channel.get();
-    m_outputChannels.push_back(std::move(channel));
-    return Common::Memory::Borrow<::Backend::IOutputChannel>(*rawPtr);
 }
 
 void IHandler::step()

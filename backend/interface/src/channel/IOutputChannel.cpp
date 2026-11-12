@@ -52,6 +52,21 @@ std::string_view IOutputChannel::name() const noexcept
     return m_name;
 }
 
+void IOutputChannel::setBackpressureListener(BackpressureListener listener)
+{
+    m_backpressureListener = std::move(listener);
+}
+
+void IOutputChannel::notifyBackpressure(bool throttled) noexcept
+{
+    if (m_backpressureListener) {
+        try {
+            m_backpressureListener(throttled);
+        } catch (...) {
+        }
+    }
+}
+
 ChannelSendStatus IOutputChannel::sendWithStatus(Common::Compat::span<const std::byte> message)
 {
     return send(message) ? ChannelSendStatus::Success : ChannelSendStatus::QueueFull;

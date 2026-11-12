@@ -29,27 +29,22 @@ namespace Proxy::Handler {
 bool MergeHandler::onConfigure(const Core::Config::Configuration& config)
 {
     std::string outChannelName = config.getOr<std::string>("merge.output_channel", "pipe_out");
-    auto outputChannel = backend().createOutputChannel(outChannelName, config);
-    if (!outputChannel) {
-        PROXY_LOG_ERROR("Failed to create output channel '{}'", outChannelName);
-        return false;
-    }
-    m_outputChannel = registerOutputChannel(std::move(outputChannel));
-
     std::string inChannelsStr = config.getOr<std::string>("merge.input_channels", "");
     std::vector<std::string> inChannelNames = splitString(inChannelsStr, ',');
 
-    for (const auto& inName : inChannelNames) {
-        auto inChannel = backend().createInputChannel(inName, config);
-        if (!inChannel) {
-            PROXY_LOG_ERROR("Failed to create input channel '{}'", inName);
-            return false;
-        }
-        auto ptr = registerInputChannel(std::move(inChannel));
-        m_inputChannelsList.push_back(ptr);
-    }
+    try {
+        m_outputChannel = backend().channels().createRoute({ inChannelNames, { outChannelName } }, config);
 
-    return true;
+        for (const auto& inName : inChannelNames) {
+            if (auto* inChan = backend().channels().findInputChannel(inName)) {
+                m_inputChannelsList.push_back(inChan);
+            }
+        }
+        return true;
+    } catch (const std::exception& e) {
+        PROXY_LOG_ERROR("Failed to configure merge routes: {}", e.what());
+        return false;
+    }
 }
 
 Backend::MessageResult MergeHandler::onMessageReceived(std::string_view channelName, const Backend::MessageView& message)

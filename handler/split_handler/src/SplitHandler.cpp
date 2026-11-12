@@ -29,27 +29,20 @@ namespace Proxy::Handler {
 bool SplitHandler::onConfigure(const Core::Config::Configuration& config)
 {
     const auto inputChannelName = config.getOr<std::string>("split.input_channel", "pipe_in");
-    auto inputChannel = backend().createInputChannel(inputChannelName, config);
-    if (!inputChannel) {
-        PROXY_LOG_ERROR("Failed to create input channel '{}'", inputChannelName);
-        return false;
-    }
-    registerInputChannel(std::move(inputChannel));
-
     m_outputChannelsStr = config.getOr<std::string>("split.output_channels", "");
     std::vector<std::string> outChannelNames = splitString(m_outputChannelsStr, ',');
 
-    for (const auto& outName : outChannelNames) {
-        auto outChannel = backend().createOutputChannel(outName, config);
-        if (!outChannel) {
-            PROXY_LOG_ERROR("Failed to create output channel '{}'", outName);
-            return false;
-        }
-        auto ptr = registerOutputChannel(std::move(outChannel));
-        m_outputChannelsList.push_back(ptr);
-    }
+    try {
+        auto borrows = backend().channels().createRoutes({ { inputChannelName }, outChannelNames }, config);
 
-    return true;
+        for (auto borrow : borrows) {
+            m_outputChannelsList.push_back(borrow);
+        }
+        return true;
+    } catch (const std::exception& e) {
+        PROXY_LOG_ERROR("Failed to configure split routes: {}", e.what());
+        return false;
+    }
 }
 
 Backend::MessageResult SplitHandler::onMessageReceived(std::string_view channelName, const Backend::MessageView& message)

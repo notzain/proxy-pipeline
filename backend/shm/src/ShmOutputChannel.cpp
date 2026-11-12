@@ -51,8 +51,12 @@ bool ShmOutputChannel::isValid() const noexcept
         if (wasEmpty) {
             ShmSignaler::notifyOne(m_ring->notEmptySync());
         }
-        if (m_flowController && m_flowController->update(m_ring->size())) {
-            return ::Backend::ChannelSendStatus::HighWatermarkReached;
+        if (m_flowController) {
+            bool throttled = m_flowController->update(m_ring->size());
+            notifyBackpressure(throttled);
+            if (throttled) {
+                return ::Backend::ChannelSendStatus::HighWatermarkReached;
+            }
         }
         return ::Backend::ChannelSendStatus::Success;
     }
@@ -74,8 +78,12 @@ bool ShmOutputChannel::isValid() const noexcept
             if (wasEmpty) {
                 ShmSignaler::notifyOne(m_ring->notEmptySync());
             }
-            if (m_flowController && m_flowController->update(m_ring->size())) {
-                return ::Backend::ChannelSendStatus::HighWatermarkReached;
+            if (m_flowController) {
+                bool throttled = m_flowController->update(m_ring->size());
+                notifyBackpressure(throttled);
+                if (throttled) {
+                    return ::Backend::ChannelSendStatus::HighWatermarkReached;
+                }
             }
             return ::Backend::ChannelSendStatus::Success;
         }

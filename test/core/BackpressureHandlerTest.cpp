@@ -30,11 +30,11 @@ public:
     {
         auto input = std::make_unique<Core::Simulation::MockInputChannel>("ingress");
         m_rawInput = input.get();
-        registerInputChannel(std::move(input));
+        backend().channels().registerInputChannel(std::move(input));
 
         auto output = std::make_unique<Core::Simulation::MockOutputChannel>("egress");
         m_rawOutput = output.get();
-        registerOutputChannel(std::move(output));
+        backend().channels().registerOutputChannel(std::move(output));
     }
 
     Core::Simulation::MockInputChannel* rawInput() const { return m_rawInput; }
@@ -47,7 +47,7 @@ private:
 
 } // namespace
 
-TEST_CASE("IHandler pauseAllIngress and resumeAllIngress control input channels", "[core][handler][backpressure]")
+TEST_CASE("ChannelRegistry pauseAllInputs and resumeAllInputs control input channels", "[core][handler][backpressure]")
 {
     DummyTestBackend backend;
     BackpressureEchoHandler handler(backend);
@@ -58,7 +58,7 @@ TEST_CASE("IHandler pauseAllIngress and resumeAllIngress control input channels"
     REQUIRE(input != nullptr);
     REQUIRE(output != nullptr);
 
-    REQUIRE_FALSE(handler.isIngressPaused());
+    REQUIRE_FALSE(backend.channels().isAnyIngressPaused());
     REQUIRE_FALSE(input->isIngressPaused());
 
     // Push 1 message to input
@@ -66,8 +66,8 @@ TEST_CASE("IHandler pauseAllIngress and resumeAllIngress control input channels"
     REQUIRE(input->pendingCount() == 1);
 
     // Pause all ingress
-    handler.pauseAllIngress();
-    REQUIRE(handler.isIngressPaused());
+    backend.channels().pauseAllInputs();
+    REQUIRE(backend.channels().isAnyIngressPaused());
     REQUIRE(input->isIngressPaused());
 
     // While paused, receiveSlot returns timeout
@@ -82,8 +82,8 @@ TEST_CASE("IHandler pauseAllIngress and resumeAllIngress control input channels"
     REQUIRE(input->pendingCount() == 1);
 
     // Resume all ingress
-    handler.resumeAllIngress();
-    REQUIRE_FALSE(handler.isIngressPaused());
+    backend.channels().resumeAllInputs();
+    REQUIRE_FALSE(backend.channels().isAnyIngressPaused());
     REQUIRE_FALSE(input->isIngressPaused());
 
     // Now message is received cleanly
@@ -125,7 +125,7 @@ TEST_CASE("MockOutputChannel enforces backpressure limits and status", "[core][s
     REQUIRE(out.messageCount() == 3); // Dropped, not recorded
 }
 
-TEST_CASE("IHandler forwardWithBackpressure coordinates ingress pause and resume", "[core][handler][backpressure]")
+TEST_CASE("Output channel send transparently coordinates ingress pause and resume", "[core][handler][backpressure]")
 {
     DummyTestBackend backend;
     BackpressureEchoHandler handler(backend);
@@ -140,28 +140,28 @@ TEST_CASE("IHandler forwardWithBackpressure coordinates ingress pause and resume
 
     std::vector<std::byte> payload = { std::byte { 0xAA }, std::byte { 0xBB } };
 
-    REQUIRE_FALSE(handler.isIngressPaused());
+    REQUIRE_FALSE(backend.channels().isAnyIngressPaused());
     REQUIRE_FALSE(input->isIngressPaused());
 
-    // Send msg 1 (count=1, < 2)
-    auto st1 = handler.forwardWithBackpressure(*output, payload);
-    REQUIRE(st1 == Backend::ChannelSendStatus::Success);
-    REQUIRE_FALSE(handler.isIngressPaused());
+    // Standard send() msg 1 (count=1, < 2) - handler knows nothing about backpressure!
+    bool ok1 = output->send(payload);
+    REQUIRE(ok1);
+    REQUIRE_FALSE(backend.channels().isAnyIngressPaused());
     REQUIRE_FALSE(input->isIngressPaused());
 
-    // Send msg 2 (count=2, >= high watermark) -> automatically pauses ingress!
-    auto st2 = handler.forwardWithBackpressure(*output, payload);
-    REQUIRE(st2 == Backend::ChannelSendStatus::HighWatermarkReached);
-    REQUIRE(handler.isIngressPaused());
+    // Standard send() msg 2 (count=2, >= high watermark) -> channel autonomously triggers pause!
+    bool ok2 = output->send(payload);
+    REQUIRE(ok2);
+    REQUIRE(backend.channels().isAnyIngressPaused());
     REQUIRE(input->isIngressPaused());
 
     // Clear output channel
     output->clear();
     REQUIRE(output->messageCount() == 0);
 
-    // Send msg 3 after clear -> returns Success, automatically resumes ingress!
-    auto st3 = handler.forwardWithBackpressure(*output, payload);
-    REQUIRE(st3 == Backend::ChannelSendStatus::Success);
-    REQUIRE_FALSE(handler.isIngressPaused());
+    // Standard send() msg 3 after clear -> channel autonomously triggers resume!
+    bool ok3 = output->send(payload);
+    REQUIRE(ok3);
+    REQUIRE_FALSE(backend.channels().isAnyIngressPaused());
     REQUIRE_FALSE(input->isIngressPaused());
 }

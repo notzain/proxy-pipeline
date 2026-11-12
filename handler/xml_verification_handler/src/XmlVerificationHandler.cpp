@@ -37,21 +37,13 @@ bool XmlVerificationHandler::onConfigure(const Core::Config::Configuration& conf
     const auto inputChannelName = config.getOr<std::string>("xml.input_channel", "xml_in");
     const auto outputChannelName = config.getOr<std::string>("xml.output_channel", "xml_out");
 
-    auto inChannel = backend().createInputChannel(inputChannelName, config);
-    if (!inChannel) {
-        PROXY_LOG_ERROR("Failed to create input channel '{}'", inputChannelName);
+    try {
+        m_outputChannel = backend().channels().createRoute(inputChannelName, outputChannelName, config);
+        return true;
+    } catch (const std::exception& e) {
+        PROXY_LOG_ERROR("Failed to route XML channels: {}", e.what());
         return false;
     }
-    registerInputChannel(std::move(inChannel));
-
-    auto outChannel = backend().createOutputChannel(outputChannelName, config);
-    if (!outChannel) {
-        PROXY_LOG_ERROR("Failed to create output channel '{}'", outputChannelName);
-        return false;
-    }
-    m_outputChannel = registerOutputChannel(std::move(outChannel));
-
-    return true;
 }
 
 bool XmlVerificationHandler::isSchemaLoaded() const noexcept

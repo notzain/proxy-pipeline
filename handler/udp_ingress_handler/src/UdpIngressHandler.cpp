@@ -13,13 +13,13 @@ bool UdpIngressHandler::onConfigure(const Core::Config::Configuration& config)
 {
     const auto outputChannelName = config.getOr<std::string>("ingress.output_channel", "ingress_out");
 
-    // 1. Output channel is created through the active backend (e.g. SHM, UDS, etc.)
-    auto outChannel = backend().createOutputChannel(outputChannelName, config);
-    if (!outChannel) {
-        PROXY_LOG_ERROR("Failed to create pipeline output channel '{}'", outputChannelName);
+    // 1. Output channel is bound through backend channel registry
+    try {
+        m_outputChannel = backend().channels().bindOutputChannel(outputChannelName, config);
+    } catch (const std::exception& e) {
+        PROXY_LOG_ERROR("Failed to create pipeline output channel '{}': {}", outputChannelName, e.what());
         return false;
     }
-    m_outputChannel = registerOutputChannel(std::move(outChannel));
 
     // 2. Input channel encapsulates external UDP network socket listening
     std::string host = config.getOr<std::string>("ingress.host", "0.0.0.0");
@@ -34,7 +34,8 @@ bool UdpIngressHandler::onConfigure(const Core::Config::Configuration& config)
         static_cast<std::uint16_t>(port),
         static_cast<std::size_t>(bufferSize));
 
-    registerInputChannel(std::move(udpChannel));
+    backend().channels().registerInputChannel(std::move(udpChannel));
+    backend().channels().bindRoute("udp_network_ingress", outputChannelName);
     return true;
 }
 

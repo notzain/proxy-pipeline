@@ -187,7 +187,7 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
     {
         VendorTestHandler handler(backend, /*shouldDrop=*/false);
         auto inputChannel = std::make_unique<Backend::Vendor::VendorInputChannel>("vendor_in", backend, mockReceiver);
-        handler.registerInputChannel(std::move(inputChannel));
+        backend.channels().registerInputChannel(std::move(inputChannel));
 
         mockReceiver->enqueue(1001, "Vendor Order 1001 Data");
 
@@ -217,7 +217,7 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
     {
         VendorTestHandler handler(backend, /*shouldDrop=*/true);
         auto inputChannel = std::make_unique<Backend::Vendor::VendorInputChannel>("vendor_in", backend, mockReceiver);
-        handler.registerInputChannel(std::move(inputChannel));
+        backend.channels().registerInputChannel(std::move(inputChannel));
 
         mockReceiver->enqueue(2002, "Malformed Vendor Data");
 
@@ -244,7 +244,7 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
     {
         VendorTestHandler handler(backend, /*shouldDrop=*/false);
         auto inputChannel = std::make_unique<Backend::Vendor::VendorInputChannel>("vendor_in", backend, mockReceiver);
-        handler.registerInputChannel(std::move(inputChannel));
+        backend.channels().registerInputChannel(std::move(inputChannel));
 
         mockReceiver->enqueue(3001, "Pool Msg 1");
         mockReceiver->enqueue(3002, "Pool Msg 2");
@@ -344,7 +344,7 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
     SECTION("Raw leased payload resembling a Proxy envelope is delivered verbatim and never parsed")
     {
         VendorTestHandler handler(backend, /*shouldDrop=*/false);
-        handler.registerInputChannel(std::make_unique<Backend::Vendor::VendorInputChannel>("vendor_in", backend, mockReceiver));
+        backend.channels().registerInputChannel(std::make_unique<Backend::Vendor::VendorInputChannel>("vendor_in", backend, mockReceiver));
 
         const auto envelope = Backend::MessageView::packRaw(Common::Memory::ByteView(std::string_view("inner"))).value();
         const std::string envelopeBytes(reinterpret_cast<const char*>(envelope.data()), envelope.size());
@@ -370,8 +370,8 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         VendorForwardHandler handler(backend);
         auto inputChannel = std::make_unique<Backend::Vendor::VendorInputChannel>("vendor_in", backend, mockReceiver);
         auto outputChannel = std::make_unique<Backend::Vendor::VendorOutputChannel>("vendor_out", mockManager, mockSender);
-        handler.registerInputChannel(std::move(inputChannel));
-        handler.addOutputChannel(handler.registerOutputChannel(std::move(outputChannel)));
+        backend.channels().registerInputChannel(std::move(inputChannel));
+        handler.addOutputChannel(backend.channels().registerOutputChannel(std::move(outputChannel)));
 
         mockReceiver->enqueue(5005, "Forwarded Vendor Order 5005");
 
@@ -429,9 +429,9 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         auto outChan1 = std::make_unique<Backend::Vendor::VendorOutputChannel>("vendor_out_1", mockManager, mockSender);
         auto outChan2 = std::make_unique<Backend::Vendor::VendorOutputChannel>("vendor_out_2", mockManager, secondSender);
 
-        handler.registerInputChannel(std::move(inputChannel));
-        handler.addOutputChannel(handler.registerOutputChannel(std::move(outChan1)));
-        handler.addOutputChannel(handler.registerOutputChannel(std::move(outChan2)));
+        backend.channels().registerInputChannel(std::move(inputChannel));
+        handler.addOutputChannel(backend.channels().registerOutputChannel(std::move(outChan1)));
+        handler.addOutputChannel(backend.channels().registerOutputChannel(std::move(outChan2)));
 
         mockReceiver->enqueue(7007, "Fanout Vendor Payload");
 
@@ -464,7 +464,7 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
     {
         VendorTestHandler handler(backend, /*shouldDrop=*/false);
         auto inputChannel = std::make_unique<Backend::Vendor::VendorInputChannel>("vendor_in", backend, mockReceiver);
-        handler.registerInputChannel(std::move(inputChannel));
+        backend.channels().registerInputChannel(std::move(inputChannel));
 
         const std::string largePayload(100000, 'Z'); // 100 KB (> 2048 B SBO and > 65535 B batch buffer)
         mockReceiver->enqueue(8001, largePayload);
@@ -537,8 +537,8 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         VendorForwardHandler handler(vendorBackend);
         auto inputChannel = std::make_unique<Backend::Vendor::VendorInputChannel>("vendor_in", vendorBackend, mockReceiver);
         auto outputChannel = std::make_unique<Backend::Vendor::VendorOutputChannel>("vendor_out", mockManager, mockSender);
-        handler.registerInputChannel(std::move(inputChannel));
-        handler.addOutputChannel(handler.registerOutputChannel(std::move(outputChannel)));
+        vendorBackend.channels().registerInputChannel(std::move(inputChannel));
+        handler.addOutputChannel(vendorBackend.channels().registerOutputChannel(std::move(outputChannel)));
 
         mockReceiver->enqueueFile(9002, tempFile.string());
 
@@ -591,7 +591,7 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         auto* inspectPtr = inspectChannel.get();
 
         VendorTestHandler handler(defaultBackend, /*shouldDrop=*/false);
-        handler.registerInputChannel(std::move(inspectChannel));
+        defaultBackend.channels().registerInputChannel(std::move(inspectChannel));
 
         mockReceiver->enqueue(9501, "Zero-Scratch Msg 1");
         mockReceiver->enqueue(9502, "Zero-Scratch Msg 2");

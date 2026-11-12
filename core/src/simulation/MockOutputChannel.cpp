@@ -53,8 +53,12 @@ bool MockOutputChannel::send(Common::Compat::span<const std::byte> message)
     rec.data.assign(message.begin(), message.end());
     m_recorded.push_back(std::move(rec));
 
-    if (m_flowController && m_flowController->update(m_recorded.size())) {
-        return ::Backend::ChannelSendStatus::HighWatermarkReached;
+    if (m_flowController) {
+        bool throttled = m_flowController->update(m_recorded.size());
+        notifyBackpressure(throttled);
+        if (throttled) {
+            return ::Backend::ChannelSendStatus::HighWatermarkReached;
+        }
     }
     return ::Backend::ChannelSendStatus::Success;
 }

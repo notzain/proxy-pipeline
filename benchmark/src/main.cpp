@@ -244,14 +244,14 @@ int main(int argc, char* argv[])
         verifier.onConfigure(config);
         Core::Handler::HandlerRunner verifierRunner(verifier);
         verifierRunner.setExecutionModel(model);
-        verifier.registerInputChannel(std::move(verifierIn));
-        verifier.setOutputChannel(verifier.registerOutputChannel(std::move(verifierOut)));
+        backend->channels().registerInputChannel(std::move(verifierIn));
+        verifier.setOutputChannel(backend->channels().registerOutputChannel(std::move(verifierOut)));
 
         auto receiverIn = backend->createInputChannel("udp_verified", config);
         Proxy::Benchmark::BenchmarkReceiver receiver(*backend, socketMessages);
         Core::Handler::HandlerRunner receiverRunner(receiver);
         receiverRunner.setExecutionModel(model);
-        receiver.registerInputChannel(std::move(receiverIn));
+        backend->channels().registerInputChannel(std::move(receiverIn));
 
         auto senderOut = backend->createOutputChannel("udp_raw", config);
 
@@ -357,7 +357,7 @@ int main(int argc, char* argv[])
         Proxy::Benchmark::BenchmarkReceiver receiver(*backend, udsMessages);
         Core::Handler::HandlerRunner receiverRunner(receiver);
         receiverRunner.setExecutionModel(model);
-        receiver.registerInputChannel(std::move(receiverIn));
+        backend->channels().registerInputChannel(std::move(receiverIn));
 
         auto verifierIn = backend->createInputChannel("uds_raw", config);
         auto verifierOut = backend->createOutputChannel("uds_verified", config);
@@ -365,8 +365,8 @@ int main(int argc, char* argv[])
         verifier.onConfigure(config);
         Core::Handler::HandlerRunner verifierRunner(verifier);
         verifierRunner.setExecutionModel(model);
-        verifier.registerInputChannel(std::move(verifierIn));
-        verifier.setOutputChannel(verifier.registerOutputChannel(std::move(verifierOut)));
+        backend->channels().registerInputChannel(std::move(verifierIn));
+        verifier.setOutputChannel(backend->channels().registerOutputChannel(std::move(verifierOut)));
 
         auto senderOut = backend->createOutputChannel("uds_raw", config);
 
@@ -475,7 +475,7 @@ int main(int argc, char* argv[])
         Proxy::Benchmark::BenchmarkReceiver receiver(*backend, shmMessages);
         Core::Handler::HandlerRunner receiverRunner(receiver);
         receiverRunner.setExecutionModel(model);
-        receiver.registerInputChannel(std::move(receiverIn));
+        backend->channels().registerInputChannel(std::move(receiverIn));
 
         auto verifierIn = backend->createInputChannel("shm_raw", config);
         auto verifierOut = backend->createOutputChannel("shm_verified", config);
@@ -483,8 +483,8 @@ int main(int argc, char* argv[])
         verifier.onConfigure(config);
         Core::Handler::HandlerRunner verifierRunner(verifier);
         verifierRunner.setExecutionModel(model);
-        verifier.registerInputChannel(std::move(verifierIn));
-        verifier.setOutputChannel(verifier.registerOutputChannel(std::move(verifierOut)));
+        backend->channels().registerInputChannel(std::move(verifierIn));
+        verifier.setOutputChannel(backend->channels().registerOutputChannel(std::move(verifierOut)));
 
         auto senderOut = backend->createOutputChannel("shm_raw", config);
 
@@ -577,7 +577,7 @@ int main(int argc, char* argv[])
         Proxy::Benchmark::BenchmarkReceiver receiver(backend, inprocMessages);
         Core::Handler::HandlerRunner receiverRunner(receiver);
         receiverRunner.setExecutionModel(model);
-        receiver.registerInputChannel(std::move(receiverIn));
+        backend.channels().registerInputChannel(std::move(receiverIn));
 
         auto verifierIn = backend.createInputChannel("inproc_raw", config);
         auto verifierOut = backend.createOutputChannel("inproc_verified", config);
@@ -585,8 +585,8 @@ int main(int argc, char* argv[])
         verifier.onConfigure(config);
         Core::Handler::HandlerRunner verifierRunner(verifier);
         verifierRunner.setExecutionModel(model);
-        verifier.registerInputChannel(std::move(verifierIn));
-        verifier.setOutputChannel(verifier.registerOutputChannel(std::move(verifierOut)));
+        backend.channels().registerInputChannel(std::move(verifierIn));
+        verifier.setOutputChannel(backend.channels().registerOutputChannel(std::move(verifierOut)));
 
         auto senderOut = backend.createOutputChannel("inproc_raw", config);
 

@@ -439,8 +439,8 @@ TEST_CASE("IHandler visits input channels without exposing ownership storage", "
     auto second = std::make_unique<MockInputChannel>("registered-second", std::vector<std::string> { });
     auto* firstPtr = first.get();
     auto* secondPtr = second.get();
-    handler.registerInputChannel(std::move(first));
-    handler.registerInputChannel(std::move(second));
+    backend.channels().registerInputChannel(std::move(first));
+    backend.channels().registerInputChannel(std::move(second));
 
     CHECK(handler.inputChannelCount() == 2);
 
@@ -457,16 +457,15 @@ TEST_CASE("IHandler visits input channels without exposing ownership storage", "
     CHECK(channels[1] == secondPtr);
 }
 
-TEST_CASE("IHandler output channel registration and direct dispatch", "[channel][core]")
+TEST_CASE("ChannelRegistry output channel registration and direct dispatch", "[channel][core]")
 {
     Core::Simulation::SimulationBackend backend;
-    TestChainedHandler handler(backend);
     auto mockChan = std::make_unique<MockOutputChannel>();
     auto* rawChan = mockChan.get();
 
-    auto registered = handler.registerOutputChannel(std::move(mockChan));
+    auto registered = backend.channels().registerOutputChannel(std::move(mockChan));
     CHECK(registered == rawChan);
-    CHECK_THROWS_AS(handler.registerOutputChannel(nullptr), std::invalid_argument);
+    CHECK_THROWS_AS(backend.channels().registerOutputChannel(nullptr), std::invalid_argument);
 
     std::string msg = "Hello Sender";
     CHECK(registered->send(Common::Memory::ByteView(msg)));
@@ -488,9 +487,9 @@ TEST_CASE("IHandler Sequential execution model", "[channel][core]")
     auto outChan = std::make_unique<MockOutputChannel>();
     auto* rawOutChan = outChan.get();
 
-    handler.registerInputChannel(std::move(inChan1));
-    handler.registerInputChannel(std::move(inChan2));
-    handler.setOutChannel(handler.registerOutputChannel(std::move(outChan)));
+    backend.channels().registerInputChannel(std::move(inChan1));
+    backend.channels().registerInputChannel(std::move(inChan2));
+    handler.setOutChannel(backend.channels().registerOutputChannel(std::move(outChan)));
 
     runner.start();
 
@@ -516,9 +515,9 @@ TEST_CASE("IHandler Dedicated thread execution model with async start", "[channe
     auto outChan = std::make_unique<MockOutputChannel>();
     auto* rawOutChan = outChan.get();
 
-    handler.registerInputChannel(std::move(inChan1));
-    handler.registerInputChannel(std::move(inChan2));
-    handler.setOutChannel(handler.registerOutputChannel(std::move(outChan)));
+    backend.channels().registerInputChannel(std::move(inChan1));
+    backend.channels().registerInputChannel(std::move(inChan2));
+    handler.setOutChannel(backend.channels().registerOutputChannel(std::move(outChan)));
 
     runner.startAsync();
     runner.wait();
@@ -540,9 +539,9 @@ TEST_CASE("IHandler ThreadPool execution model", "[channel][core]")
     auto outChan = std::make_unique<MockOutputChannel>();
     auto* rawOutChan = outChan.get();
 
-    handler.registerInputChannel(std::move(inChan1));
-    handler.registerInputChannel(std::move(inChan2));
-    handler.setOutChannel(handler.registerOutputChannel(std::move(outChan)));
+    backend.channels().registerInputChannel(std::move(inChan1));
+    backend.channels().registerInputChannel(std::move(inChan2));
+    handler.setOutChannel(backend.channels().registerOutputChannel(std::move(outChan)));
 
     runner.startAsync();
     runner.wait();
@@ -582,7 +581,7 @@ TEST_CASE("Ingress accounting is consistent across execution models", "[channel]
         Core::Handler::HandlerRunner runner(handler);
         runner.setExecutionModel(model);
         handler.setRunner(&runner);
-        handler.registerInputChannel(std::make_unique<MockInputChannel>(
+        backend.channels().registerInputChannel(std::make_unique<MockInputChannel>(
             "accounting", std::vector<std::string> { payload }, true));
 
         runner.startAsync();
@@ -615,9 +614,9 @@ TEST_CASE("Parallel execution models can serialize handler callbacks and step", 
         handler.setRunner(&runner);
         Common::Compat::latch stepStarted(1);
         handler.setStepStarted(&stepStarted);
-        handler.registerInputChannel(std::make_unique<StepWaitingInputChannel>(
+        backend.channels().registerInputChannel(std::make_unique<StepWaitingInputChannel>(
             "first", std::vector<std::string> { "one" }, stepStarted));
-        handler.registerInputChannel(std::make_unique<StepWaitingInputChannel>(
+        backend.channels().registerInputChannel(std::make_unique<StepWaitingInputChannel>(
             "second", std::vector<std::string> { "two" }, stepStarted));
 
         runner.startAsync();
@@ -641,9 +640,9 @@ TEST_CASE("Parallel execution models remain concurrent by default", "[channel][c
         Core::Handler::HandlerRunner runner(handler);
         runner.setExecutionModel(model);
         handler.setRunner(&runner);
-        handler.registerInputChannel(std::make_unique<MockInputChannel>(
+        backend.channels().registerInputChannel(std::make_unique<MockInputChannel>(
             "first", std::vector<std::string> { "one" }));
-        handler.registerInputChannel(std::make_unique<MockInputChannel>(
+        backend.channels().registerInputChannel(std::make_unique<MockInputChannel>(
             "second", std::vector<std::string> { "two" }));
 
         runner.startAsync();
@@ -777,9 +776,9 @@ TEST_CASE("MergeHandler redirects multiple input channels to single output chann
     auto outChan = std::make_unique<MockOutputChannel>();
     auto* rawOut = outChan.get();
 
-    merge.registerInputChannel(std::move(inA));
-    merge.registerInputChannel(std::move(inB));
-    merge.setOutChannel(merge.registerOutputChannel(std::move(outChan)));
+    backend.channels().registerInputChannel(std::move(inA));
+    backend.channels().registerInputChannel(std::move(inB));
+    merge.setOutChannel(backend.channels().registerOutputChannel(std::move(outChan)));
 
     runner.start();
 
@@ -896,7 +895,7 @@ TEST_CASE("Execution models handle oversized jumbo messages exceeding 2048 bytes
         std::string jumboPayload(4096, 'X');
         auto inChan = std::make_unique<MockInputChannel>("jumbo_in", std::vector<std::string> { jumboPayload });
 
-        handler.registerInputChannel(std::move(inChan));
+        backend.channels().registerInputChannel(std::move(inChan));
         runner.startAsync();
         runner.wait();
 
@@ -916,7 +915,7 @@ TEST_CASE("Execution models handle oversized jumbo messages exceeding 2048 bytes
         std::string jumboPayload(8192, 'Y');
         auto inChan = std::make_unique<MockInputChannel>("jumbo_in", std::vector<std::string> { jumboPayload });
 
-        handler.registerInputChannel(std::move(inChan));
+        backend.channels().registerInputChannel(std::move(inChan));
         runner.startAsync();
         runner.wait();
 
@@ -936,7 +935,7 @@ TEST_CASE("Execution models handle oversized jumbo messages exceeding 2048 bytes
         std::string jumboPayload(4096, 'Z');
         auto inChan = std::make_unique<MockInputChannel>("jumbo_in", std::vector<std::string> { jumboPayload });
 
-        handler.registerInputChannel(std::move(inChan));
+        backend.channels().registerInputChannel(std::move(inChan));
         runner.startAsync();
         runner.wait();
 
@@ -1027,7 +1026,7 @@ TEST_CASE("ThreadPool execution model preserves strict FIFO message ordering per
     runner.setExecutionModel(Core::Handler::ThreadPoolModel { .poolSize = 4 });
     handler.setRunner(&runner);
 
-    handler.registerInputChannel(std::make_unique<MockInputChannel>("ordered_chan", expected));
+    backend.channels().registerInputChannel(std::make_unique<MockInputChannel>("ordered_chan", expected));
 
     runner.startAsync();
     runner.wait();

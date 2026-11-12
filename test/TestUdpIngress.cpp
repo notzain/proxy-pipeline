@@ -58,6 +58,11 @@ void sendTestUdpDatagram(const std::string& host, std::uint16_t port, std::strin
 
 class TestOutputChannel : public ::Backend::IOutputChannel {
 public:
+    explicit TestOutputChannel(std::string name = "")
+        : ::Backend::IOutputChannel(std::move(name))
+    {
+    }
+
     using ::Backend::IOutputChannel::send;
     using ::Backend::IOutputChannel::sendBatch;
 
@@ -155,9 +160,9 @@ public:
         return nullptr;
     }
 
-    std::unique_ptr<::Backend::IOutputChannel> createOutputChannel(std::string_view, const ::Backend::IConfig&) override
+    std::unique_ptr<::Backend::IOutputChannel> createOutputChannel(std::string_view name, const ::Backend::IConfig&) override
     {
-        auto channel = std::make_unique<TestOutputChannel>();
+        auto channel = std::make_unique<TestOutputChannel>(std::string(name));
         m_lastCreatedOutput = channel.get();
         return channel;
     }

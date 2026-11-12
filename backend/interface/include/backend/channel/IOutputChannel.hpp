@@ -3,6 +3,7 @@
 #include "backend/channel/ChannelSendStatus.hpp"
 #include "common/compat/Span.hpp"
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -29,6 +30,18 @@ public:
      * @brief Gets the logical identifier or configuration name of this channel.
      */
     [[nodiscard]] std::string_view name() const noexcept;
+
+    /**
+     * @brief Signature of the callback invoked when backpressure transitions between throttled and clear.
+     *
+     * @param throttled True if downstream reached HighWatermarkReached; false if cleared to low watermark/normal.
+     */
+    using BackpressureListener = std::function<void(bool throttled)>;
+
+    /**
+     * @brief Registers a backpressure listener that the channel triggers autonomously upon watermark transitions.
+     */
+    void setBackpressureListener(BackpressureListener listener);
 
     /**
      * @brief Transmits a raw or pre-packed byte buffer through this output channel.
@@ -97,8 +110,14 @@ protected:
     IOutputChannel(IOutputChannel&&) noexcept = default;
     IOutputChannel& operator=(IOutputChannel&&) noexcept = default;
 
+    /**
+     * @brief Helper invoked by subclasses when their send or queue status changes.
+     */
+    void notifyBackpressure(bool throttled) noexcept;
+
 private:
     std::string m_name;
+    BackpressureListener m_backpressureListener;
 };
 
 } // namespace Backend
