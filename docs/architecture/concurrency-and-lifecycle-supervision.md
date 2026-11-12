@@ -128,6 +128,37 @@ flowchart LR
    - `sendWithStatus()` on `IOutputChannel` returns `Success`, `HighWatermarkReached`, `QueueFull`, or `FatalError`.
    - Downstream saturation signals are bubbled up to `IHandler` to pause ingress across all bound input channels (`pauseAllIngress()`).
 
+### Why Ingress Backpressure is Critical: Core Benefits & Trade-offs
+
+In any queuing pipeline where arrival rate ($\lambda$) temporarily or permanently exceeds service rate ($\mu$), unmanaged queues either expand until out-of-memory (OOM) crashes occur, or silently drop packets mid-pipeline. While external clients (particularly over lossy protocols like raw UDP) may continue transmitting regardless of receiver state, pushing backpressure all the way to **ingress** provides fundamental architectural guarantees:
+
+#### 1. Eliminating "Zombie" Work (CPU & Cache Starvation)
+- **Without Ingress Backpressure**: Dropping occurs late in the pipeline (e.g. at step 3 or 4 when writing to a saturated shared-memory ring or database sink). The CPU has already incurred system call overhead, memory copies, binary framing parsing, XML/JSON schema validation, and heap allocations on a packet that is ultimately discarded.
+- **With Ingress Backpressure**: When downstream queues reach high watermarks, ingress immediately pauses. For UDP, drops occur strictly at the OS socket receive buffer (`SO_RCVBUF`). The CPU spends zero cycles parsing or validating doomed packets, leaving 100% of CPU and cache capacity available to drain in-flight, valid messages.
+
+#### 2. Preserving Pipeline Data Consistency & Transaction Boundaries
+- In multi-handler chains, messages often trigger stateful side effects (updating sequence counters, order state tables, deduplication caches, or audit indices).
+- Late pipeline drops leave the system in an inconsistent state: handler $A$ records the sequence advance, but handler $B$ never dispatches it.
+- Ingress backpressure guarantees **all-or-nothing processing**: once a message successfully enters the pipeline from ingress, downstream capacity is reserved to ensure it reaches completion.
+
+#### 3. Absorbing Microbursts with Zero Drops (The Time Dimension)
+- Real-world high-throughput traffic is characteristically bursty (e.g. microbursts of 200k msg/s over 10 ms vs. an average processing capacity of 50k msg/s).
+- Rather than immediately dropping packets internally when a worker falls momentarily behind, ingress backpressure pauses channel polling for a few milliseconds.
+- The operating system kernel socket buffer (`SO_RCVBUF`, e.g. 8–16 MB) or network interface ring absorbs the microburst. Once worker threads drain past the low watermark (50%), ingress resumes and empties the kernel buffer, resulting in **zero dropped packets** and only a transient, microsecond-level latency bump.
+
+#### 4. Physical Sender Throttling on Reliable Transports
+- On reliable transports—such as TCP sockets, Unix Domain Sockets (`backend-uds`), or Shared Memory IPC (`backend-shm`):
+  - Ingress pause shrinks the **TCP Receive Window (`Win=0`)**, physically halting the sender's kernel transmit buffer.
+  - On shared memory or UDS, the upstream handler process blocks on futex wait or yields its timeslice.
+  - Backpressure travels in reverse across the entire process chain, achieving **deterministic, 100% zero-drop streaming**.
+
+| Metric | Without Backpressure | With Ingress Backpressure |
+| :--- | :--- | :--- |
+| **Microbursts (< 50ms)** | Packets drop immediately when internal queue hits 100% | **Zero drops** (absorbed cleanly by OS socket buffer / queue hysteresis) |
+| **Sustained Overload (UDP)** | Packets processed, validated, then dropped late (wasted CPU/cache) | Dropped at kernel boundary before consuming CPU cycles |
+| **Sustained Overload (TCP/SHM)** | Memory exhaustion (OOM) or uncoordinated drop | **Zero drops** (sender is physically throttled via flow control) |
+| **Pipeline Consistency** | Partial processing and broken sequence state | All-or-nothing: messages entering the pipeline are guaranteed to finish |
+
 ---
 
 ## 5. Signal Safety & Graceful Shutdown
