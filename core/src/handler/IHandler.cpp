@@ -98,6 +98,30 @@ std::size_t IHandler::inputChannelCount() const noexcept
     return m_inputChannels.size();
 }
 
+void IHandler::pauseAllIngress() noexcept
+{
+    for (auto& channel : m_inputChannels) {
+        channel->pauseIngress();
+    }
+}
+
+void IHandler::resumeAllIngress() noexcept
+{
+    for (auto& channel : m_inputChannels) {
+        channel->resumeIngress();
+    }
+}
+
+bool IHandler::isIngressPaused() const noexcept
+{
+    for (const auto& channel : m_inputChannels) {
+        if (channel->isIngressPaused()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 ::Backend::MessageResult IHandler::onMessageReceived(std::string_view, const Backend::MessageView&)
 {
     return ::Backend::Consumed { };

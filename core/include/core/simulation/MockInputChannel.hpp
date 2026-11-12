@@ -66,6 +66,11 @@ public:
      */
     [[nodiscard]] std::size_t pendingCount() const;
 
+    // Backend::IInputChannel backpressure flow-control implementation
+    void pauseIngress() noexcept override;
+    void resumeIngress() noexcept override;
+    [[nodiscard]] bool isIngressPaused() const noexcept override;
+
     // Backend::IInputChannel interface implementation
     Common::Net::BytesResult receiveSlot(::Backend::BufferSlot& slot, Timeout timeout) override;
     Common::Net::BatchResult receiveBatch(
@@ -78,6 +83,7 @@ private:
     const SimulationClock* m_clock { nullptr };
     mutable std::mutex m_mutex;
     std::deque<TimedMessage> m_queue;
+    std::atomic<bool> m_paused { false };
 };
 
 } // namespace Core::Simulation

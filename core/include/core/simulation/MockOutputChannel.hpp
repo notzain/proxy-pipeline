@@ -34,11 +34,21 @@ public:
 
     using ::Backend::IOutputChannel::send;
     using ::Backend::IOutputChannel::sendBatch;
+    using ::Backend::IOutputChannel::sendWithStatus;
+
+    /**
+     * @brief Configures mock capacity limit and backpressure thresholds.
+     *
+     * @param maxCapacity Maximum messages stored before QueueFull. 0 = unbounded.
+     * @param highWatermark Threshold at which HighWatermarkReached is returned. 0 = disabled.
+     */
+    void setBackpressureLimits(std::size_t maxCapacity, std::size_t highWatermark = 0) noexcept;
 
     /**
      * @brief Backend::IOutputChannel implementation.
      */
     bool send(Common::Compat::span<const std::byte> message) override;
+    ::Backend::ChannelSendStatus sendWithStatus(Common::Compat::span<const std::byte> message) override;
     std::size_t sendBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages) override;
 
     /**
@@ -70,6 +80,8 @@ private:
     const SimulationClock* m_clock { nullptr };
     mutable std::mutex m_mutex;
     std::vector<RecordedMessage> m_recorded;
+    std::size_t m_maxCapacity { 0 };
+    std::size_t m_highWatermark { 0 };
 };
 
 } // namespace Core::Simulation

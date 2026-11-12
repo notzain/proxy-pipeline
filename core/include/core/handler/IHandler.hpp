@@ -136,6 +136,25 @@ public:
     }
 
     /**
+     * @brief Pauses message reception across all registered input channels.
+     *
+     * Invoked when downstream backpressure triggers.
+     */
+    void pauseAllIngress() noexcept;
+
+    /**
+     * @brief Resumes message reception across all registered input channels.
+     *
+     * Invoked when downstream backpressure clears.
+     */
+    void resumeAllIngress() noexcept;
+
+    /**
+     * @brief Checks if input channels are currently paused due to backpressure.
+     */
+    [[nodiscard]] bool isIngressPaused() const noexcept;
+
+    /**
      * @brief Gets the number of registered input channels.
      */
     [[nodiscard]] std::size_t inputChannelCount() const noexcept;

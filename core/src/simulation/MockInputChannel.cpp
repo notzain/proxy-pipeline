@@ -53,8 +53,26 @@ std::size_t MockInputChannel::pendingCount() const
     return m_queue.size();
 }
 
+void MockInputChannel::pauseIngress() noexcept
+{
+    m_paused.store(true, std::memory_order_release);
+}
+
+void MockInputChannel::resumeIngress() noexcept
+{
+    m_paused.store(false, std::memory_order_release);
+}
+
+bool MockInputChannel::isIngressPaused() const noexcept
+{
+    return m_paused.load(std::memory_order_acquire);
+}
+
 bool MockInputChannel::isReady(const TimedMessage& msg) const
 {
+    if (m_paused.load(std::memory_order_acquire)) {
+        return false;
+    }
     if (msg.scheduledTimeNs == 0 || !m_clock) {
         return true;
     }
