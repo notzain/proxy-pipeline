@@ -165,44 +165,52 @@ namespace {
     }
 
     /**
+     * @brief Context bundle grouping all invariant dependencies required by channel poller loops.
+     */
+    struct PollerContext {
+        std::string_view channelName;
+        ::Backend::IInputChannel& channel;
+        std::size_t channelIdx { 0 };
+        const std::shared_ptr<Common::Memory::BufferPool>& bufferPool;
+        Detail::IngressBatchScratch<16>& scratch;
+        Core::Telemetry::Counter& enqueueBackpressureCounter;
+        Handler::IHandler::Timeout timeout;
+        Common::Compat::stop_token stoken;
+    };
+
+    /**
      * @brief Ingests datagrams into pooled BufferSlices or leased views and enqueues them onto the shared MPMC work queue.
      */
     bool pollUnconstrained(
-        std::string_view channelName,
-        ::Backend::IInputChannel& channel,
+        const PollerContext& ctx,
         SharedQueueType& sharedQueue,
-        Common::Net::FlowController* flowController,
-        const std::shared_ptr<Common::Memory::BufferPool>& bufferPool,
-        Detail::IngressBatchScratch<16>& scratch,
-        Core::Telemetry::Counter& enqueueBackpressureCounter,
-        Handler::IHandler::Timeout timeout,
-        Common::Compat::stop_token stoken)
+        Common::Net::FlowController* flowController)
     {
         // Dynamic Ingress Flow Control via FlowController
         if (flowController) {
             if (flowController->update(sharedQueue.size())) {
-                channel.pauseIngress();
-            } else if (channel.isIngressPaused()) {
-                channel.resumeIngress();
+                ctx.channel.pauseIngress();
+            } else if (ctx.channel.isIngressPaused()) {
+                ctx.channel.resumeIngress();
             }
         }
 
-        auto batchSlots = scratch.preparePooled(channel, bufferPool);
+        auto batchSlots = ctx.scratch.preparePooled(ctx.channel, ctx.bufferPool);
 
-        auto result = channel.receiveBatch(batchSlots, timeout);
-        const bool failed = channelFailed(channelName, result);
+        auto result = ctx.channel.receiveBatch(batchSlots, ctx.timeout);
+        const bool failed = channelFailed(ctx.channelName, result);
         const std::size_t received = result.isOk() ? result.unwrap() : result.unwrapErr().receivedCount;
-        scratch.releaseUnusedFrom(received);
+        ctx.scratch.releaseUnusedFrom(received);
         if (failed && received == 0) {
             return false;
         }
 
         for (std::size_t i = 0; i < received; ++i) {
             MessageTask task;
-            populateTaskFromSlot(task, channelName, batchSlots[i], scratch.slice(i));
+            populateTaskFromSlot(task, ctx.channelName, batchSlots[i], ctx.scratch.slice(i));
             if (!sharedQueue.tryPush(std::move(task))) {
-                enqueueBackpressureCounter.increment();
-                sharedQueue.push(std::move(task), stoken);
+                ctx.enqueueBackpressureCounter.increment();
+                sharedQueue.push(std::move(task), ctx.stoken);
             }
         }
         return !failed;
@@ -212,16 +220,9 @@ namespace {
      * @brief Ingests datagrams and groups them by client flow / channel to guarantee strict FIFO ordering.
      */
     bool pollStrictFifo(
-        std::string_view channelName,
-        ::Backend::IInputChannel& channel,
-        std::size_t channelIdx,
+        const PollerContext& ctx,
         Common::Compat::span<const std::unique_ptr<QueueType>> queues,
-        Common::Compat::span<const std::unique_ptr<Common::Net::FlowController>> flowControllers,
-        const std::shared_ptr<Common::Memory::BufferPool>& bufferPool,
-        Detail::IngressBatchScratch<16>& scratch,
-        Core::Telemetry::Counter& enqueueBackpressureCounter,
-        Handler::IHandler::Timeout timeout,
-        Common::Compat::stop_token stoken)
+        Common::Compat::span<const std::unique_ptr<Common::Net::FlowController>> flowControllers)
     {
         // Dynamic Ingress Flow Control via per-worker FlowControllers
         bool anyThrottled = false;
@@ -232,21 +233,21 @@ namespace {
         }
 
         if (anyThrottled) {
-            channel.pauseIngress();
-        } else if (channel.isIngressPaused()) {
-            channel.resumeIngress();
+            ctx.channel.pauseIngress();
+        } else if (ctx.channel.isIngressPaused()) {
+            ctx.channel.resumeIngress();
         }
 
         // Strict FIFO must inspect packet headers (IP/port) BEFORE choosing which worker SPSC queue to push to,
         // so we cannot write directly into a worker's SPSC ring before receiveBatch(). Instead, we pre-attach
         // BufferSlices so the kernel writes once into pool memory, then route each contiguous flow run to its worker.
-        auto batchSlots = scratch.preparePooled(channel, bufferPool);
+        auto batchSlots = ctx.scratch.preparePooled(ctx.channel, ctx.bufferPool);
 
-        auto result = channel.receiveBatch(batchSlots, timeout);
+        auto result = ctx.channel.receiveBatch(batchSlots, ctx.timeout);
 
-        const bool failed = channelFailed(channelName, result);
+        const bool failed = channelFailed(ctx.channelName, result);
         const std::size_t received = result.isOk() ? result.unwrap() : result.unwrapErr().receivedCount;
-        scratch.releaseUnusedFrom(received);
+        ctx.scratch.releaseUnusedFrom(received);
         if (failed && received == 0) {
             return false;
         }
@@ -259,17 +260,17 @@ namespace {
         std::size_t runStart = 0;
         while (runStart < received) {
             Common::Memory::ByteView firstSpan(batchSlots[runStart].filledSpan());
-            const std::size_t workerIdx = computeFlowWorkerIndex(channelIdx, firstSpan, batchSlots[runStart].format(), numWorkers);
-            const std::size_t runEnd = findContiguousFlowRun(runStart, received, channelIdx, batchSlots, workerIdx, numWorkers);
+            const std::size_t workerIdx = computeFlowWorkerIndex(ctx.channelIdx, firstSpan, batchSlots[runStart].format(), numWorkers);
+            const std::size_t runEnd = findContiguousFlowRun(runStart, received, ctx.channelIdx, batchSlots, workerIdx, numWorkers);
             const std::size_t runCount = runEnd - runStart;
 
             auto populateTasks = [&](MessageTask& slot, std::size_t idx) {
                 const std::size_t pktIdx = runStart + idx;
-                populateTaskFromSlot(slot, channelName, batchSlots[pktIdx], scratch.slice(pktIdx));
+                populateTaskFromSlot(slot, ctx.channelName, batchSlots[pktIdx], ctx.scratch.slice(pktIdx));
             };
             if (!queues[workerIdx]->tryPushBatch(runCount, populateTasks)) {
-                enqueueBackpressureCounter.increment();
-                queues[workerIdx]->pushBatch(runCount, populateTasks, stoken);
+                ctx.enqueueBackpressureCounter.increment();
+                queues[workerIdx]->pushBatch(runCount, populateTasks, ctx.stoken);
             }
 
             runStart = runEnd;
@@ -393,12 +394,23 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
             Detail::IngressBatchScratch<16> scratch;
 
             while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {
+                PollerContext ctx {
+                    channelName,
+                    *channelPtr,
+                    currentChannelIdx,
+                    m_bufferPool,
+                    scratch,
+                    *enqueueBackpressureCounter,
+                    channelTimeout,
+                    stoken
+                };
+
                 if (!enforceFifo) {
-                    if (!pollUnconstrained(channelName, *channelPtr, *m_sharedQueue, m_sharedFlowController.get(), m_bufferPool, scratch, *enqueueBackpressureCounter, channelTimeout, stoken)) {
+                    if (!pollUnconstrained(ctx, *m_sharedQueue, m_sharedFlowController.get())) {
                         break;
                     }
                 } else {
-                    if (!pollStrictFifo(channelName, *channelPtr, currentChannelIdx, m_workerQueues, m_workerFlowControllers, m_bufferPool, scratch, *enqueueBackpressureCounter, channelTimeout, stoken)) {
+                    if (!pollStrictFifo(ctx, m_workerQueues, m_workerFlowControllers)) {
                         break;
                     }
                 }
