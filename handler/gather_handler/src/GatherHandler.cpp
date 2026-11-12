@@ -39,13 +39,13 @@ bool GatherHandler::onConfigure(const Core::Config::Configuration& config)
     }
 
     try {
-        m_outputChannel = backend().channels().createRoute({ inChannelNames, { outChannelName } }, config);
+        m_outputChannel = backend().channels().bindOutput(outChannelName, config);
 
         for (const auto& inName : inChannelNames) {
-            if (auto* inChan = backend().channels().findInputChannel(inName)) {
-                m_inputChannelsList.push_back(inChan);
-            }
+            auto inChan = backend().channels().bindInput(inName, config);
+            m_inputChannelsList.push_back(&inChan.get());
         }
+        backend().channels().connect(inChannelNames, outChannelName);
     } catch (const std::exception& e) {
         PROXY_LOG_ERROR("Failed to configure gather routes: {}", e.what());
         return false;

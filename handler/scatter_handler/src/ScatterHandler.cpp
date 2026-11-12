@@ -50,11 +50,13 @@ bool ScatterHandler::onConfigure(const Core::Config::Configuration& config)
     }
 
     try {
-        auto borrows = backend().channels().createRoutes({ { inputChannelName }, outChannelNames }, config);
+        backend().channels().bindInput(inputChannelName, config);
 
-        for (auto borrow : borrows) {
-            m_outputChannelsList.push_back(borrow);
+        for (const auto& outName : outChannelNames) {
+            auto outBorrow = backend().channels().bindOutput(outName, config);
+            m_outputChannelsList.push_back(outBorrow);
         }
+        backend().channels().connect(inputChannelName, outChannelNames);
         PROXY_LOG_INFO("Configured with {} inspection branches", m_outputChannelsList.size());
         return true;
     } catch (const std::exception& e) {

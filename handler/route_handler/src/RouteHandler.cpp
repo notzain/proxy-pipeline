@@ -22,8 +22,8 @@ bool RouteHandler::onConfigure(const Core::Config::Configuration& config)
     // Register default output if configured
     if (!cfg.defaultOutputChannel->empty()) {
         try {
-            m_defaultOutputChannel = backend().channels().createRoute(
-                cfg.inputChannel.value(), cfg.defaultOutputChannel.value(), config);
+            m_defaultOutputChannel = backend().channels().bindOutput(cfg.defaultOutputChannel.value(), config);
+            backend().channels().connect(cfg.inputChannel.value(), cfg.defaultOutputChannel.value());
         } catch (const std::exception& e) {
             PROXY_LOG_WARN("Failed to create default output channel '{}': {}", cfg.defaultOutputChannel, e.what());
         }
@@ -47,8 +47,8 @@ bool RouteHandler::onConfigure(const Core::Config::Configuration& config)
                 Common::Memory::ObserverPtr<::Backend::IOutputChannel> outPtr;
                 if (it == createdChannels.end()) {
                     try {
-                        auto borrow = backend().channels().createRoute(
-                            cfg.inputChannel.value(), target, config);
+                        auto borrow = backend().channels().bindOutput(target, config);
+                        backend().channels().connect(cfg.inputChannel.value(), target);
                         outPtr = borrow;
                         createdChannels[target] = outPtr;
                     } catch (const std::exception& e) {

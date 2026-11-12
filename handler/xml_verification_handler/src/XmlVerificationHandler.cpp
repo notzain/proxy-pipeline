@@ -38,7 +38,9 @@ bool XmlVerificationHandler::onConfigure(const Core::Config::Configuration& conf
     const auto outputChannelName = config.getOr<std::string>("xml.output_channel", "xml_out");
 
     try {
-        m_outputChannel = backend().channels().createRoute(inputChannelName, outputChannelName, config);
+        backend().channels().bindInput(inputChannelName, config);
+        m_outputChannel = backend().channels().bindOutput(outputChannelName, config);
+        backend().channels().connect(inputChannelName, outputChannelName);
         return true;
     } catch (const std::exception& e) {
         PROXY_LOG_ERROR("Failed to route XML channels: {}", e.what());

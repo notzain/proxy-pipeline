@@ -4,9 +4,9 @@
 #include "backend/channel/ChannelSendStatus.hpp"
 #include "backend/channel/IInputChannel.hpp"
 #include "backend/channel/IOutputChannel.hpp"
-#include "backend/channel/Route.hpp"
 #include "common/memory/Borrow.hpp"
 #include <cstddef>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <string>
@@ -21,8 +21,8 @@ class IBackend;
 /**
  * @brief Authoritative catalog and topology coordinator managing channel lifecycles and backpressure.
  *
- * Owned by IBackend. Provides direct channel binding, endpoint creation, and route mapping
- * linking upstream ingress channels to downstream egress channels.
+ * Owned by IBackend. Provides direct channel binding (bindInput / bindOutput) and decoupled
+ * topology routing (connect) for linking upstream ingress channels to downstream egress channels.
  */
 class ChannelRegistry {
 public:
@@ -42,49 +42,48 @@ public:
     // --- Direct Channel Binding ---
 
     /**
-     * @brief Creates and registers an input channel via the parent backend.
+     * @brief Creates and registers an input channel via the parent backend (or returns existing if already registered).
      */
     Common::Memory::Borrow<IInputChannel> bindInput(std::string_view name, const IConfig& config);
     Common::Memory::Borrow<IInputChannel> bindInputChannel(std::string_view name, const IConfig& config);
     std::optional<Common::Memory::Borrow<IInputChannel>> tryBindInputChannel(std::string_view name, const IConfig& config) noexcept;
 
     /**
-     * @brief Creates and registers an output channel via the parent backend.
+     * @brief Creates and registers an output channel via the parent backend (or returns existing if already registered).
      */
     Common::Memory::Borrow<IOutputChannel> bindOutput(std::string_view name, const IConfig& config);
     Common::Memory::Borrow<IOutputChannel> bindOutputChannel(std::string_view name, const IConfig& config);
     std::optional<Common::Memory::Borrow<IOutputChannel>> tryBindOutputChannel(std::string_view name, const IConfig& config) noexcept;
-
-    // --- Route Creation ---
-
-    /**
-     * @brief Binds a defined route (from a Route struct or 1-to-1 names), creating channels if needed and wiring backpressure.
-     * @return Cached Borrow to the primary output channel.
-     * @throws std::logic_error If the route has no outputs specified.
-     */
-    Common::Memory::Borrow<IOutputChannel> createRoute(const Route& route, const IConfig& config);
-    Common::Memory::Borrow<IOutputChannel> createRoute(std::string_view inputChannelName, std::string_view outputChannelName, const IConfig& config);
-
-    /**
-     * @brief Binds a defined route and returns all output channels (useful for fan-out / split routes).
-     */
-    std::vector<Common::Memory::Borrow<IOutputChannel>> createRoutes(const Route& route, const IConfig& config);
 
     // --- Direct Channel Registration ---
 
     Common::Memory::Borrow<IInputChannel> registerInputChannel(std::unique_ptr<IInputChannel> channel);
     Common::Memory::Borrow<IOutputChannel> registerOutputChannel(std::unique_ptr<IOutputChannel> channel);
 
-    // --- Low-Level Route Bindings ---
+    // --- Decoupled Routing & Flow Connections ---
 
     /**
-     * @brief Explicitly binds an upstream input channel to a downstream output channel.
+     * @brief Connects an upstream input channel to a downstream output channel for backpressure propagation.
      */
+    void connect(std::string_view inputChannelName, std::string_view outputChannelName);
+    void connect(const IInputChannel& inputChannel, const IOutputChannel& outputChannel);
+
+    /**
+     * @brief Connects multiple upstream input channels to a downstream output channel (Fan-In / Merge).
+     */
+    void connect(const std::vector<std::string>& inputChannelNames, std::string_view outputChannelName);
+    void connect(std::initializer_list<std::string_view> inputChannelNames, std::string_view outputChannelName);
+    void connect(const std::vector<Common::Memory::Borrow<IInputChannel>>& inputs, const IOutputChannel& output);
+
+    /**
+     * @brief Connects a single upstream input channel to multiple downstream output channels (Fan-Out / Split).
+     */
+    void connect(std::string_view inputChannelName, const std::vector<std::string>& outputChannelNames);
+    void connect(std::string_view inputChannelName, std::initializer_list<std::string_view> outputChannelNames);
+    void connect(const IInputChannel& input, const std::vector<Common::Memory::Borrow<IOutputChannel>>& outputs);
+
+    // Legacy / low-level aliases
     void bindRoute(std::string_view inputChannelName, std::string_view outputChannelName);
-
-    /**
-     * @brief Binds multiple upstream input channels to a downstream output channel (e.g. Merge).
-     */
     void bindRoutes(const std::vector<std::string>& inputChannelNames, std::string_view outputChannelName);
 
     // --- Channel Lookups & Queries ---

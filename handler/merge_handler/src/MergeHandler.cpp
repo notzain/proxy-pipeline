@@ -33,13 +33,13 @@ bool MergeHandler::onConfigure(const Core::Config::Configuration& config)
     std::vector<std::string> inChannelNames = splitString(inChannelsStr, ',');
 
     try {
-        m_outputChannel = backend().channels().createRoute({ inChannelNames, { outChannelName } }, config);
+        m_outputChannel = backend().channels().bindOutput(outChannelName, config);
 
         for (const auto& inName : inChannelNames) {
-            if (auto* inChan = backend().channels().findInputChannel(inName)) {
-                m_inputChannelsList.push_back(inChan);
-            }
+            auto inChan = backend().channels().bindInput(inName, config);
+            m_inputChannelsList.push_back(&inChan.get());
         }
+        backend().channels().connect(inChannelNames, outChannelName);
         return true;
     } catch (const std::exception& e) {
         PROXY_LOG_ERROR("Failed to configure merge routes: {}", e.what());

@@ -33,11 +33,13 @@ bool SplitHandler::onConfigure(const Core::Config::Configuration& config)
     std::vector<std::string> outChannelNames = splitString(m_outputChannelsStr, ',');
 
     try {
-        auto borrows = backend().channels().createRoutes({ { inputChannelName }, outChannelNames }, config);
+        backend().channels().bindInput(inputChannelName, config);
 
-        for (auto borrow : borrows) {
-            m_outputChannelsList.push_back(borrow);
+        for (const auto& outName : outChannelNames) {
+            auto outBorrow = backend().channels().bindOutput(outName, config);
+            m_outputChannelsList.push_back(outBorrow);
         }
+        backend().channels().connect(inputChannelName, outChannelNames);
         return true;
     } catch (const std::exception& e) {
         PROXY_LOG_ERROR("Failed to configure split routes: {}", e.what());

@@ -22,6 +22,9 @@ Common::Memory::Borrow<IInputChannel> ChannelRegistry::bindInput(std::string_vie
 
 Common::Memory::Borrow<IInputChannel> ChannelRegistry::bindInputChannel(std::string_view name, const IConfig& config)
 {
+    if (auto* existing = findInputChannel(name)) {
+        return Common::Memory::Borrow<IInputChannel>(*existing);
+    }
     auto channel = m_backend.createInputChannel(name, config);
     if (!channel) {
         throw std::runtime_error(std::string("Failed to create input channel: ") + std::string(name));
@@ -32,6 +35,9 @@ Common::Memory::Borrow<IInputChannel> ChannelRegistry::bindInputChannel(std::str
 std::optional<Common::Memory::Borrow<IInputChannel>> ChannelRegistry::tryBindInputChannel(std::string_view name, const IConfig& config) noexcept
 {
     try {
+        if (auto* existing = findInputChannel(name)) {
+            return Common::Memory::Borrow<IInputChannel>(*existing);
+        }
         auto channel = m_backend.createInputChannel(name, config);
         if (!channel) {
             return std::nullopt;
@@ -49,6 +55,9 @@ Common::Memory::Borrow<IOutputChannel> ChannelRegistry::bindOutput(std::string_v
 
 Common::Memory::Borrow<IOutputChannel> ChannelRegistry::bindOutputChannel(std::string_view name, const IConfig& config)
 {
+    if (auto* existing = findOutputChannel(name)) {
+        return Common::Memory::Borrow<IOutputChannel>(*existing);
+    }
     auto channel = m_backend.createOutputChannel(name, config);
     if (!channel) {
         throw std::runtime_error(std::string("Failed to create output channel: ") + std::string(name));
@@ -59,6 +68,9 @@ Common::Memory::Borrow<IOutputChannel> ChannelRegistry::bindOutputChannel(std::s
 std::optional<Common::Memory::Borrow<IOutputChannel>> ChannelRegistry::tryBindOutputChannel(std::string_view name, const IConfig& config) noexcept
 {
     try {
+        if (auto* existing = findOutputChannel(name)) {
+            return Common::Memory::Borrow<IOutputChannel>(*existing);
+        }
         auto channel = m_backend.createOutputChannel(name, config);
         if (!channel) {
             return std::nullopt;
@@ -67,60 +79,6 @@ std::optional<Common::Memory::Borrow<IOutputChannel>> ChannelRegistry::tryBindOu
     } catch (...) {
         return std::nullopt;
     }
-}
-
-Common::Memory::Borrow<IOutputChannel> ChannelRegistry::createRoute(const Route& route, const IConfig& config)
-{
-    for (const auto& inName : route.inputs) {
-        if (!findInputChannel(inName)) {
-            bindInputChannel(inName, config);
-        }
-    }
-
-    if (route.outputs.empty()) {
-        throw std::logic_error("ChannelRegistry::createRoute called on a route without outputs");
-    }
-
-    const auto& outName = route.outputs.front();
-    auto outBorrow = findOutputChannel(outName)
-        ? Common::Memory::Borrow<IOutputChannel>(*findOutputChannel(outName))
-        : bindOutputChannel(outName, config);
-
-    for (const auto& inName : route.inputs) {
-        bindRoute(inName, outName);
-    }
-
-    return outBorrow;
-}
-
-Common::Memory::Borrow<IOutputChannel> ChannelRegistry::createRoute(std::string_view inputChannelName, std::string_view outputChannelName, const IConfig& config)
-{
-    return createRoute(Route { { std::string(inputChannelName) }, { std::string(outputChannelName) } }, config);
-}
-
-std::vector<Common::Memory::Borrow<IOutputChannel>> ChannelRegistry::createRoutes(const Route& route, const IConfig& config)
-{
-    for (const auto& inName : route.inputs) {
-        if (!findInputChannel(inName)) {
-            bindInputChannel(inName, config);
-        }
-    }
-
-    std::vector<Common::Memory::Borrow<IOutputChannel>> results;
-    results.reserve(route.outputs.size());
-
-    for (const auto& outName : route.outputs) {
-        auto outBorrow = findOutputChannel(outName)
-            ? Common::Memory::Borrow<IOutputChannel>(*findOutputChannel(outName))
-            : bindOutputChannel(outName, config);
-
-        for (const auto& inName : route.inputs) {
-            bindRoute(inName, outName);
-        }
-        results.push_back(outBorrow);
-    }
-
-    return results;
 }
 
 Common::Memory::Borrow<IInputChannel> ChannelRegistry::registerInputChannel(std::unique_ptr<IInputChannel> channel)
@@ -145,6 +103,56 @@ Common::Memory::Borrow<IOutputChannel> ChannelRegistry::registerOutputChannel(st
     auto borrow = Common::Memory::Borrow<IOutputChannel>(*channel);
     m_outputChannels.push_back(std::move(channel));
     return borrow;
+}
+
+void ChannelRegistry::connect(std::string_view inputChannelName, std::string_view outputChannelName)
+{
+    bindRoute(inputChannelName, outputChannelName);
+}
+
+void ChannelRegistry::connect(const IInputChannel& inputChannel, const IOutputChannel& outputChannel)
+{
+    connect(inputChannel.name(), outputChannel.name());
+}
+
+void ChannelRegistry::connect(const std::vector<std::string>& inputChannelNames, std::string_view outputChannelName)
+{
+    bindRoutes(inputChannelNames, outputChannelName);
+}
+
+void ChannelRegistry::connect(std::initializer_list<std::string_view> inputChannelNames, std::string_view outputChannelName)
+{
+    for (auto inName : inputChannelNames) {
+        bindRoute(inName, outputChannelName);
+    }
+}
+
+void ChannelRegistry::connect(const std::vector<Common::Memory::Borrow<IInputChannel>>& inputs, const IOutputChannel& output)
+{
+    for (const auto& inBorrow : inputs) {
+        connect(inBorrow.get(), output);
+    }
+}
+
+void ChannelRegistry::connect(std::string_view inputChannelName, const std::vector<std::string>& outputChannelNames)
+{
+    for (const auto& outName : outputChannelNames) {
+        bindRoute(inputChannelName, outName);
+    }
+}
+
+void ChannelRegistry::connect(std::string_view inputChannelName, std::initializer_list<std::string_view> outputChannelNames)
+{
+    for (auto outName : outputChannelNames) {
+        bindRoute(inputChannelName, outName);
+    }
+}
+
+void ChannelRegistry::connect(const IInputChannel& input, const std::vector<Common::Memory::Borrow<IOutputChannel>>& outputs)
+{
+    for (const auto& outBorrow : outputs) {
+        connect(input, outBorrow.get());
+    }
 }
 
 void ChannelRegistry::bindRoute(std::string_view inputChannelName, std::string_view outputChannelName)

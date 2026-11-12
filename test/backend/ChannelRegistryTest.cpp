@@ -102,23 +102,25 @@ TEST_CASE("ChannelRegistry manages targeted routes and multi-upstream backpressu
         REQUIRE_FALSE(pInB->isIngressPaused());
     }
 
-    SECTION("Route and createRoute configure single and fan-out routes")
+    SECTION("bindInput, bindOutput, and connect configure single and fan-out routes")
     {
         Core::Config::Configuration config;
 
-        // 1-to-1 route via names (C++17 and C++20 compatible)
-        auto outBorrow1 = registry.createRoute("builder_in_1", "builder_out_1", config);
+        // 1-to-1 route via connect
+        auto inBorrow1 = registry.bindInput("builder_in_1", config);
+        auto outBorrow1 = registry.bindOutput("builder_out_1", config);
+        registry.connect(inBorrow1.get(), outBorrow1.get());
 
         REQUIRE(registry.findInputChannel("builder_in_1") != nullptr);
         REQUIRE(registry.findOutputChannel("builder_out_1") != nullptr);
         CHECK(&outBorrow1.get() == registry.findOutputChannel("builder_out_1"));
 
-        // Fan-out route via Backend::Route
-        auto outBorrows = registry.createRoutes(
-            Backend::Route({ "builder_in_split" }, { "builder_out_a", "builder_out_b" }),
-            config);
+        // Fan-out route via connect
+        auto inSplit = registry.bindInput("builder_in_split", config);
+        auto outA = registry.bindOutput("builder_out_a", config);
+        auto outB = registry.bindOutput("builder_out_b", config);
+        registry.connect("builder_in_split", { "builder_out_a", "builder_out_b" });
 
-        REQUIRE(outBorrows.size() == 2);
         REQUIRE(registry.findInputChannel("builder_in_split") != nullptr);
         REQUIRE(registry.findOutputChannel("builder_out_a") != nullptr);
         REQUIRE(registry.findOutputChannel("builder_out_b") != nullptr);

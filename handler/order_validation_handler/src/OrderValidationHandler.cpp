@@ -28,7 +28,9 @@ bool OrderValidationHandler::onConfigure(const Core::Config::Configuration& conf
     const auto outputChannelName = config.getOr<std::string>("order.output_channel", "order_out");
 
     try {
-        m_cachedOutputChannel = backend().channels().createRoute(inputChannelName, outputChannelName, config);
+        backend().channels().bindInput(inputChannelName, config);
+        m_cachedOutputChannel = backend().channels().bindOutput(outputChannelName, config);
+        backend().channels().connect(inputChannelName, outputChannelName);
         return true;
     } catch (const std::exception& e) {
         PROXY_LOG_ERROR("Failed to route order channels: {}", e.what());
