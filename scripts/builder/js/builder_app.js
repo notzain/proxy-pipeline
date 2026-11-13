@@ -234,6 +234,11 @@ function createApp() {
         }
       }
 
+      // Handlers with input ports support automatic reject / DLQ routing
+      if (schema.ports && schema.ports.inputs && schema.ports.inputs.length > 0) {
+        newNode.outputs['reject_channel'] = '';
+      }
+
       this.nodes.push(newNode);
       this.selectNode(newNode.id);
       this.validateChain();
@@ -1235,6 +1240,14 @@ function createApp() {
             node.outputs['output_channels'] = Array.isArray(h.output_channels)
               ? h.output_channels
               : String(h.output_channels).split(',').map((s) => s.trim()).filter(Boolean);
+          }
+          if (h.reject_channel) {
+            node.outputs['reject_channel'] = h.reject_channel;
+          } else {
+            const schema = this.schemas[h.type];
+            if (schema && schema.ports && schema.ports.inputs && schema.ports.inputs.length > 0) {
+              node.outputs['reject_channel'] = '';
+            }
           }
 
           this.nodes.push(node);

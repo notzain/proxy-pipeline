@@ -4,14 +4,18 @@ backend = "file"
 [config]
 file.path = "/tmp/watch/default"
 log.console = true
-"channel.orders_raw.path" = "/tmp/watch/orders_raw"
-"channel.orders_verified.path" = "/tmp/watch/orders_verified"
+
+[channels.orders_raw]
+path = "/tmp/watch/orders_raw"
+
+[channels.orders_verified]
+path = "/tmp/watch/orders_verified"
 
 # Sender producing valid XML orders
 [[handlers]]
 name = "order_sender"
 type = "dummy_send"
-output_channel = "orders_raw"
+output_channels = ["orders_raw"]
 [handlers.config]
 "dummy.message" = "<order><customer>Alice</customer><item>Widget</item><quantity>5</quantity></order>"
 "dummy.delay_ms" = 60000
@@ -20,8 +24,8 @@ output_channel = "orders_raw"
 [[handlers]]
 name = "xml_validator"
 type = "xml_verification_handler"
-input_channel = "orders_raw"
-output_channel = "orders_verified"
+input_channels = ["orders_raw"]
+output_channels = ["orders_verified"]
 [handlers.config]
 "xml.xsd_path" = "chains/order.xsd"
 
@@ -29,4 +33,4 @@ output_channel = "orders_verified"
 [[handlers]]
 name = "verified_order_printer"
 type = "print_handler"
-input_channel = "orders_verified"
+input_channels = ["orders_verified"]

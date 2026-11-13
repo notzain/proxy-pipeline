@@ -7,19 +7,23 @@ backend = "shm"
 
 [config]
 "shm.path" = "/tmp/proxy_shm_default.dat"
-"channel.orders_raw.path" = "/tmp/proxy_shm_orders_raw.dat"
-"channel.orders_verified.path" = "/tmp/proxy_shm_orders_verified.dat"
 "telemetry.statsd.host" = "127.0.0.1"
 "telemetry.statsd.port" = 8125
 "telemetry.prefix" = "proxy"
 "telemetry.interval_ms" = 1000
+
+[channels.orders_raw]
+path = "/tmp/proxy_shm_orders_raw.dat"
+
+[channels.orders_verified]
+path = "/tmp/proxy_shm_orders_verified.dat"
 
 # Ingress: Listens for incoming UDP datagrams, packs UDP origin metadata into the envelope,
 # and pushes to internal SHM channel "orders_raw".
 [[handlers]]
 name = "network_ingress"
 type = "udp_ingress_handler"
-output_channel = "orders_raw"
+output_channels = ["orders_raw"]
 [handlers.config]
 "ingress.host" = "127.0.0.1"
 "ingress.port" = 9123
@@ -29,8 +33,8 @@ output_channel = "orders_raw"
 [[handlers]]
 name = "xml_validator"
 type = "xml_verification_handler"
-input_channel = "orders_raw"
-output_channel = "orders_verified"
+input_channels = ["orders_raw"]
+output_channels = ["orders_verified"]
 [handlers.config]
 "xml.xsd_path" = "chains/order.xsd"
 "execution.model" = "thread_pool"      
@@ -40,7 +44,7 @@ output_channel = "orders_verified"
 [[handlers]]
 name = "network_egress"
 type = "udp_egress_handler"
-input_channel = "orders_verified"
+input_channels = ["orders_verified"]
 [handlers.config]
 "egress.reply_to_origin" = true
 

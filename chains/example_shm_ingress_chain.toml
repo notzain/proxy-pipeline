@@ -4,15 +4,19 @@ backend = "shm"
 
 [config]
 "shm.path" = "/tmp/proxy_shm_default.dat"
-"channel.orders_raw.path" = "/tmp/proxy_shm_orders_raw.dat"
-"channel.orders_verified.path" = "/tmp/proxy_shm_orders_verified.dat"
+
+[channels.orders_raw]
+path = "/tmp/proxy_shm_orders_raw.dat"
+
+[channels.orders_verified]
+path = "/tmp/proxy_shm_orders_verified.dat"
 
 # Ingress: Listens for incoming UDP datagrams from the network, strips network transport,
 # and outputs raw XML order payloads directly into the pipeline's SHM channel "orders_raw".
 [[handlers]]
 name = "network_ingress"
 type = "udp_ingress_handler"
-output_channel = "orders_raw"
+output_channels = ["orders_raw"]
 [handlers.config]
 "ingress.host" = "127.0.0.1"
 "ingress.port" = 9123
@@ -22,8 +26,8 @@ output_channel = "orders_raw"
 [[handlers]]
 name = "xml_validator"
 type = "xml_verification_handler"
-input_channel = "orders_raw"
-output_channel = "orders_verified"
+input_channels = ["orders_raw"]
+output_channels = ["orders_verified"]
 [handlers.config]
 "xml.xsd_path" = "chains/order.xsd"
 
@@ -31,5 +35,5 @@ output_channel = "orders_verified"
 [[handlers]]
 name = "verified_order_printer"
 type = "print_handler"
-input_channel = "orders_verified"
+input_channels = ["orders_verified"]
 

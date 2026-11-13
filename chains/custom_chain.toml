@@ -8,7 +8,7 @@ backend = "sim"
 [[handlers]]
 name = "dummy_send_1"
 type = "dummy_send"
-output_channel = "test_channel"
+output_channels = ["test_channel"]
 [handlers.config]
 "dummy.message" = "Hello from DummySend!"
 "dummy.delay_ms" = "1000"
@@ -16,4 +16,4 @@ output_channel = "test_channel"
 [[handlers]]
 name = "dummy_receive_1"
 type = "dummy_receive"
-input_channel = "test_channel"
+input_channels = ["test_channel"]
