@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "name": "tcp_egress_handler",
+  "displayName": "TCP Egress Gateway",
+  "role": "external_egress",
+  "protocol": "tcp",
+  "category": "Gateways",
+  "description": "Boundary gateway receiving internal pipeline messages, restoring transparent wire framing, and transmitting to an external TCP destination.",
+  "ports": {
+    "inputs": [
+      {
+        "name": "input_channel",
+        "label": "Pipeline Ingress",
+        "cardinality": "single",
+        "default": "egress_in",
+        "description": "Internal pipeline channel delivering messages to be transmitted externally."
+      }
+    ],
+    "outputs": []
+  },
+  "parameters": {
+    "egress.dest_host": {
+      "type": "string",
+      "label": "Target Host Address",
+      "default": "127.0.0.1",
+      "pattern": "^(0\\.0\\.0\\.0|127\\.0\\.0\\.1|localhost|([0-9]{1,3}\\.){3}[0-9]{1,3})$",
+      "description": "Target IP address or hostname to connect to."
+    },
+    "egress.dest_port": {
+      "type": "integer",
+      "label": "Target Port",
+      "default": 9200,
+      "min": 1,
+      "max": 65535,
+      "description": "Target TCP port number to connect to."
+    },
+    "egress.framing": {
+      "type": "string",
+      "label": "Framing Mode",
+      "default": "preserve",
+      "enum": ["preserve", "length_prefixed", "delimiter", "raw", "envelope"],
+      "description": "Framing mode: preserve (identity passthrough), length_prefixed, delimiter, raw, or envelope."
+    },
+    "egress.delimiter": {
+      "type": "string",
+      "label": "Stream Delimiter",
+      "default": "\n",
+      "description": "Delimiter byte sequence when framing is set to delimiter."
+    },
+    "egress.length_bytes": {
+      "type": "integer",
+      "label": "Length Prefix Bytes",
+      "default": 4,
+      "enum": [1, 2, 4, 8],
+      "description": "Width in bytes of the length field when framing is length_prefixed."
+    },
+    "egress.length_endian": {
+      "type": "string",
+      "label": "Length Endianness",
+      "default": "big",
+      "enum": ["big", "little"],
+      "description": "Endianness of length field."
+    },
+    "egress.buffer_size": {
+      "type": "integer",
+      "label": "Socket Buffer Size (bytes)",
+      "default": 8388608,
+      "min": 4096,
+      "max": 268435456,
+      "description": "Operating system kernel socket send buffer size."
+    }
+  }
+}

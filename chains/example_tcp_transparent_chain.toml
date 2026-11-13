@@ -1,0 +1,49 @@
+# Example transparent TCP gateway pipeline running on shared memory (shm) transport:
+# External TCP Client -> tcp_ingress_handler -> [shm: raw_tcp_stream] -> print_handler -> [shm: processed_stream] -> tcp_egress_handler -> Downstream Service
+backend = "shm"
+
+[config]
+log.console = true
+
+[channels.raw_tcp_stream]
+name = "raw_tcp_stream"
+capacity = 1024
+shm.path = "/dev/shm/proxy_raw_tcp_stream"
+
+[channels.processed_stream]
+name = "processed_stream"
+capacity = 1024
+shm.path = "/dev/shm/proxy_processed_stream"
+
+[[handlers]]
+name = "tcp_ingress"
+type = "tcp_ingress_handler"
+output_channels = ["raw_tcp_stream"]
+[handlers.config]
+"channel.output" = "raw_tcp_stream"
+"tcp.host" = "127.0.0.1"
+"tcp.port" = 9001
+"tcp.framing" = "length_prefixed"
+"tcp.framing.header_bytes" = 4
+"tcp.framing.byte_order" = "big"
+
+[[handlers]]
+name = "stream_logger"
+type = "print_handler"
+input_channels = ["raw_tcp_stream"]
+output_channels = ["processed_stream"]
+[handlers.config]
+"channel.input" = "raw_tcp_stream"
+"channel.output" = "processed_stream"
+
+[[handlers]]
+name = "tcp_egress"
+type = "tcp_egress_handler"
+input_channels = ["processed_stream"]
+[handlers.config]
+"channel.input" = "processed_stream"
+"tcp.dest_host" = "127.0.0.1"
+"tcp.dest_port" = 9002
+"tcp.framing" = "length_prefixed"
+"tcp.framing.header_bytes" = 4
+"tcp.framing.byte_order" = "big"

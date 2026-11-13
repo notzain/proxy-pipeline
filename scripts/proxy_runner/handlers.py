@@ -22,6 +22,7 @@ class HandlerRole(str, Enum):
 class HandlerProtocol(str, Enum):
     NONE = "none"
     UDP = "udp"
+    TCP = "tcp"
     HTTP = "http"
 
 
@@ -71,7 +72,8 @@ def load_handler_descriptor(
         try:
             proto = HandlerProtocol(proto_str)
         except ValueError:
-            proto = HandlerProtocol.NONE
+            # Fall back dynamically or allow open protocol strings
+            proto = proto_str  # type: ignore[assignment]
         return HandlerDescriptor(
             name=s.get("name", handler_type), role=role, protocol=proto, schema=s
         )

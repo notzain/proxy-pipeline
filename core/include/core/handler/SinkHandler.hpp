@@ -20,6 +20,14 @@ public:
      */
     [[nodiscard]] Backend::IInputChannel& inputChannel() noexcept;
 
+    /**
+     * @brief Manually sets or overrides the input channel (e.g. for testing).
+     */
+    void setInputChannel(Common::Memory::ObserverPtr<Backend::IInputChannel> channel) noexcept
+    {
+        m_inputChannel = channel;
+    }
+
 protected:
     /**
      * @brief Automatically binds and validates the 1-to-0 channel topology,
