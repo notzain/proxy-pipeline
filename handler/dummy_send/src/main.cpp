@@ -18,7 +18,12 @@ int main(int argc, char* argv[])
     PROXY_LOG_INFO("Starting DummySend executable...");
     PROXY_LOG_INFO("Loading configuration from: {}", configPath.string());
 
-    Core::Config::Configuration config = Core::Config::Configuration::fromFile(configPath);
+    auto configOpt = Core::Config::Configuration::fromJsonFile(configPath);
+    if (!configOpt) {
+        PROXY_LOG_CRITICAL("Failed to load configuration file");
+        return 1;
+    }
+    auto config = std::move(*configOpt);
 
     std::unique_ptr<::Backend::IBackend> backend = ::Backend::createBackend();
     backend->configure(config);

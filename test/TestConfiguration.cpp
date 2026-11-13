@@ -1,5 +1,4 @@
 #include "backend/IConfig.hpp"
-#include "core/config/ConfigReader.hpp"
 #include "core/config/Configuration.hpp"
 #include "core/serialization/TypeTraits.hpp"
 #include <catch2/catch_test_macros.hpp>
@@ -108,7 +107,9 @@ TEST_CASE("Hierarchical JSON configuration and navigation", "[config]")
         "tags": ["alpha", "beta", "gamma"]
     })";
 
-    auto config = Core::Config::Configuration::fromJson(json);
+    auto configOpt = Core::Config::Configuration::fromJson(json);
+    REQUIRE(configOpt.has_value());
+    const auto& config = *configOpt;
 
     SECTION("Dot notation traversal for nested objects and arrays")
     {
@@ -123,42 +124,42 @@ TEST_CASE("Hierarchical JSON configuration and navigation", "[config]")
         CHECK_FALSE(config.get<std::string>("tags.3").has_value());
     }
 
-    SECTION("Sub-node navigation via getNode()")
+    SECTION("Sub-node navigation via get()")
     {
-        auto appNode = config.getNode("app");
-        REQUIRE(appNode != nullptr);
+        auto appNode = config.get("app");
+        REQUIRE(appNode.has_value());
         CHECK(appNode->get<std::string>("name") == "ProxyApp");
         CHECK(appNode->get<int>("version") == 2);
 
-        auto s0 = config.getNode("servers.0");
-        REQUIRE(s0 != nullptr);
+        auto s0 = config.get("servers.0");
+        REQUIRE(s0.has_value());
         CHECK(s0->get<std::string>("host") == "127.0.0.1");
         CHECK(s0->get<int>("port") == 8080);
     }
 
-    SECTION("Child iteration via getChildren()")
+    SECTION("Child iteration via children()")
     {
-        auto serverChildren = config.getChildren("servers");
+        auto serverChildren = config.children("servers");
         REQUIRE(serverChildren.size() == 2);
-        CHECK(serverChildren[0]->get<std::string>("host") == "127.0.0.1");
-        CHECK(serverChildren[1]->get<std::string>("host") == "10.0.0.1");
+        CHECK(serverChildren[0].get<std::string>("host") == "127.0.0.1");
+        CHECK(serverChildren[1].get<std::string>("host") == "10.0.0.1");
 
-        auto tagChildren = config.getChildren("tags");
+        auto tagChildren = config.children("tags");
         REQUIRE(tagChildren.size() == 3);
-        CHECK(tagChildren[0]->get<std::string>("") == "alpha");
-        CHECK(tagChildren[1]->get<std::string>("") == "beta");
-        CHECK(tagChildren[2]->get<std::string>("") == "gamma");
+        CHECK(tagChildren[0].as<std::string>() == "alpha");
+        CHECK(tagChildren[1].as<std::string>() == "beta");
+        CHECK(tagChildren[2].as<std::string>() == "gamma");
     }
 
-    SECTION("Reflected struct and vector deserialization via Core::Config::get")
+    SECTION("Reflected struct and vector deserialization via config.get<T>()")
     {
-        auto rule0 = Core::Config::get<TestRule>(config, "rules.0");
+        auto rule0 = config.get<TestRule>("rules.0");
         REQUIRE(rule0.has_value());
         CHECK(rule0->name == "ruleA");
         CHECK(rule0->priority == 10);
         CHECK(rule0->active == true);
 
-        auto rules = Core::Config::get<std::vector<TestRule>>(config, "rules");
+        auto rules = config.get<std::vector<TestRule>>("rules");
         REQUIRE(rules.has_value());
         REQUIRE(rules->size() == 2);
         CHECK((*rules)[0].name == "ruleA");
@@ -166,7 +167,7 @@ TEST_CASE("Hierarchical JSON configuration and navigation", "[config]")
         CHECK((*rules)[1].priority == 20);
         CHECK((*rules)[1].active == false);
 
-        auto tags = Core::Config::get<std::vector<std::string>>(config, "tags");
+        auto tags = config.get<std::vector<std::string>>("tags");
         REQUIRE(tags.has_value());
         REQUIRE(tags->size() == 3);
         CHECK((*tags)[0] == "alpha");

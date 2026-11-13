@@ -21,7 +21,8 @@ TEST_CASE("MergeHandler configuration requires array of strings", "[handler][mer
             "output_channels": ["ch_out_unified"]
         })";
         auto config = Core::Config::Configuration::fromJson(jsonStr);
-        REQUIRE(merger.configure(config));
+        REQUIRE(config.has_value());
+        REQUIRE(merger.configure(*config));
 
         CHECK(backend.channels().inputChannelCount() == 3);
         CHECK(backend.channels().findInputChannel("ch_in_1") != nullptr);
@@ -44,6 +45,7 @@ TEST_CASE("MergeHandler configuration requires array of strings", "[handler][mer
             "input_channels": [],
             "output_channels": ["ch_out_unified"]
         })");
-        CHECK_FALSE(merger.configure(emptyArrConfig));
+        REQUIRE(emptyArrConfig.has_value());
+        CHECK_FALSE(merger.configure(*emptyArrConfig));
     }
 }

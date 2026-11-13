@@ -232,7 +232,8 @@ int main(int argc, char* argv[])
   "input_channels": ["udp_raw"],
   "output_channels": ["udp_verified"]
 }})",
-            xsdPath.string()));
+                                                                xsdPath.string()))
+                          .value();
 
         std::unique_ptr<::Backend::IBackend> backend = std::make_unique<Proxy::Backend::Socket::SocketBackend>();
         backend->configure(config);
@@ -347,7 +348,8 @@ int main(int argc, char* argv[])
   "input_channels": ["uds_raw"],
   "output_channels": ["uds_verified"]
 }})",
-            xsdPath.string()));
+                                                                xsdPath.string()))
+                          .value();
 
         std::unique_ptr<::Backend::IBackend> backend = std::make_unique<Proxy::Backend::Uds::UdsBackend>();
         backend->configure(config);
@@ -466,7 +468,8 @@ int main(int argc, char* argv[])
   "input_channels": ["shm_raw"],
   "output_channels": ["shm_verified"]
 }})",
-            xsdPath.string()));
+                                                                xsdPath.string()))
+                          .value();
 
         std::unique_ptr<::Backend::IBackend> backend = std::make_unique<Proxy::Backend::Shm::ShmBackend>();
         backend->configure(config);

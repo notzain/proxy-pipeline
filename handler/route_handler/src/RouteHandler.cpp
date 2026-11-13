@@ -1,7 +1,6 @@
 #include "RouteHandler.hpp"
 #include "RouteConfig.hpp"
 #include "backend/IBackend.hpp"
-#include "core/config/ConfigReader.hpp"
 #include "core/config/Configuration.hpp"
 #include "log/Log.hpp"
 #include <unordered_map>
@@ -18,7 +17,7 @@ bool RouteHandler::onConfigure(const Core::Config::Configuration& config)
         return false;
     }
 
-    auto inChannels = Core::Config::getOr<std::vector<std::string>>(config, "input_channels", { });
+    auto inChannels = config.getOr<std::vector<std::string>>("input_channels", { });
     if (inChannels.size() != 1) {
         PROXY_LOG_ERROR("RouteHandler requires exactly one input channel in 'input_channels', found {}", inChannels.size());
         return false;

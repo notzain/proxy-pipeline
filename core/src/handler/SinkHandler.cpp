@@ -1,6 +1,5 @@
 #include "core/handler/SinkHandler.hpp"
 #include "backend/IBackend.hpp"
-#include "core/config/ConfigReader.hpp"
 #include "log/Log.hpp"
 #include <stdexcept>
 #include <vector>
@@ -9,14 +8,14 @@ namespace Core::Handler {
 
 bool SinkHandler::configureChannels(const Config::Configuration& config)
 {
-    auto inChannels = Config::getOr<std::vector<std::string>>(config, "input_channels", { });
+    auto inChannels = config.getOr<std::vector<std::string>>("input_channels", {});
     if (inChannels.size() != 1) {
         PROXY_LOG_ERROR("SinkHandler requires exactly 1 channel in 'input_channels' (found {})",
             inChannels.size());
         return false;
     }
 
-    auto outChannels = Config::getOr<std::vector<std::string>>(config, "output_channels", { });
+    auto outChannels = config.getOr<std::vector<std::string>>("output_channels", {});
     if (!outChannels.empty()) {
         PROXY_LOG_ERROR("SinkHandler must not have output channels configured in 'output_channels' (found {})",
             outChannels.size());

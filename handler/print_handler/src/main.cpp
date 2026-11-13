@@ -17,7 +17,12 @@ int main(int argc, char* argv[])
     PROXY_LOG_INFO("Loading configuration from: {}", configPath.string());
 
     // Configuration is always read from file - applications never hardcode their own properties
-    Core::Config::Configuration config = Core::Config::Configuration::fromFile(configPath);
+    auto configOpt = Core::Config::Configuration::fromJsonFile(configPath);
+    if (!configOpt) {
+        PROXY_LOG_CRITICAL("Failed to load configuration file");
+        return 1;
+    }
+    auto config = std::move(*configOpt);
 
     // Backend created via link-time resolution and configured purely from file (also initializes backend-specific logging)
     std::unique_ptr<::Backend::IBackend> backend = ::Backend::createBackend();

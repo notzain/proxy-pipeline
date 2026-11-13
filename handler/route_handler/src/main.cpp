@@ -12,7 +12,12 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    auto config = Core::Config::Configuration::fromFile(argv[1]);
+    auto configOpt = Core::Config::Configuration::fromJsonFile(argv[1]);
+    if (!configOpt) {
+        PROXY_LOG_CRITICAL("Failed to load configuration file");
+        return 1;
+    }
+    auto config = std::move(*configOpt);
     auto backend = ::Backend::createBackend();
     if (!backend) {
         std::cerr << "Failed to instantiate backend transport\n";

@@ -29,13 +29,14 @@ flowchart TB
         HR["HandlerRunner (Supervision, Concurrency & Signal Safety)"]
         SIG["PosixSignalManager (Process Signal Ownership & Safety)"]
         EXEC["ExecutionStrategy (Sequential, DedicatedThread, ThreadPool)"]
+        CONF["Core::Config::Configuration (Value-Based Store, Ir::Value AST, Valid by Default)"]
         ENV["MessageEnvelope & WireFormat"]
         MC["MetadataCatalog (Decentralized Protocol Reflection)"]
         STAT["MetricsRegistry & StatsDExporter"]
     end
 
     subgraph Transport_Layer ["Transport Layer (backend/*)"]
-        BI["backend-interface (IBackend, IInputChannel, IOutputChannel, ISocketPoller)"]
+        BI["backend-interface (IBackend, IInputChannel, IOutputChannel, IConfig, ISocketPoller)"]
         B_SHM["backend-shm (POSIX Shared Memory IPC)"]
         B_SOCK["backend-socket (UDP with io_uring / kqueue)"]
         B_UDS["backend-uds (Unix Domain Sockets)"]
@@ -120,4 +121,5 @@ As message headers and interfaces evolve across distributed deployments:
 | **Declarative Multi-Process Topologies (`.toml`)** | Clear, version-controlled pipeline configuration decoupled from compiled binaries; reproducible in CI and production. | Hardcoded shell scripts (fragile, platform-dependent, error-prone signal handling). |
 | **Unified Web Studio & Decoupled Supervisor** | `frontend_runner.py` provides persistent multi-tool UI lifecycle; `chain_runner.py` focuses purely on headless process supervision and signal handling. | Monolithic runner embedding web servers inside worker processes, killing browser connections on chain restarts. |
 | **Interactive Step-Wise Simulation via Hold Sockets** | Allows native C++ binaries to be paused, inspected, and stepped packet-by-packet in a browser UI without modifying production C++ code. | Running in GDB/LLDB (slow, hard to coordinate across 5 simultaneous processes); pure Python mock simulation (fails to test actual C++ binary bugs). |
+| **Value-Based Configuration Store (`Core::Config::Configuration`)** | Startup/init configuration prioritizes simplicity, thread-safety, and guaranteed valid states. Value navigation (`get`, `children`) shares internal AST nodes (`std::shared_ptr<Ir::Value>`), while `Backend::IConfig` maintains abstract getters (`getString`, `has`) for vendor SDK adaptability. | Monolithic node-view caching hierarchies with self-referential rebinding (`bindNode`), mutable string/child caches, or complex zero-allocation view gymnastics on cold paths. |
 

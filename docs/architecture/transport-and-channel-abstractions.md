@@ -26,6 +26,14 @@ classDiagram
         +sendBatch(spans) size_t*
     }
 
+    class IConfig {
+        <<interface>>
+        +getString(key) optional~string~*
+        +has(key) bool
+        +get~T~(key) optional~T~
+        +getOr~T~(key, default) T
+    }
+
     class IBackend {
         <<interface>>
         +configure(config) bool*
@@ -35,7 +43,16 @@ classDiagram
 
     IBackend ..> IInputChannel : creates
     IBackend ..> IOutputChannel : creates
+    IBackend ..> IConfig : consumes
+    IInputChannel ..> IConfig : configured by
+    IOutputChannel ..> IConfig : configured by
 ```
+
+### `IConfig` & Configuration Abstraction
+- **Abstract Configuration Interface**: `Backend::IConfig` exposes pure virtual primitive retrieval (`getString(std::string_view) -> std::optional<std::string>`) and key existence checking (`has(std::string_view) -> bool`).
+- **Templated Strong Typing**: Header-level helper templates provide compile-time typed conversion via `get<T>(key)` and `getOr<T>(key, default)` for numeric, boolean, and string primitives.
+- **Vendor SDK Adaptability**: Kept deliberately abstract without ties to internal serialization or reflection structures, enabling third-party transport plugins and proprietary vendor SDKs to wrap native configuration structures directly into `IConfig`.
+- **Authoritative In-Tree Implementation**: Implemented by `Core::Config::Configuration`, which provides value-based tree navigation (`get()`, `children()`), direct struct reflection (`as<T>()`), and JSON ingestion (`fromJson()`, `fromJsonFile()`).
 
 ### `IInputChannel`
 - **`receive(destination, timeout)`**: Receives a single datagram into a caller-provided destination span.

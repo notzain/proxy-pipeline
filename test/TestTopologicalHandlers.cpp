@@ -73,7 +73,8 @@ TEST_CASE("Topological Base Classes channel enforcement", "[handler][topology]")
             "input_channels": ["in_1"],
             "output_channels": ["out_1"]
         })");
-        REQUIRE(pipe.configure(validCfg));
+        REQUIRE(validCfg.has_value());
+        REQUIRE(pipe.configure(*validCfg));
         CHECK(pipe.inputChannel().name() == "in_1");
         CHECK(pipe.outputChannel().name() == "out_1");
 
@@ -81,13 +82,15 @@ TEST_CASE("Topological Base Classes channel enforcement", "[handler][topology]")
             "input_channels": ["in_1", "in_2"],
             "output_channels": ["out_1"]
         })");
-        CHECK_FALSE(pipe.configure(badInCfg));
+        REQUIRE(badInCfg.has_value());
+        CHECK_FALSE(pipe.configure(*badInCfg));
 
         auto badOutCfg = Core::Config::Configuration::fromJson(R"({
             "input_channels": ["in_1"],
             "output_channels": []
         })");
-        CHECK_FALSE(pipe.configure(badOutCfg));
+        REQUIRE(badOutCfg.has_value());
+        CHECK_FALSE(pipe.configure(*badOutCfg));
     }
 
     SECTION("SinkHandler requires 1 input and 0 outputs")
@@ -97,14 +100,16 @@ TEST_CASE("Topological Base Classes channel enforcement", "[handler][topology]")
         auto validCfg = Core::Config::Configuration::fromJson(R"({
             "input_channels": ["in_sink"]
         })");
-        REQUIRE(sink.configure(validCfg));
+        REQUIRE(validCfg.has_value());
+        REQUIRE(sink.configure(*validCfg));
         CHECK(sink.inputChannel().name() == "in_sink");
 
         auto badOutCfg = Core::Config::Configuration::fromJson(R"({
             "input_channels": ["in_sink"],
             "output_channels": ["out_unexpected"]
         })");
-        CHECK_FALSE(sink.configure(badOutCfg));
+        REQUIRE(badOutCfg.has_value());
+        CHECK_FALSE(sink.configure(*badOutCfg));
     }
 
     SECTION("SourceHandler requires 0 inputs and 1 output")
@@ -114,14 +119,16 @@ TEST_CASE("Topological Base Classes channel enforcement", "[handler][topology]")
         auto validCfg = Core::Config::Configuration::fromJson(R"({
             "output_channels": ["out_src"]
         })");
-        REQUIRE(source.configure(validCfg));
+        REQUIRE(validCfg.has_value());
+        REQUIRE(source.configure(*validCfg));
         CHECK(source.outputChannel().name() == "out_src");
 
         auto badInCfg = Core::Config::Configuration::fromJson(R"({
             "input_channels": ["in_unexpected"],
             "output_channels": ["out_src"]
         })");
-        CHECK_FALSE(source.configure(badInCfg));
+        REQUIRE(badInCfg.has_value());
+        CHECK_FALSE(source.configure(*badInCfg));
     }
 
     SECTION("FanInHandler requires >= 1 inputs and 1 output")
@@ -132,7 +139,8 @@ TEST_CASE("Topological Base Classes channel enforcement", "[handler][topology]")
             "input_channels": ["in_a", "in_b", "in_c"],
             "output_channels": ["out_merged"]
         })");
-        REQUIRE(fanIn.configure(validCfg));
+        REQUIRE(validCfg.has_value());
+        REQUIRE(fanIn.configure(*validCfg));
         CHECK(fanIn.inputChannels().size() == 3);
         CHECK(fanIn.outputChannel().name() == "out_merged");
 
@@ -140,7 +148,8 @@ TEST_CASE("Topological Base Classes channel enforcement", "[handler][topology]")
             "input_channels": ["in_a", "in_b"],
             "output_channels": ["out_1", "out_2"]
         })");
-        CHECK_FALSE(fanIn.configure(badOutCfg));
+        REQUIRE(badOutCfg.has_value());
+        CHECK_FALSE(fanIn.configure(*badOutCfg));
     }
 
     SECTION("FanOutHandler requires 1 input and >= 1 outputs")
@@ -151,7 +160,8 @@ TEST_CASE("Topological Base Classes channel enforcement", "[handler][topology]")
             "input_channels": ["in_single"],
             "output_channels": ["out_a", "out_b"]
         })");
-        REQUIRE(fanOut.configure(validCfg));
+        REQUIRE(validCfg.has_value());
+        REQUIRE(fanOut.configure(*validCfg));
         CHECK(fanOut.inputChannel().name() == "in_single");
         CHECK(fanOut.outputChannels().size() == 2);
 
@@ -159,7 +169,8 @@ TEST_CASE("Topological Base Classes channel enforcement", "[handler][topology]")
             "input_channels": ["in_1", "in_2"],
             "output_channels": ["out_a", "out_b"]
         })");
-        CHECK_FALSE(fanOut.configure(badInCfg));
+        REQUIRE(badInCfg.has_value());
+        CHECK_FALSE(fanOut.configure(*badInCfg));
     }
 }
 
@@ -173,7 +184,8 @@ TEST_CASE("Automatic Reject / DLQ diversion in IHandler::processBatch", "[handle
         "output_channels": ["pipe_out"],
         "reject_channel": "pipe_dlq"
     })");
-    REQUIRE(pipe.configure(cfg));
+    REQUIRE(cfg.has_value());
+    REQUIRE(pipe.configure(*cfg));
     REQUIRE(pipe.rejectChannel() != nullptr);
     CHECK(pipe.rejectChannel()->name() == "pipe_dlq");
 

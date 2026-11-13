@@ -270,14 +270,15 @@ TEST_CASE("ShmBackend: Factory and Dynamic Channel Creation", "[shm]")
     "beta": { "dest_path": "/tmp/test_shm_beta.dat" }
   }
 })");
+    REQUIRE(config.has_value());
 
     ShmBackend backend;
-    backend.configure(config);
+    backend.configure(*config);
 
-    auto inChan = backend.createInputChannel("alpha", config);
+    auto inChan = backend.createInputChannel("alpha", *config);
     REQUIRE(inChan != nullptr);
 
-    auto outChan = backend.createOutputChannel("beta", config);
+    auto outChan = backend.createOutputChannel("beta", *config);
     REQUIRE(outChan != nullptr);
 
     std::filesystem::remove("/tmp/test_shm_alpha.dat");
