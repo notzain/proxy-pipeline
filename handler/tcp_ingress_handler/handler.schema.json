@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "name": "tcp_ingress_handler",
+  "displayName": "TCP Ingress Gateway",
+  "role": "external_ingress",
+  "protocol": "tcp",
+  "category": "Gateways",
+  "description": "Boundary gateway receiving external TCP streams, assembling them into discrete framed messages with client metadata, and pushing into internal pipeline channels.",
+  "ports": {
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "output_channel",
+        "label": "Pipeline Egress",
+        "cardinality": "single",
+        "default": "ingress_out",
+        "description": "Internal pipeline channel receiving encapsulated ingress frames."
+      }
+    ]
+  },
+  "parameters": {
+    "ingress.host": {
+      "type": "string",
+      "label": "Listen Host Address",
+      "default": "0.0.0.0",
+      "pattern": "^(0\\.0\\.0\\.0|127\\.0\\.0\\.1|localhost|([0-9]{1,3}\\.){3}[0-9]{1,3})$",
+      "description": "IP interface on which to bind and listen for TCP client connections."
+    },
+    "ingress.port": {
+      "type": "integer",
+      "label": "Listen Port",
+      "default": 9000,
+      "min": 1,
+      "max": 65535,
+      "description": "TCP port number to listen on."
+    },
+    "ingress.framing": {
+      "type": "string",
+      "label": "Framing Mode",
+      "default": "auto",
+      "enum": ["auto", "length_prefixed", "delimiter", "raw", "envelope"],
+      "description": "Stream framing parser mode: auto (adaptive sniffer), length_prefixed, delimiter, raw, or envelope."
+    },
+    "ingress.delimiter": {
+      "type": "string",
+      "label": "Stream Delimiter",
+      "default": "\n",
+      "description": "Delimiter byte sequence when framing is set to delimiter."
+    },
+    "ingress.length_bytes": {
+      "type": "integer",
+      "label": "Length Prefix Bytes",
+      "default": 4,
+      "enum": [1, 2, 4, 8],
+      "description": "Width in bytes of the length field when framing is length_prefixed."
+    },
+    "ingress.buffer_size": {
+      "type": "integer",
+      "label": "Socket Buffer Size (bytes)",
+      "default": 8388608,
+      "min": 4096,
+      "max": 268435456,
+      "description": "Operating system kernel socket receive buffer size."
+    }
+  },
+  "dslContributions": {
+    "protocol": {
+      "name": "tcp",
+      "id": 6,
+      "struct": "TcpMetadata",
+      "doc": "Network transport metadata captured by TCP Ingress and restored at TCP Egress.",
+      "fields": [
+        {
+          "name": "src_ip",
+          "type": "uint32",
+          "doc": "Originating client IPv4 address (network byte order integer)"
+        },
+        {
+          "name": "src_port",
+          "type": "uint16",
+          "doc": "Originating client TCP port (1..65535)"
+        },
+        {
+          "name": "dst_port",
+          "type": "uint16",
+          "doc": "Target / ingress TCP port (1..65535)"
+        },
+        {
+          "name": "dst_ip",
+          "type": "uint32",
+          "doc": "Target / ingress IPv4 address (network byte order integer)"
+        },
+        {
+          "name": "address_family",
+          "type": "uint8",
+          "doc": "IP address family (4 for IPv4, 6 for IPv6)"
+        },
+        {
+          "name": "framing_mode",
+          "type": "uint8",
+          "doc": "Detected or configured framing mode"
+        }
+      ]
+    }
+  }
+}

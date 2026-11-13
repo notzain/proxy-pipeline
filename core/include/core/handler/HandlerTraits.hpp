@@ -15,13 +15,42 @@ enum class HandlerRole {
 };
 
 /**
- * @brief External network/transport protocol utilized by ingress or egress handlers.
+ * @brief Open, extensible network/transport protocol utilized by ingress or egress handlers.
+ *
+ * Designed as an open identifier wrapping std::string_view so new or custom protocol handlers
+ * (e.g. "tcp", "udp", "ws", "kafka", "grpc") can be created anywhere without modifying
+ * Core::Handler headers.
  */
-enum class HandlerProtocol {
-    None, ///< No external protocol (operates exclusively on internal pipeline channels)
-    Udp, ///< UDP network datagrams
-    Http ///< HTTP / REST protocol
+class HandlerProtocol {
+public:
+    constexpr HandlerProtocol() noexcept = default;
+    constexpr explicit HandlerProtocol(std::string_view name) noexcept
+        : m_name(name)
+    {
+    }
+
+    [[nodiscard]] constexpr std::string_view name() const noexcept { return m_name; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return m_name.empty() || m_name == "none"; }
+
+    constexpr bool operator==(const HandlerProtocol& other) const noexcept = default;
+    constexpr bool operator==(std::string_view other) const noexcept { return m_name == other; }
+
+    // Backward-compatible named static accessor methods
+    [[nodiscard]] static constexpr HandlerProtocol None() noexcept { return HandlerProtocol("none"); }
+    [[nodiscard]] static constexpr HandlerProtocol Udp() noexcept { return HandlerProtocol("udp"); }
+    [[nodiscard]] static constexpr HandlerProtocol Tcp() noexcept { return HandlerProtocol("tcp"); }
+    [[nodiscard]] static constexpr HandlerProtocol Http() noexcept { return HandlerProtocol("http"); }
+
+private:
+    std::string_view m_name { "none" };
 };
+
+namespace Protocols {
+    inline constexpr HandlerProtocol None { "none" };
+    inline constexpr HandlerProtocol Udp { "udp" };
+    inline constexpr HandlerProtocol Tcp { "tcp" };
+    inline constexpr HandlerProtocol Http { "http" };
+} // namespace Protocols
 
 /**
  * @brief Converts a HandlerRole to its canonical string representation.
@@ -46,15 +75,7 @@ enum class HandlerProtocol {
  */
 [[nodiscard]] constexpr std::string_view toString(HandlerProtocol protocol) noexcept
 {
-    switch (protocol) {
-    case HandlerProtocol::None:
-        return "none";
-    case HandlerProtocol::Udp:
-        return "udp";
-    case HandlerProtocol::Http:
-        return "http";
-    }
-    return "none";
+    return protocol.name();
 }
 
 } // namespace Core::Handler

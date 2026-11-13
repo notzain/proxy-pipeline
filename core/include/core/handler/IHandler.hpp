@@ -148,7 +148,7 @@ public:
      *
      * @return HandlerProtocol (None by default; Udp, Http, etc.).
      */
-    [[nodiscard]] virtual HandlerProtocol protocol() const noexcept { return HandlerProtocol::None; }
+    [[nodiscard]] virtual HandlerProtocol protocol() const noexcept { return HandlerProtocol::None(); }
 
     // --- Periodic Processing Hook ---
 
