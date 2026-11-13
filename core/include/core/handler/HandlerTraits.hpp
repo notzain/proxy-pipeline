@@ -35,12 +35,6 @@ public:
     constexpr bool operator==(const HandlerProtocol& other) const noexcept = default;
     constexpr bool operator==(std::string_view other) const noexcept { return m_name == other; }
 
-    // Backward-compatible named static accessor methods
-    [[nodiscard]] static constexpr HandlerProtocol None() noexcept { return HandlerProtocol("none"); }
-    [[nodiscard]] static constexpr HandlerProtocol Udp() noexcept { return HandlerProtocol("udp"); }
-    [[nodiscard]] static constexpr HandlerProtocol Tcp() noexcept { return HandlerProtocol("tcp"); }
-    [[nodiscard]] static constexpr HandlerProtocol Http() noexcept { return HandlerProtocol("http"); }
-
 private:
     std::string_view m_name { "none" };
 };

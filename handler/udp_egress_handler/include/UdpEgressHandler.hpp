@@ -47,7 +47,7 @@ public:
     bool onConfigure(const Core::Config::Configuration& config) override;
 
     [[nodiscard]] Core::Handler::HandlerRole role() const noexcept override { return Core::Handler::HandlerRole::ExternalEgress; }
-    [[nodiscard]] Core::Handler::HandlerProtocol protocol() const noexcept override { return Core::Handler::HandlerProtocol::Udp(); }
+    [[nodiscard]] Core::Handler::HandlerProtocol protocol() const noexcept override { return Core::Handler::Protocols::Udp; }
 
     /**
      * @brief Ingress callback for enveloped messages received from the internal pipeline.

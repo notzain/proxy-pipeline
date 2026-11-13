@@ -42,7 +42,7 @@ public:
     bool onConfigure(const Core::Config::Configuration& config) override;
 
     [[nodiscard]] Core::Handler::HandlerRole role() const noexcept override { return Core::Handler::HandlerRole::ExternalIngress; }
-    [[nodiscard]] Core::Handler::HandlerProtocol protocol() const noexcept override { return Core::Handler::HandlerProtocol::Udp(); }
+    [[nodiscard]] Core::Handler::HandlerProtocol protocol() const noexcept override { return Core::Handler::Protocols::Udp; }
 
     /**
      * @brief Dispatches raw incoming datagram payloads directly into the backend output channel.
