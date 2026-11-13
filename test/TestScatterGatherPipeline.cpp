@@ -239,8 +239,9 @@ TEST_CASE("Scatter-Gather Pipeline: Fork-Join Inspection Flow", "[handler][scatt
         Proxy::Handler::GatherHandler gather { backend };
 
         Core::Config::Configuration gatherConfig;
-        gatherConfig.set("gather.input_channels", "res_branch_0,res_branch_1");
-        gatherConfig.set("gather.output_channel", "egress_out");
+        gatherConfig.set("input_channels.0", "res_branch_0");
+        gatherConfig.set("input_channels.1", "res_branch_1");
+        gatherConfig.set("output_channels.0", "egress_out");
         gatherConfig.set("gather.timeout_ms", "50"); // fast timeout for test
         REQUIRE(gather.configure(gatherConfig));
 

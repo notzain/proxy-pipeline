@@ -1,7 +1,7 @@
 #pragma once
 
 #include "common/compat/Span.hpp"
-#include "core/handler/IHandler.hpp"
+#include "core/handler/PipelineHandler.hpp"
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -22,20 +22,11 @@ class XmlSchemaValidator;
  * Messages that satisfy the schema are forwarded to the configured output channel.
  * Messages that fail schema validation or contain malformed XML are rejected/discarded.
  */
-class XmlVerificationHandler : public Core::Handler::IHandler {
+class XmlVerificationHandler : public Core::Handler::PipelineHandler {
 public:
     explicit XmlVerificationHandler(::Backend::IBackend& backend);
 
     ~XmlVerificationHandler() override;
-
-    /**
-     * @brief Configures XmlVerificationHandler, loads schema from 'xml.xsd_path',
-     * and creates input and output channels via the backend.
-     *
-     * @param config Configuration store.
-     * @return true If configuration, schema loading, and channel initialization succeeded, false otherwise.
-     */
-    bool onConfigure(const Core::Config::Configuration& config) override;
 
     /**
      * @brief Ingress callback for incoming enveloped messages.
@@ -73,14 +64,17 @@ public:
      */
     [[nodiscard]] bool isSchemaLoaded() const noexcept;
 
-    void setOutputChannel(Common::Memory::ObserverPtr<::Backend::IOutputChannel> outChannel) noexcept
-    {
-        m_outputChannel = outChannel;
-    }
+protected:
+    /**
+     * @brief Configures XmlVerificationHandler, loads schema from 'xml.xsd_path' or 'xml.xsd_content'.
+     *
+     * @param config Configuration store.
+     * @return true If schema loading succeeded, false otherwise.
+     */
+    bool onConfigure(const Core::Config::Configuration& config) override;
 
 private:
     std::unique_ptr<XmlSchemaValidator> m_validator;
-    Common::Memory::ObserverPtr<::Backend::IOutputChannel> m_outputChannel;
 };
 
 } // namespace Proxy::Handler

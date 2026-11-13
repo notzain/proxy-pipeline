@@ -22,20 +22,10 @@ namespace Proxy::Handler {
 
 OrderValidationHandler::~OrderValidationHandler() = default;
 
-bool OrderValidationHandler::onConfigure(const Core::Config::Configuration& config)
+bool OrderValidationHandler::onConfigure(const Core::Config::Configuration&)
 {
-    const auto inputChannelName = config.getOr<std::string>("order.input_channel", "order_in");
-    const auto outputChannelName = config.getOr<std::string>("order.output_channel", "order_out");
-
-    try {
-        backend().channels().bindInput(inputChannelName, config);
-        m_cachedOutputChannel = backend().channels().bindOutput(outputChannelName, config);
-        backend().channels().connect(inputChannelName, outputChannelName);
-        return true;
-    } catch (const std::exception& e) {
-        PROXY_LOG_ERROR("Failed to route order channels: {}", e.what());
-        return false;
-    }
+    m_cachedOutputChannel = &outputChannel();
+    return true;
 }
 
 std::optional<Proxy::Model::Order> OrderValidationHandler::parseOrder(Common::Compat::span<const std::byte> xmlData) const

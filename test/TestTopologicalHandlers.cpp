@@ -1,0 +1,197 @@
+#include "backend/IBackend.hpp"
+#include "backend/channel/IInputChannel.hpp"
+#include "backend/channel/IOutputChannel.hpp"
+#include "backend/message/MessageView.hpp"
+#include "core/config/Configuration.hpp"
+#include "core/handler/FanInHandler.hpp"
+#include "core/handler/FanOutHandler.hpp"
+#include "core/handler/PipelineHandler.hpp"
+#include "core/handler/SinkHandler.hpp"
+#include "core/handler/SourceHandler.hpp"
+#include "core/simulation/SimulationBackend.hpp"
+#include <catch2/catch_test_macros.hpp>
+#include <string>
+#include <vector>
+
+namespace {
+
+class TestPipeline : public Core::Handler::PipelineHandler {
+public:
+    using PipelineHandler::PipelineHandler;
+
+    Backend::MessageResult onMessageReceived(std::string_view, const Backend::MessageView& message) override
+    {
+        if (dropAll) {
+            return Backend::Dropped { .reason = "Test drop" };
+        }
+        outputChannel().send(message);
+        return Backend::Forwarded { .channel = outputChannel().name() };
+    }
+
+    bool dropAll { false };
+};
+
+class TestSink : public Core::Handler::SinkHandler {
+public:
+    using SinkHandler::SinkHandler;
+
+    Backend::MessageResult onMessageReceived(std::string_view, const Backend::MessageView& message) override
+    {
+        receivedCount++;
+        return Backend::Consumed { };
+    }
+
+    std::size_t receivedCount { 0 };
+};
+
+class TestSource : public Core::Handler::SourceHandler {
+public:
+    using SourceHandler::SourceHandler;
+};
+
+class TestFanIn : public Core::Handler::FanInHandler {
+public:
+    using FanInHandler::FanInHandler;
+};
+
+class TestFanOut : public Core::Handler::FanOutHandler {
+public:
+    using FanOutHandler::FanOutHandler;
+};
+
+} // namespace
+
+TEST_CASE("Topological Base Classes channel enforcement", "[handler][topology]")
+{
+    Core::Simulation::SimulationBackend backend;
+
+    SECTION("PipelineHandler requires exactly 1 input and 1 output")
+    {
+        TestPipeline pipe(backend);
+
+        auto validCfg = Core::Config::Configuration::fromJson(R"({
+            "input_channels": ["in_1"],
+            "output_channels": ["out_1"]
+        })");
+        REQUIRE(pipe.configure(validCfg));
+        CHECK(pipe.inputChannel().name() == "in_1");
+        CHECK(pipe.outputChannel().name() == "out_1");
+
+        auto badInCfg = Core::Config::Configuration::fromJson(R"({
+            "input_channels": ["in_1", "in_2"],
+            "output_channels": ["out_1"]
+        })");
+        CHECK_FALSE(pipe.configure(badInCfg));
+
+        auto badOutCfg = Core::Config::Configuration::fromJson(R"({
+            "input_channels": ["in_1"],
+            "output_channels": []
+        })");
+        CHECK_FALSE(pipe.configure(badOutCfg));
+    }
+
+    SECTION("SinkHandler requires 1 input and 0 outputs")
+    {
+        TestSink sink(backend);
+
+        auto validCfg = Core::Config::Configuration::fromJson(R"({
+            "input_channels": ["in_sink"]
+        })");
+        REQUIRE(sink.configure(validCfg));
+        CHECK(sink.inputChannel().name() == "in_sink");
+
+        auto badOutCfg = Core::Config::Configuration::fromJson(R"({
+            "input_channels": ["in_sink"],
+            "output_channels": ["out_unexpected"]
+        })");
+        CHECK_FALSE(sink.configure(badOutCfg));
+    }
+
+    SECTION("SourceHandler requires 0 inputs and 1 output")
+    {
+        TestSource source(backend);
+
+        auto validCfg = Core::Config::Configuration::fromJson(R"({
+            "output_channels": ["out_src"]
+        })");
+        REQUIRE(source.configure(validCfg));
+        CHECK(source.outputChannel().name() == "out_src");
+
+        auto badInCfg = Core::Config::Configuration::fromJson(R"({
+            "input_channels": ["in_unexpected"],
+            "output_channels": ["out_src"]
+        })");
+        CHECK_FALSE(source.configure(badInCfg));
+    }
+
+    SECTION("FanInHandler requires >= 1 inputs and 1 output")
+    {
+        TestFanIn fanIn(backend);
+
+        auto validCfg = Core::Config::Configuration::fromJson(R"({
+            "input_channels": ["in_a", "in_b", "in_c"],
+            "output_channels": ["out_merged"]
+        })");
+        REQUIRE(fanIn.configure(validCfg));
+        CHECK(fanIn.inputChannels().size() == 3);
+        CHECK(fanIn.outputChannel().name() == "out_merged");
+
+        auto badOutCfg = Core::Config::Configuration::fromJson(R"({
+            "input_channels": ["in_a", "in_b"],
+            "output_channels": ["out_1", "out_2"]
+        })");
+        CHECK_FALSE(fanIn.configure(badOutCfg));
+    }
+
+    SECTION("FanOutHandler requires 1 input and >= 1 outputs")
+    {
+        TestFanOut fanOut(backend);
+
+        auto validCfg = Core::Config::Configuration::fromJson(R"({
+            "input_channels": ["in_single"],
+            "output_channels": ["out_a", "out_b"]
+        })");
+        REQUIRE(fanOut.configure(validCfg));
+        CHECK(fanOut.inputChannel().name() == "in_single");
+        CHECK(fanOut.outputChannels().size() == 2);
+
+        auto badInCfg = Core::Config::Configuration::fromJson(R"({
+            "input_channels": ["in_1", "in_2"],
+            "output_channels": ["out_a", "out_b"]
+        })");
+        CHECK_FALSE(fanOut.configure(badInCfg));
+    }
+}
+
+TEST_CASE("Automatic Reject / DLQ diversion in IHandler::processBatch", "[handler][dlq]")
+{
+    Core::Simulation::SimulationBackend backend;
+    TestPipeline pipe(backend);
+
+    auto cfg = Core::Config::Configuration::fromJson(R"({
+        "input_channels": ["pipe_in"],
+        "output_channels": ["pipe_out"],
+        "reject_channel": "pipe_dlq"
+    })");
+    REQUIRE(pipe.configure(cfg));
+    REQUIRE(pipe.rejectChannel() != nullptr);
+    CHECK(pipe.rejectChannel()->name() == "pipe_dlq");
+
+    // Create a mock enveloped payload
+    std::string payload = "Bad Message Payload";
+    auto span = Common::Compat::as_bytes(Common::Compat::span(payload.data(), payload.size()));
+    auto env = Backend::MessageView::packRaw(span).value();
+    auto viewOpt = Backend::MessageView::from(env);
+    REQUIRE(viewOpt.has_value());
+
+    std::vector<Backend::MessageView> batch = { *viewOpt };
+
+    SECTION("When handler returns Dropped, message is diverted to rejectChannel")
+    {
+        pipe.dropAll = true;
+        pipe.processBatch("pipe_in", batch);
+
+        auto* dlq = backend.channels().findOutputChannel("pipe_dlq");
+        REQUIRE(dlq != nullptr);
+    }
+}

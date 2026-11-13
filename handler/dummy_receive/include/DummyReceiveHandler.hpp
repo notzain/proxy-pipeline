@@ -1,23 +1,16 @@
 #pragma once
 
-#include "core/handler/IHandler.hpp"
+#include "core/handler/SinkHandler.hpp"
+
 namespace Proxy::Handler {
 
 /**
  * @brief Test handler that registers an input channel and prints received messages.
  */
-class DummyReceiveHandler : public Core::Handler::IHandler {
+class DummyReceiveHandler : public Core::Handler::SinkHandler {
 public:
-    using Core::Handler::IHandler::IHandler;
+    using Core::Handler::SinkHandler::SinkHandler;
     ~DummyReceiveHandler() override = default;
-
-    /**
-     * @brief Configures DummyReceiveHandler and creates the input channel via the backend.
-     *
-     * @param config Configuration store.
-     * @return true If input channel creation succeeded, false otherwise.
-     */
-    bool onConfigure(const Core::Config::Configuration& config) override;
 
     /**
      * @brief Callback invoked when a message arrives on an input channel.

@@ -13,7 +13,7 @@
 namespace Proxy::Handler {
 
 XmlVerificationHandler::XmlVerificationHandler(::Backend::IBackend& backend)
-    : Core::Handler::IHandler(backend)
+    : Core::Handler::PipelineHandler(backend)
 {
 }
 
@@ -34,18 +34,7 @@ bool XmlVerificationHandler::onConfigure(const Core::Config::Configuration& conf
         return false;
     }
 
-    const auto inputChannelName = config.getOr<std::string>("xml.input_channel", "xml_in");
-    const auto outputChannelName = config.getOr<std::string>("xml.output_channel", "xml_out");
-
-    try {
-        backend().channels().bindInput(inputChannelName, config);
-        m_outputChannel = backend().channels().bindOutput(outputChannelName, config);
-        backend().channels().connect(inputChannelName, outputChannelName);
-        return true;
-    } catch (const std::exception& e) {
-        PROXY_LOG_ERROR("Failed to route XML channels: {}", e.what());
-        return false;
-    }
+    return true;
 }
 
 bool XmlVerificationHandler::isSchemaLoaded() const noexcept
@@ -61,17 +50,10 @@ bool XmlVerificationHandler::validate(Common::Compat::span<const std::byte> xmlD
 Backend::MessageResult XmlVerificationHandler::onMessageReceived(std::string_view channelName, const Backend::MessageView& message)
 {
     if (validate(message.payload())) {
-        if (!m_outputChannel) {
-            PROXY_LOG_WARN("No output channel is available for forwarding");
-            return Backend::Dropped {
-                .reason = "No output channel available for forwarding",
-                .errorCode = 500
-            };
-        }
-        const auto outputChannelName = m_outputChannel->name();
+        const auto outputChannelName = outputChannel().name();
         PROXY_LOG_DEBUG("Message from '{}' ({} bytes payload) verified against XSD schema. Forwarding to '{}'...",
             channelName, message.payload().size(), outputChannelName);
-        if (!m_outputChannel->send(message)) {
+        if (!outputChannel().send(message)) {
             PROXY_LOG_WARN("Failed to forward validated message to '{}'", outputChannelName);
         }
         return Backend::Forwarded { .channel = outputChannelName };
@@ -100,15 +82,8 @@ void XmlVerificationHandler::onBatchReceived(
     for (std::size_t i = 0; i < count; ++i) {
         const auto& msg = messages[i];
         if (validate(msg.payload())) {
-            if (m_outputChannel) {
-                validMessages[validCount++] = msg;
-                outResults[i] = Backend::Forwarded { .channel = m_outputChannel->name() };
-            } else {
-                outResults[i] = Backend::Dropped {
-                    .reason = "No output channel available for forwarding",
-                    .errorCode = 500
-                };
-            }
+            validMessages[validCount++] = msg;
+            outResults[i] = Backend::Forwarded { .channel = outputChannel().name() };
         } else {
             PROXY_LOG_WARN("Message from '{}' ({} bytes payload) REJECTED by XSD schema. Discarding message.",
                 channelName, msg.payload().size());
@@ -120,7 +95,7 @@ void XmlVerificationHandler::onBatchReceived(
     }
 
     if (validCount > 0) {
-        m_outputChannel->sendBatch(validMessages.span(validCount));
+        outputChannel().sendBatch(validMessages.span(validCount));
     }
 }
 

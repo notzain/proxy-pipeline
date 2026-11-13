@@ -21,6 +21,24 @@ IHandler::~IHandler() = default;
 
 bool IHandler::configure(const Config::Configuration& config)
 {
+    // Auto-bind reject / DLQ channel if specified in configuration
+    if (config.has("reject_channel")) {
+        auto rejectChName = config.getOr<std::string>("reject_channel", "");
+        if (!rejectChName.empty()) {
+            try {
+                m_rejectChannel = m_backend.channels().bindOutput(rejectChName, config);
+                PROXY_LOG_INFO("Configured reject channel '{}'", rejectChName);
+            } catch (const std::exception& e) {
+                PROXY_LOG_ERROR("Failed to bind reject channel '{}': {}", rejectChName, e.what());
+                return false;
+            }
+        }
+    }
+
+    if (!configureChannels(config)) {
+        return false;
+    }
+
     return onConfigure(config);
 }
 
@@ -68,6 +86,21 @@ void IHandler::processBatch(
     if (m_backend.tracksMessageResults()) {
         for (std::size_t i = 0; i < messages.size(); ++i) {
             m_backend.onMessageResult(channelName, messages[i].rawBuffer(), resultsSpan[i]);
+        }
+    }
+
+    // Divert any dropped messages to reject channel if configured
+    if (m_rejectChannel) {
+        auto& dlqOverflowCounter = Telemetry::MetricsRegistry::instance().counter(
+            "dlq_overflow_dropped_total", "Total dropped messages lost due to full reject channel");
+        for (std::size_t i = 0; i < messages.size(); ++i) {
+            if (resultsSpan[i].is<::Backend::Dropped>()) {
+                auto status = m_rejectChannel->sendWithStatus(messages[i]);
+                if (status == ::Backend::ChannelSendStatus::QueueFull) {
+                    dlqOverflowCounter.increment();
+                    PROXY_LOG_WARN("Reject channel '{}' is full; dropped message discarded", m_rejectChannel->name());
+                }
+            }
         }
     }
 

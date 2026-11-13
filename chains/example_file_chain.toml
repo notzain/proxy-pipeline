@@ -2,17 +2,22 @@
 backend = "file"
 
 [config]
-# Shared / backend-level configuration
 file.path = "/tmp/watch/default"
 log.console = true
-"channel.file_ingress_pipe.path" = "/tmp/watch/file_ingress_pipe"
-"channel.file_receiver_branch.path" = "/tmp/watch/file_receiver_branch"
-"channel.file_printer_branch.path" = "/tmp/watch/file_printer_branch"
+
+[channels.file_ingress_pipe]
+path = "/tmp/watch/file_ingress_pipe"
+
+[channels.file_receiver_branch]
+path = "/tmp/watch/file_receiver_branch"
+
+[channels.file_printer_branch]
+path = "/tmp/watch/file_printer_branch"
 
 [[handlers]]
 name = "sender_1"
 type = "dummy_send"
-output_channel = "file_ingress_pipe"
+output_channels = ["file_ingress_pipe"]
 [handlers.config]
 "dummy.message" = "Hello through file split pipe!"
 "dummy.delay_ms" = 500
@@ -20,15 +25,16 @@ output_channel = "file_ingress_pipe"
 [[handlers]]
 name = "splitter_1"
 type = "split_handler"
-input_channel = "file_ingress_pipe"
+input_channels = ["file_ingress_pipe"]
 output_channels = ["file_receiver_branch", "file_printer_branch"]
 
 [[handlers]]
 name = "receiver_1"
 type = "dummy_receive"
-input_channel = "file_receiver_branch"
+input_channels = ["file_receiver_branch"]
 
 [[handlers]]
 name = "printer_1"
 type = "print_handler"
-input_channel = "file_printer_branch"
+input_channels = ["file_printer_branch"]
+

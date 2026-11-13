@@ -53,10 +53,10 @@ TEST_CASE("XmlVerificationHandler validates compliant XML and rejects non-compli
 
     Core::Config::Configuration config;
     config.set("xml.xsd_path", schema.path.string());
-    config.set("xml.input_channel", "test_in");
-    config.set("xml.output_channel", "test_out");
+    config.set("input_channels.0", "test_in");
+    config.set("output_channels.0", "test_out");
 
-    REQUIRE(handler.onConfigure(config));
+    REQUIRE(handler.configure(config));
     REQUIRE(handler.isSchemaLoaded());
 
     std::string validXml = R"(<?xml version="1.0"?>
@@ -88,10 +88,10 @@ TEST_CASE("XmlVerificationHandler validates using embedded in-memory schema", "[
 
     Core::Config::Configuration config;
     config.set("xml.xsd_content", sampleXsd);
-    config.set("xml.input_channel", "test_in");
-    config.set("xml.output_channel", "test_out");
+    config.set("input_channels.0", "test_in");
+    config.set("output_channels.0", "test_out");
 
-    REQUIRE(handler.onConfigure(config));
+    REQUIRE(handler.configure(config));
     REQUIRE(handler.isSchemaLoaded());
 
     std::string validXml = R"(<?xml version="1.0"?>

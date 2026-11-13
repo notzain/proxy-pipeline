@@ -154,9 +154,9 @@ int main(int argc, char* argv[])
         Proxy::Handler::XmlVerificationHandler verifier(backend);
         Core::Config::Configuration directConfig;
         directConfig.set("xml.xsd_path", xsdPath.string());
-        directConfig.set("xml.input_channel", "direct_in");
-        directConfig.set("xml.output_channel", "direct_out");
-        verifier.onConfigure(directConfig);
+        directConfig.set("input_channels", "[\"direct_in\"]");
+        directConfig.set("output_channels", "[\"direct_out\"]");
+        verifier.configure(directConfig);
 
         Common::Memory::ByteView rawXmlSpan(validXmlMsg);
         auto envelope = Backend::MessageView::packRaw(rawXmlSpan).value();
@@ -227,10 +227,10 @@ int main(int argc, char* argv[])
     }}
   }},
   "xml": {{
-    "xsd_path": "{}",
-    "input_channel": "udp_raw",
-    "output_channel": "udp_verified"
-  }}
+    "xsd_path": "{}"
+  }},
+  "input_channels": ["udp_raw"],
+  "output_channels": ["udp_verified"]
 }})",
             xsdPath.string()));
 
@@ -241,7 +241,7 @@ int main(int argc, char* argv[])
         auto verifierIn = backend->createInputChannel("udp_raw", config);
         auto verifierOut = backend->createOutputChannel("udp_verified", config);
         Proxy::Handler::XmlVerificationHandler verifier(*backend);
-        verifier.onConfigure(config);
+        verifier.configure(config);
         Core::Handler::HandlerRunner verifierRunner(verifier);
         verifierRunner.setExecutionModel(model);
         backend->channels().registerInputChannel(std::move(verifierIn));
@@ -342,10 +342,10 @@ int main(int argc, char* argv[])
     }}
   }},
   "xml": {{
-    "xsd_path": "{}",
-    "input_channel": "uds_raw",
-    "output_channel": "uds_verified"
-  }}
+    "xsd_path": "{}"
+  }},
+  "input_channels": ["uds_raw"],
+  "output_channels": ["uds_verified"]
 }})",
             xsdPath.string()));
 
@@ -362,7 +362,7 @@ int main(int argc, char* argv[])
         auto verifierIn = backend->createInputChannel("uds_raw", config);
         auto verifierOut = backend->createOutputChannel("uds_verified", config);
         Proxy::Handler::XmlVerificationHandler verifier(*backend);
-        verifier.onConfigure(config);
+        verifier.configure(config);
         Core::Handler::HandlerRunner verifierRunner(verifier);
         verifierRunner.setExecutionModel(model);
         backend->channels().registerInputChannel(std::move(verifierIn));
@@ -461,10 +461,10 @@ int main(int argc, char* argv[])
     }}
   }},
   "xml": {{
-    "xsd_path": "{}",
-    "input_channel": "shm_raw",
-    "output_channel": "shm_verified"
-  }}
+    "xsd_path": "{}"
+  }},
+  "input_channels": ["shm_raw"],
+  "output_channels": ["shm_verified"]
 }})",
             xsdPath.string()));
 
@@ -480,7 +480,7 @@ int main(int argc, char* argv[])
         auto verifierIn = backend->createInputChannel("shm_raw", config);
         auto verifierOut = backend->createOutputChannel("shm_verified", config);
         Proxy::Handler::XmlVerificationHandler verifier(*backend);
-        verifier.onConfigure(config);
+        verifier.configure(config);
         Core::Handler::HandlerRunner verifierRunner(verifier);
         verifierRunner.setExecutionModel(model);
         backend->channels().registerInputChannel(std::move(verifierIn));
@@ -570,6 +570,9 @@ int main(int argc, char* argv[])
         fmt::print(fg(fmt::color::green), "[Benchmark] Running In-Process Pipeline chain ({}) with {} messages...\n", strategyName, inprocMessages);
 
         Core::Config::Configuration config;
+        config.set("xml.xsd_path", xsdPath.string());
+        config.set("input_channels", "[\"inproc_raw\"]");
+        config.set("output_channels", "[\"inproc_verified\"]");
         Proxy::Backend::InProc::InProcBackend backend;
         backend.configure(config);
 
@@ -582,7 +585,7 @@ int main(int argc, char* argv[])
         auto verifierIn = backend.createInputChannel("inproc_raw", config);
         auto verifierOut = backend.createOutputChannel("inproc_verified", config);
         Proxy::Handler::XmlVerificationHandler verifier(backend);
-        verifier.onConfigure(config);
+        verifier.configure(config);
         Core::Handler::HandlerRunner verifierRunner(verifier);
         verifierRunner.setExecutionModel(model);
         backend.channels().registerInputChannel(std::move(verifierIn));

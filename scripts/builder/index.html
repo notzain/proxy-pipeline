@@ -237,9 +237,9 @@
                     <span class="port-label" :title="isPortLinked(node.id, 'output', item.portName, item.index) ? 'Channel: ' + item.channel : 'Unconnected'">
                       {{ item.label }}
                     </span>
-                    <div class="port-socket" :class="{ connected: isPortLinked(node.id, 'output', item.portName, item.index) }" :data-node-id="node.id"
+                    <div class="port-socket" :class="{ connected: isPortLinked(node.id, 'output', item.portName, item.index), 'reject-port': item.isReject }" :data-node-id="node.id"
                       :data-port-name="item.portName" :data-port-index="item.index" data-port-type="output"
-                      title="Output socket (drag wire to downstream input port)"></div>
+                      :title="item.isReject ? 'Reject / DLQ socket' : 'Output socket (drag wire to downstream input port)'"></div>
                   </div>
                   <!-- Plus button for multi-output ports -->
                   <div v-for="(val, pName) in node.outputs" :key="'add-out-' + pName" style="display: flex; justify-content: flex-end;">

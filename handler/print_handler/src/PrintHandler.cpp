@@ -9,17 +9,6 @@
 
 namespace Proxy::Handler {
 
-bool PrintHandler::onConfigure(const Core::Config::Configuration& config)
-{
-    const auto channelName = config.getOr<std::string>("print.channel", "default");
-    try {
-        backend().channels().bindInput(channelName, config);
-        return true;
-    } catch (...) {
-        return false;
-    }
-}
-
 Backend::MessageResult PrintHandler::onMessageReceived(std::string_view channelName, const Backend::MessageView& message)
 {
     auto payload = message.payload();

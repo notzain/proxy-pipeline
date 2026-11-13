@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/handler/IHandler.hpp"
+#include "core/handler/FanInHandler.hpp"
 #include <string>
 #include <string_view>
 #include <vector>
@@ -11,18 +11,10 @@ namespace Proxy::Handler {
  * @brief Merge / Fan-in handler that consumes messages from multiple input channels
  * and redirects each incoming message to a single output channel.
  */
-class MergeHandler : public Core::Handler::IHandler {
+class MergeHandler : public Core::Handler::FanInHandler {
 public:
-    using Core::Handler::IHandler::IHandler;
+    using Core::Handler::FanInHandler::FanInHandler;
     ~MergeHandler() override = default;
-
-    /**
-     * @brief Configures MergeHandler and creates input channels and the output channel via the backend.
-     *
-     * @param config Configuration store.
-     * @return true If channel creation succeeded, false otherwise.
-     */
-    bool onConfigure(const Core::Config::Configuration& config) override;
 
     /**
      * @brief Callback invoked when a message arrives on any registered input channel.
@@ -44,10 +36,6 @@ public:
         std::string_view channelName,
         Common::Compat::span<const Backend::MessageView> messages,
         Common::Compat::span<Backend::MessageResult> outResults) override;
-
-private:
-    Common::Memory::ObserverPtr<::Backend::IOutputChannel> m_outputChannel;
-    std::vector<Common::Memory::ObserverPtr<::Backend::IInputChannel>> m_inputChannelsList;
 };
 
 } // namespace Proxy::Handler

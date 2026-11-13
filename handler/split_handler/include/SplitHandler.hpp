@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/handler/IHandler.hpp"
+#include "core/handler/FanOutHandler.hpp"
 #include <string_view>
 
 namespace Proxy::Handler {
@@ -9,18 +9,10 @@ namespace Proxy::Handler {
  * @brief Split / Fan-out handler that consumes messages from an input channel
  * and forwards each received message to all configured output channels.
  */
-class SplitHandler : public Core::Handler::IHandler {
+class SplitHandler : public Core::Handler::FanOutHandler {
 public:
-    using Core::Handler::IHandler::IHandler;
+    using Core::Handler::FanOutHandler::FanOutHandler;
     ~SplitHandler() override = default;
-
-    /**
-     * @brief Configures SplitHandler and creates the input channel and all output channels via the backend.
-     *
-     * @param config Configuration store.
-     * @return true If channel creation succeeded, false otherwise.
-     */
-    bool onConfigure(const Core::Config::Configuration& config) override;
 
     /**
      * @brief Callback invoked when a message is received on an input channel.
@@ -42,10 +34,6 @@ public:
         std::string_view channelName,
         Common::Compat::span<const Backend::MessageView> messages,
         Common::Compat::span<Backend::MessageResult> outResults) override;
-
-private:
-    std::string m_outputChannelsStr;
-    std::vector<Common::Memory::ObserverPtr<::Backend::IOutputChannel>> m_outputChannelsList;
 };
 
 } // namespace Proxy::Handler

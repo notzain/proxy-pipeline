@@ -1,28 +1,20 @@
 #pragma once
 
 #include "common/compat/Span.hpp"
-#include "core/handler/IHandler.hpp"
+#include "core/handler/SinkHandler.hpp"
 #include <string_view>
 #include <vector>
 
 namespace Proxy::Handler {
 
 /**
- * @brief Handler that implements Core::Handler::IHandler,
+ * @brief Handler that implements Core::Handler::SinkHandler,
  * printing any received messages to standard output.
  */
-class PrintHandler : public Core::Handler::IHandler {
+class PrintHandler : public Core::Handler::SinkHandler {
 public:
-    using Core::Handler::IHandler::IHandler;
+    using Core::Handler::SinkHandler::SinkHandler;
     ~PrintHandler() override = default;
-
-    /**
-     * @brief Configures PrintHandler and creates the input channel via the backend.
-     *
-     * @param config Configuration store.
-     * @return true If input channel creation succeeded, false otherwise.
-     */
-    bool onConfigure(const Core::Config::Configuration& config) override;
 
     /**
      * @brief Prints the received enveloped message payload to standard output using fmt.

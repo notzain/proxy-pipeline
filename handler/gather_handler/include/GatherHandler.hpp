@@ -5,7 +5,7 @@
 #include "backend/message/InspectionHeader.hpp"
 #include "backend/message/ProtocolId.hpp"
 #include "common/memory/ObserverPtr.hpp"
-#include "core/handler/IHandler.hpp"
+#include "core/handler/FanInHandler.hpp"
 #include <chrono>
 #include <cstdint>
 #include <mutex>
@@ -37,9 +37,9 @@ struct PendingGatherEntry {
  * Verifies that all expected splits report successful verdicts before forwarding the packet
  * downstream to egress. Fast-drops packets on inspection rejection and evicts unmerged messages on timeout.
  */
-class GatherHandler : public Core::Handler::IHandler {
+class GatherHandler : public Core::Handler::FanInHandler {
 public:
-    using Core::Handler::IHandler::IHandler;
+    using Core::Handler::FanInHandler::FanInHandler;
     ~GatherHandler() override = default;
 
     void step() override;
@@ -48,16 +48,11 @@ public:
         std::string_view channelName,
         const Backend::MessageView& message) override;
 
-    void setOutputChannel(Common::Memory::ObserverPtr<Backend::IOutputChannel> channel) { m_outputChannel = channel; }
-
 protected:
     bool onConfigure(const Core::Config::Configuration& config) override;
 
 private:
     void evictExpiredEntries();
-
-    Common::Memory::ObserverPtr<Backend::IOutputChannel> m_outputChannel;
-    std::vector<Common::Memory::ObserverPtr<Backend::IInputChannel>> m_inputChannelsList;
 
     std::mutex m_mutex;
     std::unordered_map<std::uint64_t, PendingGatherEntry> m_pending;

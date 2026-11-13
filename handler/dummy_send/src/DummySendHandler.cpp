@@ -11,7 +11,6 @@ namespace Proxy::Handler {
 
 bool DummySendHandler::onConfigure(const Core::Config::Configuration& config)
 {
-    const auto channelName = config.getOr<std::string>("dummy.channel", "test_channel");
     m_messageText = config.getOr<std::string>("dummy.message", "Hello from DummySend!");
     if (m_messageText.size() > Backend::MaxEnvelopeFrameBytes - sizeof(Backend::EnvelopeHeader)) {
         PROXY_LOG_ERROR("Configured message exceeds the maximum envelope payload size");
@@ -22,12 +21,7 @@ bool DummySendHandler::onConfigure(const Core::Config::Configuration& config)
     m_delay = std::chrono::milliseconds(delayMs);
     m_lastSendTime = std::chrono::steady_clock::now() - m_delay;
 
-    try {
-        m_outputChannel = backend().channels().bindOutput(channelName, config);
-        return true;
-    } catch (...) {
-        return false;
-    }
+    return true;
 }
 
 void DummySendHandler::step()
@@ -42,12 +36,9 @@ void DummySendHandler::step()
             return;
         }
 
-        if (m_outputChannel) {
-            PROXY_LOG_INFO("Sending message to channel '{}': {}", m_outputChannel->name(), m_messageText);
-            m_outputChannel->send(*envelope);
-        } else {
-            PROXY_LOG_WARN("No output channel is available");
-        }
+        auto& outChan = outputChannel();
+        PROXY_LOG_INFO("Sending message to channel '{}': {}", outChan.name(), m_messageText);
+        outChan.send(*envelope);
     }
 }
 

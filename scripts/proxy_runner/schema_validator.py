@@ -315,6 +315,10 @@ def validate_chain_topology(
                     c_clean = str(ch).strip()
                     if c_clean:
                         output_channels.setdefault(c_clean, []).append(name)
+        if "reject_channel" in h and h["reject_channel"]:
+            ch = str(h["reject_channel"]).strip()
+            if ch:
+                output_channels.setdefault(ch, []).append(name)
 
         # Collect consumed channels
         if "input_channel" in h and h["input_channel"]:

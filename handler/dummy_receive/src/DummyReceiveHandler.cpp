@@ -8,17 +8,6 @@
 
 namespace Proxy::Handler {
 
-bool DummyReceiveHandler::onConfigure(const Core::Config::Configuration& config)
-{
-    const auto channelName = config.getOr<std::string>("dummy.channel", "test_channel");
-    try {
-        backend().channels().bindInput(channelName, config);
-        return true;
-    } catch (...) {
-        return false;
-    }
-}
-
 Backend::MessageResult DummyReceiveHandler::onMessageReceived(std::string_view channelName, const Backend::MessageView& message)
 {
     auto payload = message.payload();

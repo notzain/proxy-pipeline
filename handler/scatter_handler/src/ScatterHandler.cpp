@@ -31,37 +31,7 @@ namespace Proxy::Handler {
 void ScatterHandler::addOutputChannel(Common::Memory::ObserverPtr<Backend::IOutputChannel> channel)
 {
     if (channel) {
-        if (!m_outputChannelsStr.empty()) {
-            m_outputChannelsStr += ",";
-        }
-        m_outputChannelsStr += channel->name();
-        m_outputChannelsList.push_back(channel);
-    }
-}
-
-bool ScatterHandler::onConfigure(const Core::Config::Configuration& config)
-{
-    const auto inputChannelName = config.getOr<std::string>("scatter.input_channel", "scatter_in");
-    m_outputChannelsStr = config.getOr<std::string>("scatter.output_channels", "");
-    std::vector<std::string> outChannelNames = splitString(m_outputChannelsStr, ',');
-    if (outChannelNames.empty()) {
-        PROXY_LOG_ERROR("No output channels specified in 'scatter.output_channels'");
-        return false;
-    }
-
-    try {
-        backend().channels().bindInput(inputChannelName, config);
-
-        for (const auto& outName : outChannelNames) {
-            auto outBorrow = backend().channels().bindOutput(outName, config);
-            m_outputChannelsList.push_back(outBorrow);
-        }
-        backend().channels().connect(inputChannelName, outChannelNames);
-        PROXY_LOG_INFO("Configured with {} inspection branches", m_outputChannelsList.size());
-        return true;
-    } catch (const std::exception& e) {
-        PROXY_LOG_ERROR("Failed to configure scatter routes: {}", e.what());
-        return false;
+        m_extraOutputChannels.push_back(channel);
     }
 }
 
@@ -69,13 +39,18 @@ Backend::MessageResult ScatterHandler::onMessageReceived(
     std::string_view channelName,
     const Backend::MessageView& message)
 {
-    if (m_outputChannelsList.empty()) {
+    std::vector<Common::Memory::ObserverPtr<Backend::IOutputChannel>> allChannels = outputChannels();
+    for (auto ch : m_extraOutputChannels) {
+        allChannels.push_back(ch);
+    }
+
+    if (allChannels.empty()) {
         PROXY_LOG_WARN("No output channels configured; dropping message");
         return Backend::Dropped { .reason = "No output channels configured", .errorCode = 500 };
     }
 
     const auto correlationId = m_nextCorrelationId.fetch_add(1, std::memory_order_relaxed);
-    const auto totalSplits = static_cast<std::uint16_t>(m_outputChannelsList.size());
+    const auto totalSplits = static_cast<std::uint16_t>(allChannels.size());
 
     PROXY_LOG_DEBUG("Channel '{}' received message ({} bytes, protocol={}), scattering correlationId={} to {} branches...",
         channelName, message.payload().size(), static_cast<unsigned>(message.protocol().value()), correlationId, totalSplits);
@@ -103,13 +78,13 @@ Backend::MessageResult ScatterHandler::onMessageReceived(
             continue;
         }
 
-        auto outChan = m_outputChannelsList[i];
+        auto outChan = allChannels[i];
         if (outChan && !outChan->send(*optView)) {
             PROXY_LOG_WARN("Failed to send split {} to branch '{}'", i, outChan->name());
         }
     }
 
-    return Backend::Forwarded { .channel = m_outputChannelsStr };
+    return Backend::Forwarded { };
 }
 
 } // namespace Proxy::Handler

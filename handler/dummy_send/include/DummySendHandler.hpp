@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/handler/IHandler.hpp"
+#include "core/handler/SourceHandler.hpp"
 #include <chrono>
 #include <string>
 
@@ -9,16 +9,16 @@ namespace Proxy::Handler {
 /**
  * @brief Test handler that registers an output channel and repeatedly sends a text blob with a delay.
  */
-class DummySendHandler : public Core::Handler::IHandler {
+class DummySendHandler : public Core::Handler::SourceHandler {
 public:
-    using Core::Handler::IHandler::IHandler;
+    using Core::Handler::SourceHandler::SourceHandler;
     ~DummySendHandler() override = default;
 
     /**
-     * @brief Configures DummySendHandler and creates the output channel via the backend.
+     * @brief Configures DummySendHandler.
      *
      * @param config Configuration store.
-     * @return true If output channel creation succeeded, false otherwise.
+     * @return true If configuration succeeded, false otherwise.
      */
     bool onConfigure(const Core::Config::Configuration& config) override;
 
@@ -34,7 +34,6 @@ private:
     std::string m_messageText;
     std::chrono::milliseconds m_delay { 1000 };
     std::chrono::steady_clock::time_point m_lastSendTime { std::chrono::steady_clock::now() };
-    Common::Memory::ObserverPtr<::Backend::IOutputChannel> m_outputChannel;
 };
 
 } // namespace Proxy::Handler

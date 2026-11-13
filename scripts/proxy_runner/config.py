@@ -20,19 +20,33 @@ def load_chain_config(config_path: Path) -> dict[str, Any]:
         raise FileNotFoundError(f"Configuration file not found: {config_path}")
 
     content = config_path.read_text(encoding="utf-8")
+    data: dict[str, Any]
     if config_path.suffix.lower() == ".json":
-        return json.loads(content)
+        data = json.loads(content)
     elif config_path.suffix.lower() == ".toml":
         if tomllib is None:
             raise RuntimeError("Python 3.11+ is required for built-in TOML support.")
-        return tomllib.loads(content)
+        data = tomllib.loads(content)
     else:
         if tomllib:
             try:
-                return tomllib.loads(content)
+                data = tomllib.loads(content)
             except Exception:
-                pass
-        return json.loads(content)
+                data = json.loads(content)
+        else:
+            data = json.loads(content)
+
+    # If top-level 'channels' table is present, map properties to config["channel.<name>.<property>"]
+    channels = data.get("channels")
+    if isinstance(channels, dict):
+        if "config" not in data or not isinstance(data["config"], dict):
+            data["config"] = {}
+        for ch_name, ch_props in channels.items():
+            if isinstance(ch_props, dict):
+                for prop_name, prop_val in ch_props.items():
+                    data["config"][f"channel.{ch_name}.{prop_name}"] = prop_val
+
+    return data
 
 
 def serialize_chain_to_toml(chain_dict: dict[str, Any], backend_override: str | None = None) -> str:
@@ -53,26 +67,52 @@ def serialize_chain_to_toml(chain_dict: dict[str, Any], backend_override: str | 
             lines.append(f'"{k}" = {str(v).lower()}')
         elif isinstance(v, (int, float)):
             lines.append(f'"{k}" = {v}')
+        elif isinstance(v, list):
+            lines.append(f'"{k}" = {json.dumps(v)}')
         else:
             lines.append(f'"{k}" = {json.dumps(str(v))}')
+
+    channels = chain_dict.get("channels", {})
+    if channels:
+        for ch_name, ch_cfg in channels.items():
+            lines.append(f"\n[channels.{ch_name}]")
+            if isinstance(ch_cfg, dict):
+                for ck, cv in ch_cfg.items():
+                    if isinstance(cv, bool):
+                        lines.append(f'"{ck}" = {str(cv).lower()}')
+                    elif isinstance(cv, (int, float)):
+                        lines.append(f'"{ck}" = {cv}')
+                    elif isinstance(cv, list):
+                        lines.append(f'"{ck}" = {json.dumps(cv)}')
+                    else:
+                        lines.append(f'"{ck}" = {json.dumps(str(cv))}')
 
     for h in chain_dict.get("handlers", []):
         lines.append("")
         lines.append("[[handlers]]")
         lines.append(f'name = {json.dumps(h.get("name", "handler"))}')
         lines.append(f'type = {json.dumps(h.get("type", ""))}')
-        if "input_channel" in h and h["input_channel"]:
-            lines.append(f'input_channel = {json.dumps(str(h["input_channel"]))}')
-        if "input_channels" in h and h["input_channels"]:
-            in_ch = h["input_channels"]
-            in_ch_str = ",".join(str(c) for c in in_ch) if isinstance(in_ch, list) else str(in_ch)
-            lines.append(f'input_channels = {json.dumps(in_ch_str)}')
-        if "output_channel" in h and h["output_channel"]:
-            lines.append(f'output_channel = {json.dumps(str(h["output_channel"]))}')
-        if "output_channels" in h and h["output_channels"]:
-            out_ch = h["output_channels"]
-            out_ch_str = ",".join(str(c) for c in out_ch) if isinstance(out_ch, list) else str(out_ch)
-            lines.append(f'output_channels = {json.dumps(out_ch_str)}')
+        
+        # Standardized input_channels (array of strings)
+        in_chs = h.get("input_channels")
+        if in_chs is None and "input_channel" in h and h["input_channel"]:
+            in_chs = [h["input_channel"]]
+        if in_chs is not None:
+            if isinstance(in_chs, str):
+                in_chs = [s.strip() for s in in_chs.split(",") if s.strip()]
+            lines.append(f"input_channels = {json.dumps(in_chs)}")
+
+        # Standardized output_channels (array of strings)
+        out_chs = h.get("output_channels")
+        if out_chs is None and "output_channel" in h and h["output_channel"]:
+            out_chs = [h["output_channel"]]
+        if out_chs is not None:
+            if isinstance(out_chs, str):
+                out_chs = [s.strip() for s in out_chs.split(",") if s.strip()]
+            lines.append(f"output_channels = {json.dumps(out_chs)}")
+
+        if "reject_channel" in h and h["reject_channel"]:
+            lines.append(f'reject_channel = {json.dumps(str(h["reject_channel"]))}')
 
         h_cfg = h.get("config", {})
         if h_cfg:
@@ -183,33 +223,46 @@ def generate_handler_config(
         _set_path(result, "sim.event_sock", "/tmp/proxy_sim_events.sock")
 
     # 3. Standard channel routing aliases
-    if "input_channel" in handler_spec:
-        in_ch = handler_spec["input_channel"]
-        for prefix in ("channel.input", "egress.input_channel", "dummy.channel", "print.channel",
+    in_channels_list: list[str] = []
+    if "input_channels" in handler_spec and handler_spec["input_channels"]:
+        in_chs = handler_spec["input_channels"]
+        in_channels_list = in_chs if isinstance(in_chs, list) else [s.strip() for s in str(in_chs).split(",") if s.strip()]
+    elif "input_channel" in handler_spec and handler_spec["input_channel"]:
+        in_channels_list = [str(handler_spec["input_channel"])]
+
+    if in_channels_list:
+        _set_path(result, "input_channels", in_channels_list)
+        # Compatibility aliases for legacy lookups
+        _set_path(result, "channel.input", in_channels_list[0])
+        _set_path(result, "merge.input_channels", in_channels_list)
+        _set_path(result, "gather.input_channels", in_channels_list)
+        for prefix in ("egress.input_channel", "dummy.channel", "print.channel",
                        "split.input_channel", "scatter.input_channel", "xml.input_channel",
                        "order.input_channel", "route.input_channel"):
-            _set_path(result, prefix, in_ch)
+            _set_path(result, prefix, in_channels_list[0])
 
-    if "input_channels" in handler_spec:
-        in_chs = handler_spec["input_channels"]
-        val_chs = in_chs if isinstance(in_chs, list) else [s.strip() for s in str(in_chs).split(",") if s.strip()]
-        _set_path(result, "merge.input_channels", val_chs)
-        _set_path(result, "gather.input_channels", ",".join(val_chs) if isinstance(in_chs, str) else in_chs)
+    out_channels_list: list[str] = []
+    if "output_channels" in handler_spec and handler_spec["output_channels"]:
+        out_chs = handler_spec["output_channels"]
+        out_channels_list = out_chs if isinstance(out_chs, list) else [s.strip() for s in str(out_chs).split(",") if s.strip()]
+    elif "output_channel" in handler_spec and handler_spec["output_channel"]:
+        out_channels_list = [str(handler_spec["output_channel"])]
 
-    if "output_channel" in handler_spec:
-        out_ch = handler_spec["output_channel"]
-        for prefix in ("channel.output", "ingress.output_channel", "dummy.channel", "merge.output_channel",
+    if out_channels_list:
+        _set_path(result, "output_channels", out_channels_list)
+        # Compatibility aliases for legacy lookups
+        _set_path(result, "channel.output", out_channels_list[0])
+        _set_path(result, "split.output_channels", out_channels_list)
+        _set_path(result, "scatter.output_channels", out_channels_list)
+        for prefix in ("ingress.output_channel", "dummy.channel", "merge.output_channel",
                        "gather.output_channel", "xml.output_channel", "order.output_channel"):
-            _set_path(result, prefix, out_ch)
+            _set_path(result, prefix, out_channels_list[0])
         default_action = handler_spec.get("config", {}).get("default_action")
         if default_action == "forward":
-            _set_path(result, "route.default_output", out_ch)
+            _set_path(result, "route.default_output", out_channels_list[0])
 
-    if "output_channels" in handler_spec:
-        out_chs = handler_spec["output_channels"]
-        val_chs = out_chs if isinstance(out_chs, list) else [s.strip() for s in str(out_chs).split(",") if s.strip()]
-        _set_path(result, "split.output_channels", ",".join(val_chs) if isinstance(out_chs, str) else out_chs)
-        _set_path(result, "scatter.output_channels", ",".join(val_chs) if isinstance(out_chs, str) else out_chs)
+    if "reject_channel" in handler_spec and handler_spec["reject_channel"]:
+        _set_path(result, "reject_channel", str(handler_spec["reject_channel"]))
 
     # 4. Handler-specific parameter overrides
     params = handler_spec.get("config", {})

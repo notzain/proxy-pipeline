@@ -30,32 +30,11 @@ namespace Proxy::Handler {
 
 bool GatherHandler::onConfigure(const Core::Config::Configuration& config)
 {
-    std::string outChannelName = config.getOr<std::string>("gather.output_channel", "gather_out");
-    std::string inChannelsStr = config.getOr<std::string>("gather.input_channels", "");
-    std::vector<std::string> inChannelNames = splitString(inChannelsStr, ',');
-    if (inChannelNames.empty()) {
-        PROXY_LOG_ERROR("No input channels specified in 'gather.input_channels'");
-        return false;
-    }
-
-    try {
-        m_outputChannel = backend().channels().bindOutput(outChannelName, config);
-
-        for (const auto& inName : inChannelNames) {
-            auto inChan = backend().channels().bindInput(inName, config);
-            m_inputChannelsList.push_back(&inChan.get());
-        }
-        backend().channels().connect(inChannelNames, outChannelName);
-    } catch (const std::exception& e) {
-        PROXY_LOG_ERROR("Failed to configure gather routes: {}", e.what());
-        return false;
-    }
-
     auto timeoutMs = config.getOr<std::int64_t>("gather.timeout_ms", 5000);
     m_timeout = std::chrono::milliseconds(timeoutMs);
 
     PROXY_LOG_INFO("Configured with {} input channels, timeout={}ms",
-        m_inputChannelsList.size(), timeoutMs);
+        inputChannels().size(), timeoutMs);
     return true;
 }
 
@@ -163,13 +142,9 @@ Backend::MessageResult GatherHandler::onMessageReceived(
     }
 
     if (shouldForward) {
-        if (!m_outputChannel) {
-            PROXY_LOG_ERROR("No output channel configured to forward gathered packet");
-            return Backend::Dropped { .reason = "No output channel configured", .errorCode = 500 };
-        }
-
+        auto& outChan = outputChannel();
         PROXY_LOG_INFO("All {} splits gathered for correlationId={} (restoring protocol={}, {} meta bytes); forwarding to '{}'",
-            totalSplits, corrId, static_cast<unsigned>(originalProtocol.value()), completedMetadata.size(), m_outputChannel->name());
+            totalSplits, corrId, static_cast<unsigned>(originalProtocol.value()), completedMetadata.size(), outChan.name());
 
         const auto restoredMsg = Backend::MessageView::pack(
             originalProtocol,
@@ -182,11 +157,11 @@ Backend::MessageResult GatherHandler::onMessageReceived(
         }
 
         auto optView = Backend::MessageView::from(Common::Compat::span<const std::byte>(restoredMsg->data(), restoredMsg->size()));
-        if (optView && m_outputChannel->send(*optView)) {
-            return Backend::Forwarded { .channel = m_outputChannel->name() };
+        if (optView && outChan.send(*optView)) {
+            return Backend::Forwarded { .channel = outChan.name() };
         }
 
-        PROXY_LOG_WARN("Failed to forward gathered message to '{}'", m_outputChannel->name());
+        PROXY_LOG_WARN("Failed to forward gathered message to '{}'", outChan.name());
         return Backend::Dropped { .reason = "Failed to send to output channel", .errorCode = 500 };
     }
 

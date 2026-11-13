@@ -80,6 +80,7 @@ def project_chain_topology(chain_config: dict[str, Any], chain_id: str) -> dict[
         input_channels.extend(_channel_names(handler.get("input_channel")))
         output_channels = _channel_names(handler.get("output_channels"))
         output_channels.extend(_channel_names(handler.get("output_channel")))
+        output_channels.extend(_channel_names(handler.get("reject_channel")))
 
         handler_config = _flatten_config(handler.get("config", {}))
         for key, value in handler_config.items():

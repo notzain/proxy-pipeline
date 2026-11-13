@@ -163,13 +163,41 @@ public:
 
     [[nodiscard]] ::Backend::IBackend& backend() noexcept;
 
+    /**
+     * @brief Returns the bound rejection / DLQ output channel, if configured.
+     */
+    [[nodiscard]] Common::Memory::ObserverPtr<::Backend::IOutputChannel> rejectChannel() const noexcept
+    {
+        return m_rejectChannel;
+    }
+
+    /**
+     * @brief Manually sets or overrides the rejection / DLQ channel.
+     */
+    void setRejectChannel(Common::Memory::ObserverPtr<::Backend::IOutputChannel> channel) noexcept
+    {
+        m_rejectChannel = channel;
+    }
+
 protected:
     /**
-     * @brief Subclass configuration hook invoked by configure().
+     * @brief Channel binding hook invoked during configure().
      *
-     * Subclasses override this method to read handler-specific keys, create their input/output
-     * channels via the injected backend, and store direct handles to channels.
-     * Subclasses do not need to call any base class configure methods.
+     * Topological base classes (PipelineHandler, SinkHandler, etc.) override this to
+     * bind input/output channels automatically. By default, returns true.
+     *
+     * @param config Strongly-typed key-value configuration.
+     * @return true If channel configuration succeeded, false otherwise.
+     */
+    virtual bool configureChannels(const Config::Configuration& /*config*/)
+    {
+        return true;
+    }
+
+    /**
+     * @brief Subclass configuration hook invoked by configure() after channel binding.
+     *
+     * Subclasses override this method to read handler-specific keys and initialize logic.
      *
      * @param config Strongly-typed key-value configuration.
      * @return true If handler-specific configuration succeeded, false otherwise.
@@ -181,6 +209,7 @@ protected:
 
 private:
     ::Backend::IBackend& m_backend;
+    Common::Memory::ObserverPtr<::Backend::IOutputChannel> m_rejectChannel;
 };
 
 } // namespace Core::Handler

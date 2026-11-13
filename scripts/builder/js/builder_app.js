@@ -506,13 +506,15 @@ function createApp() {
     getNodeOutputPorts(node) {
       const items = [];
       for (const [portName, val] of Object.entries(node.outputs || {})) {
+        const isReject = portName === 'reject_channel';
         if (Array.isArray(val)) {
           val.forEach((ch, idx) => {
             items.push({
               portName: portName,
               index: idx,
               channel: ch,
-              label: `${portName.replace('_channel', '').replace('s', '')} #${idx + 1}`,
+              isReject: isReject,
+              label: isReject ? 'reject' : `${portName.replace('_channel', '').replace('s', '')} #${idx + 1}`,
             });
           });
         } else {
@@ -520,7 +522,8 @@ function createApp() {
             portName: portName,
             index: 0,
             channel: val,
-            label: portName.replace('_channel', ''),
+            isReject: isReject,
+            label: isReject ? 'reject' : portName.replace('_channel', ''),
           });
         }
       }

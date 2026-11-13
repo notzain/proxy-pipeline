@@ -17,13 +17,11 @@ TEST_CASE("MergeHandler configuration requires array of strings", "[handler][mer
     {
         Proxy::Handler::MergeHandler merger(backend);
         std::string jsonStr = R"({
-            "merge": {
-                "input_channels": ["ch_in_1", "ch_in_2", "ch_in_3"],
-                "output_channel": "ch_out_unified"
-            }
+            "input_channels": ["ch_in_1", "ch_in_2", "ch_in_3"],
+            "output_channels": ["ch_out_unified"]
         })";
         auto config = Core::Config::Configuration::fromJson(jsonStr);
-        REQUIRE(merger.onConfigure(config));
+        REQUIRE(merger.configure(config));
 
         CHECK(backend.channels().inputChannelCount() == 3);
         CHECK(backend.channels().findInputChannel("ch_in_1") != nullptr);
@@ -35,18 +33,17 @@ TEST_CASE("MergeHandler configuration requires array of strings", "[handler][mer
         CHECK(outChannel->name() == "ch_out_unified");
     }
 
-    SECTION("Fails when merge.input_channels is absent or empty")
+    SECTION("Fails when input_channels is absent or empty")
     {
         Proxy::Handler::MergeHandler merger(backend);
 
         Core::Config::Configuration emptyConfig;
-        CHECK_FALSE(merger.onConfigure(emptyConfig));
+        CHECK_FALSE(merger.configure(emptyConfig));
 
         auto emptyArrConfig = Core::Config::Configuration::fromJson(R"({
-            "merge": {
-                "input_channels": []
-            }
+            "input_channels": [],
+            "output_channels": ["ch_out_unified"]
         })");
-        CHECK_FALSE(merger.onConfigure(emptyArrConfig));
+        CHECK_FALSE(merger.configure(emptyArrConfig));
     }
 }
