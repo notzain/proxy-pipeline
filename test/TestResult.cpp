@@ -98,4 +98,3 @@ TEST_CASE("Result - Monadic map, mapErr, and andThen", "[common][types][result]"
     REQUIRE(bypassed.isErr());
     CHECK(bypassed.unwrapErr() == "error");
 }
-

@@ -294,4 +294,3 @@ std::optional<Proxy::Model::Order> XercesOrderParser::parseReused(Common::Compat
 } // namespace Proxy::Handler::Parsers
 
 #endif // PROXY_HAS_XERCES
-

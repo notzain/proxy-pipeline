@@ -18,7 +18,7 @@ bool RouteHandler::onConfigure(const Core::Config::Configuration& config)
         return false;
     }
 
-    auto inChannels = Core::Config::getOr<std::vector<std::string>>(config, "input_channels", {});
+    auto inChannels = Core::Config::getOr<std::vector<std::string>>(config, "input_channels", { });
     if (inChannels.size() != 1) {
         PROXY_LOG_ERROR("RouteHandler requires exactly one input channel in 'input_channels', found {}", inChannels.size());
         return false;

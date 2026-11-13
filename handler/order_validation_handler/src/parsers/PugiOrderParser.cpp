@@ -56,4 +56,3 @@ std::optional<Proxy::Model::OrderView> PugiOrderParser::parseDirect(Common::Comp
 } // namespace Proxy::Handler::Parsers
 
 #endif // PROXY_HAS_PUGIXML
-

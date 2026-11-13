@@ -41,4 +41,3 @@ private:
 };
 
 } // namespace Proxy::Handler
-

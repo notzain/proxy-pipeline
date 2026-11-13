@@ -243,4 +243,3 @@ std::optional<Proxy::Model::Order> LibXml2OrderParser::parseReused(Common::Compa
 } // namespace Proxy::Handler::Parsers
 
 #endif // PROXY_HAS_LIBXML2
-

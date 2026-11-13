@@ -64,7 +64,8 @@ public:
                     }
                 };
                 return (matches(storedPtr) || ...);
-            }, attributePtrs);
+            },
+                attributePtrs);
         }
     }
 };

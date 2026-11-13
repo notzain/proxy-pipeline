@@ -133,4 +133,3 @@ private:
 } // namespace Proxy::Handler::Parsers
 
 #endif // PROXY_HAS_XERCES
-
