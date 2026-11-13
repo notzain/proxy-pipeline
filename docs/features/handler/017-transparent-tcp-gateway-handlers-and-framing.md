@@ -61,24 +61,30 @@ The framing engine supports three modes:
 
 ## 4. Phased Implementation Roadmap
 
-- [ ] **Phase 1: Stream Framing Core & Unit Tests** (`core/include/core/net/framing/`, `core/src/net/framing/`)
-  - [ ] Define `IFramingParser` and `IFramingEncoder` interfaces.
-  - [ ] Implement `LengthFramingParser` / `LengthFramingEncoder` supporting configurable endianness and width.
-  - [ ] Implement `DelimiterFramingParser` / `DelimiterFramingEncoder`.
-  - [ ] Implement `RawChunkFramingParser` / `RawChunkFramingEncoder`.
-  - [ ] Comprehensive unit tests verifying partial chunk assembly, fragmentation, and coalesced frames.
-- [ ] **Phase 2: TCP Channel Abstractions (`Core::Net`)**
-  - [ ] Implement `TcpInputChannel` (listening/accepting, non-blocking polling, frame accumulation).
-  - [ ] Implement `TcpOutputChannel` (connecting/sending with framing encoder).
-  - [ ] Channel unit and integration tests.
-- [ ] **Phase 3: `tcp_ingress_handler` Implementation** (`handler/tcp_ingress_handler/`)
-  - [ ] Implement `TcpIngressHandler` inheriting from `Core::Handler::SourceHandler`.
-  - [ ] Support configuration for host, port, framing mode, buffer sizes.
-  - [ ] Register with `proxy_add_handler_all_backends()`.
-- [ ] **Phase 4: `tcp_egress_handler` Implementation** (`handler/tcp_egress_handler/`)
-  - [ ] Implement `TcpEgressHandler` inheriting from `Core::Handler::SinkHandler`.
-  - [ ] Implement transparent frame reconstruction ensuring bit-for-bit wire parity.
-  - [ ] Register with `proxy_add_handler_all_backends()`.
-- [ ] **Phase 5: End-to-End Pipeline Verification**
-  - [ ] Multi-hop chain test: Client -> `tcp_ingress` -> SHM -> `tcp_egress` -> Server.
-  - [ ] Verify wire output is indistinguishable from direct connection.
+- [x] **Phase 1: Stream Framing Core & Unit Tests** (`core/include/core/net/framing/`, `core/src/net/framing/`)
+  - [x] Define `IFramingParser` and `IFramingEncoder` interfaces.
+  - [x] Implement `LengthFramingParser` / `LengthFramingEncoder` supporting configurable endianness and width.
+  - [x] Implement `DelimiterFramingParser` / `DelimiterFramingEncoder`.
+  - [x] Implement `RawChunkFramingParser` / `RawChunkFramingEncoder`.
+  - [x] Comprehensive unit tests verifying partial chunk assembly, fragmentation, and coalesced frames (`test/TestFramingEngine.cpp`).
+- [x] **Phase 2: TCP Channel Abstractions (`Core::Net`)**
+  - [x] Implement `TcpMetadata` with reflection traits and envelope preamble packing.
+  - [x] Implement `TcpInputChannel` (listening/accepting, non-blocking polling, frame accumulation, self-healing).
+  - [x] Implement `TcpOutputChannel` (connecting/sending with framing encoder and auto-reconnect resilience).
+  - [x] Channel unit and integration tests (`test/TestTcpChannels.cpp`).
+- [x] **Phase 3: `tcp_ingress_handler` Implementation** (`handler/tcp_ingress_handler/`)
+  - [x] Implement `TcpIngressHandler` inheriting from `Core::Handler::SourceHandler`.
+  - [x] Support configuration for host, port, framing mode, buffer sizes.
+  - [x] Refactor `HandlerProtocol` to an open, extensible value-type struct (`Core::Handler::Protocols`).
+  - [x] Register with `proxy_add_handler_all_backends()`.
+  - [x] Integration test verifying end-to-end TCP packet ingress to internal pipeline (`test/TestTcpIngressHandler.cpp`).
+- [x] **Phase 4: `tcp_egress_handler` Implementation** (`handler/tcp_egress_handler/`)
+  - [x] Implement `TcpEgressHandler` inheriting from `Core::Handler::SinkHandler`.
+  - [x] Implement transparent frame reconstruction ensuring bit-for-bit wire parity.
+  - [x] Register with `proxy_add_handler_all_backends()`.
+  - [x] End-to-end transparent gateway test (`test/TestTransparentTcpGateway.cpp`).
+- [x] **Phase 5: End-to-End Pipeline Verification & Tooling Integration**
+  - [x] Multi-hop chain test: Client -> `tcp_ingress` -> internal bus -> `tcp_egress` -> Server.
+  - [x] Verify wire output is 100% bit-for-bit indistinguishable from direct client connection with zero leaked internal headers.
+  - [x] Python runner schema validation passes for both `tcp_ingress_handler` and `tcp_egress_handler`.
+  - [x] Declarative chain orchestration example created in `chains/example_tcp_transparent_chain.toml`.
