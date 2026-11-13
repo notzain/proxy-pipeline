@@ -2,7 +2,7 @@
 
 #include "UdpEgressConfig.hpp"
 #include "common/compat/Span.hpp"
-#include "core/handler/IHandler.hpp"
+#include "core/handler/SinkHandler.hpp"
 #include <cstdint>
 #include <memory>
 #include <string_view>
@@ -28,19 +28,18 @@ namespace Proxy::Handler {
  *    recovering the network context stripped at ingress and replying directly to the client.
  * 2. "forward": Transmits to a statically configured upstream destination host:port.
  */
-class UdpEgressHandler : public Core::Handler::IHandler {
+class UdpEgressHandler : public Core::Handler::SinkHandler {
 public:
     explicit UdpEgressHandler(::Backend::IBackend& backend);
     ~UdpEgressHandler() override;
 
     /**
-     * @brief Configures the UDP egress handler and input channel.
+     * @brief Configures the UDP egress handler socket from configuration.
      *
      * Reads:
      * - "egress.mode" ("reply_to_origin" [default] or "forward")
      * - "egress.dest_host" (default: "127.0.0.1")
      * - "egress.dest_port" (default: 9200)
-     * - "egress.input_channel" or "channel.input" (name of backend ingress channel)
      *
      * @param config Strongly-typed configuration store.
      * @return true If configuration succeeded, false otherwise.

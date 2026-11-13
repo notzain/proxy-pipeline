@@ -411,7 +411,7 @@ TEST_CASE("UdpIngressHandler packs datagram into envelope and forwards to pipeli
     Core::Config::Configuration config;
     config.set("ingress.host", "127.0.0.1");
     config.set("ingress.port", std::to_string(testPort));
-    config.set("ingress.output_channel", "pipeline_ingress_queue");
+    config.set("output_channels", std::vector<std::string> { "pipeline_ingress_queue" });
 
     DummyTestBackend backend;
     Proxy::Handler::UdpIngressHandler handler(backend);
@@ -477,7 +477,7 @@ TEST_CASE("UdpEgressHandler restores client metadata and transmits reply over UD
 
     Core::Config::Configuration config;
     config.set("egress.mode", "reply_to_origin");
-    config.set("egress.input_channel", "pipeline_out");
+    config.set("input_channels", std::vector<std::string> { "pipeline_out" });
 
     Proxy::Handler::UdpEgressHandler egressHandler(backend);
     Core::Handler::HandlerRunner runner(egressHandler);
@@ -538,7 +538,7 @@ TEST_CASE("UdpEgressHandler restores IPv6 client metadata and transmits reply ov
 
     Core::Config::Configuration config;
     config.set("egress.mode", "reply_to_origin");
-    config.set("egress.input_channel", "pipeline_out");
+    config.set("input_channels", std::vector<std::string> { "pipeline_out" });
 
     Proxy::Handler::UdpEgressHandler egressHandler(backend);
     Core::Handler::HandlerRunner runner(egressHandler);
@@ -588,7 +588,7 @@ TEST_CASE("UdpEgressHandler vectorized batch forward transmits all payloads in f
     config.set("egress.mode", "forward");
     config.set("egress.dest_host", "127.0.0.1");
     config.set("egress.dest_port", std::to_string(targetPort));
-    config.set("egress.input_channel", "pipeline_out");
+    config.set("input_channels", std::vector<std::string> { "pipeline_out" });
 
     Proxy::Handler::UdpEgressHandler egressHandler(backend);
     Core::Handler::HandlerRunner runner(egressHandler);

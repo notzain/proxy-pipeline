@@ -1,7 +1,7 @@
 #pragma once
 
 #include "common/compat/Span.hpp"
-#include "core/handler/IHandler.hpp"
+#include "core/handler/SourceHandler.hpp"
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -23,9 +23,9 @@ namespace Proxy::Handler {
  * - Extracts complete datagram payloads without network headers or transport envelopes.
  * - Forwards payloads directly to the registered output channel configured via the active backend.
  */
-class UdpIngressHandler : public Core::Handler::IHandler {
+class UdpIngressHandler : public Core::Handler::SourceHandler {
 public:
-    using Core::Handler::IHandler::IHandler;
+    using Core::Handler::SourceHandler::SourceHandler;
     ~UdpIngressHandler() override = default;
 
     /**
@@ -35,7 +35,6 @@ public:
      * - "ingress.host" (default: "0.0.0.0")
      * - "ingress.port" (default: 9000)
      * - "ingress.buffer_size" (default: 8388608 / 8MB)
-     * - "ingress.output_channel" or "channel.output" (name of backend egress channel)
      *
      * @param config Strongly-typed configuration store.
      * @return true If configuration and socket binding succeeded, false otherwise.
@@ -56,9 +55,6 @@ public:
         std::string_view channelName,
         Common::Compat::span<const Backend::MessageView> messages,
         Common::Compat::span<Backend::MessageResult> outResults) override;
-
-private:
-    Common::Memory::ObserverPtr<::Backend::IOutputChannel> m_outputChannel;
 };
 
 } // namespace Proxy::Handler

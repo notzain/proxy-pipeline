@@ -58,6 +58,16 @@ public:
     void set(std::string key, std::string value);
 
     /**
+     * @brief Sets a configuration string array value for a given dot-separated path.
+     *
+     * Creates an Ir::ArrayType value containing strings.
+     *
+     * @param key Dot-separated setting identifier (e.g. "input_channels").
+     * @param values Vector of string values.
+     */
+    void set(std::string key, std::vector<std::string> values);
+
+    /**
      * @brief Returns non-owning observer pointer to the root Ir::Value.
      */
     [[nodiscard]] Common::Memory::ObserverPtr<const Core::Serialization::Ir::Value> rawRoot() const noexcept;

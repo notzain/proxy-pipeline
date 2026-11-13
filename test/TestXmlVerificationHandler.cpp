@@ -53,8 +53,8 @@ TEST_CASE("XmlVerificationHandler validates compliant XML and rejects non-compli
 
     Core::Config::Configuration config;
     config.set("xml.xsd_path", schema.path.string());
-    config.set("input_channels.0", "test_in");
-    config.set("output_channels.0", "test_out");
+    config.set("input_channels", std::vector<std::string> { "test_in" });
+    config.set("output_channels", std::vector<std::string> { "test_out" });
 
     REQUIRE(handler.configure(config));
     REQUIRE(handler.isSchemaLoaded());
@@ -88,8 +88,8 @@ TEST_CASE("XmlVerificationHandler validates using embedded in-memory schema", "[
 
     Core::Config::Configuration config;
     config.set("xml.xsd_content", sampleXsd);
-    config.set("input_channels.0", "test_in");
-    config.set("output_channels.0", "test_out");
+    config.set("input_channels", std::vector<std::string> { "test_in" });
+    config.set("output_channels", std::vector<std::string> { "test_out" });
 
     REQUIRE(handler.configure(config));
     REQUIRE(handler.isSchemaLoaded());

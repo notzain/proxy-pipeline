@@ -1,6 +1,6 @@
 #include "core/handler/FanInHandler.hpp"
 #include "backend/IBackend.hpp"
-#include "core/handler/ChannelExtraction.hpp"
+#include "core/config/ConfigReader.hpp"
 #include "log/Log.hpp"
 #include <stdexcept>
 #include <vector>
@@ -9,13 +9,13 @@ namespace Core::Handler {
 
 bool FanInHandler::configureChannels(const Config::Configuration& config)
 {
-    auto inChannels = Detail::extractChannels(config, "input_channels");
+    auto inChannels = Config::getOr<std::vector<std::string>>(config, "input_channels", {});
     if (inChannels.empty()) {
         PROXY_LOG_ERROR("FanInHandler requires at least 1 channel in 'input_channels'");
         return false;
     }
 
-    auto outChannels = Detail::extractChannels(config, "output_channels");
+    auto outChannels = Config::getOr<std::vector<std::string>>(config, "output_channels", {});
     if (outChannels.size() != 1) {
         PROXY_LOG_ERROR("FanInHandler requires exactly 1 channel in 'output_channels' (found {})",
             outChannels.size());

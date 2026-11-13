@@ -15,7 +15,7 @@
 namespace Proxy::Handler {
 
 UdpEgressHandler::UdpEgressHandler(::Backend::IBackend& backend)
-    : Core::Handler::IHandler(backend)
+    : Core::Handler::SinkHandler(backend)
 {
 }
 
@@ -28,21 +28,11 @@ bool UdpEgressHandler::onConfigure(const Core::Config::Configuration& config)
         return false;
     }
 
-    const std::string& inputChannelName = m_config.inputChannel;
-
-    // 1. Bind input channel through backend channels
-    try {
-        backend().channels().bindInput(inputChannelName, config);
-    } catch (const std::exception& e) {
-        PROXY_LOG_ERROR("Failed to create input channel '{}': {}", inputChannelName, e.what());
-        return false;
-    }
-
-    // 2. Initialize UDP output socket
+    // Initialize UDP output socket
     m_udpOut = std::make_unique<Core::Net::UdpOutputChannel>("udp_network_egress", m_config.destHost, static_cast<std::uint16_t>(m_config.destPort));
 
     PROXY_LOG_INFO("Configured on channel '{}' (mode: {}, default target: {}:{})",
-        inputChannelName, (m_config.mode == "forward") ? "forward" : "reply_to_origin", m_config.destHost, m_config.destPort);
+        inputChannel().name(), (m_config.mode == "forward") ? "forward" : "reply_to_origin", m_config.destHost, m_config.destPort);
 
     return true;
 }

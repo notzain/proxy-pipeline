@@ -309,7 +309,7 @@ TEST_CASE("RouteHandler parses inline expr with AND, OR, NOT from config", "[han
     Proxy::Handler::RouteHandler router(backend);
 
     Core::Config::Configuration config;
-    config.set("route.input_channel", "sim_in");
+    config.set("input_channels", std::vector<std::string> { "sim_in" });
     config.set("route.rules", "rule_reject_complex,rule_admin");
 
     // Rule 1: expr = contains("\n", 3) or (prefix("BLOCK:") and not port == 9999) -> Reject
@@ -323,7 +323,7 @@ TEST_CASE("RouteHandler parses inline expr with AND, OR, NOT from config", "[han
     config.set("route.rule.rule_admin.target", "sim_admin");
     config.set("route.rule.rule_admin.action", "forward");
 
-    REQUIRE(router.onConfigure(config));
+    REQUIRE(router.configure(config));
     REQUIRE(router.rules().size() == 2);
 
     SECTION("Expression OR matches first branch (newlines)")
@@ -418,7 +418,7 @@ TEST_CASE("RouteHandler evaluates generic metadata field conditions and expr syn
     Proxy::Handler::RouteHandler router(backend);
 
     Core::Config::Configuration config;
-    config.set("route.input_channel", "sim_in");
+    config.set("input_channels", std::vector<std::string> { "sim_in" });
     config.set("route.rules", "rule_meta_expr,rule_meta_config");
 
     // Rule 1: expr using metadata.<field> syntax
@@ -495,7 +495,7 @@ TEST_CASE("RouteHandler evaluates embedded Lua routing rules and rejections", "[
     Proxy::Handler::RouteHandler router(backend);
 
     Core::Config::Configuration config;
-    config.set("route.input_channel", "sim_in");
+    config.set("input_channels", std::vector<std::string> { "sim_in" });
     config.set("route.rules", "rule_lua_reject,rule_lua_forward");
 
     // Lua Rule 1: Reject if payload contains '\n' more than twice
@@ -514,7 +514,7 @@ TEST_CASE("RouteHandler evaluates embedded Lua routing rules and rejections", "[
     config.set("route.rule.rule_lua_forward.target", "sim_lua_out");
     config.set("route.rule.rule_lua_forward.action", "forward");
 
-    REQUIRE(router.onConfigure(config));
+    REQUIRE(router.configure(config));
     REQUIRE(router.rules().size() == 2);
 
     SECTION("Lua rule rejects when newline count matches")

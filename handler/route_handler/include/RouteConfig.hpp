@@ -140,7 +140,6 @@ struct RouteRuleConfig {
  * @brief Strongly-typed configuration section for RouteHandler.
  */
 struct RouteHandlerConfig : public Core::Config::ConfigSection {
-    Core::Config::ConfigItem<std::string> inputChannel { this, "route.input_channel", "route_in" };
     Core::Config::ConfigItem<std::string> defaultOutputChannel { this, "route.default_output", "" };
     Core::Config::ConfigItem<std::string> rulesCsv { this, "route.rules", "" };
 

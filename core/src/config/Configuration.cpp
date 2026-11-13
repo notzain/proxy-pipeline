@@ -103,6 +103,52 @@ void Configuration::set(std::string key, std::string value)
     }
 }
 
+void Configuration::set(std::string key, std::vector<std::string> values)
+{
+    clearCachedViews();
+
+    if (!m_root.isObject()) {
+        m_root = Core::Serialization::Ir::ObjectType { };
+        bindNode(Common::Memory::ObserverPtr<const Core::Serialization::Ir::Value>(&m_root));
+    }
+
+    auto* current = &m_root;
+    std::string_view path(key);
+    size_t start = 0;
+
+    while (start < path.size()) {
+        auto dotPos = path.find('.', start);
+        auto segment = (dotPos == std::string_view::npos)
+            ? path.substr(start)
+            : path.substr(start, dotPos - start);
+
+        start = (dotPos == std::string_view::npos) ? path.size() : dotPos + 1;
+
+        if (segment.empty()) {
+            continue;
+        }
+
+        if (start >= path.size()) {
+            // Leaf segment: construct Ir::ArrayType
+            Core::Serialization::Ir::ArrayType arr;
+            arr.reserve(values.size());
+            for (auto&& val : values) {
+                arr.emplace_back(std::move(val));
+            }
+            current->setField(std::string(segment), Core::Serialization::Ir::Value(std::move(arr)));
+            break;
+        }
+
+        // Intermediate segment
+        auto* next = current->findField(segment);
+        if (!next || !next->isObject()) {
+            current->setField(std::string(segment), Core::Serialization::Ir::ObjectType { });
+            next = current->findField(segment);
+        }
+        current = const_cast<Core::Serialization::Ir::Value*>(next);
+    }
+}
+
 Common::Memory::ObserverPtr<const Core::Serialization::Ir::Value> Configuration::rawRoot() const noexcept
 {
     return Common::Memory::ObserverPtr<const Core::Serialization::Ir::Value>(&m_root);

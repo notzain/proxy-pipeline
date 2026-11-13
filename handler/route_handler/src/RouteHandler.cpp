@@ -1,6 +1,7 @@
 #include "RouteHandler.hpp"
 #include "RouteConfig.hpp"
 #include "backend/IBackend.hpp"
+#include "core/config/ConfigReader.hpp"
 #include "core/config/Configuration.hpp"
 #include "log/Log.hpp"
 #include <unordered_map>
@@ -17,13 +18,20 @@ bool RouteHandler::onConfigure(const Core::Config::Configuration& config)
         return false;
     }
 
-    backend().channels().bindInput(cfg.inputChannel.value(), config);
+    auto inChannels = Core::Config::getOr<std::vector<std::string>>(config, "input_channels", {});
+    if (inChannels.size() != 1) {
+        PROXY_LOG_ERROR("RouteHandler requires exactly one input channel in 'input_channels', found {}", inChannels.size());
+        return false;
+    }
+    const auto& inputChannelName = inChannels[0];
+
+    backend().channels().bindInput(inputChannelName, config);
 
     // Register default output if configured
     if (!cfg.defaultOutputChannel->empty()) {
         try {
             m_defaultOutputChannel = backend().channels().bindOutput(cfg.defaultOutputChannel.value(), config);
-            backend().channels().connect(cfg.inputChannel.value(), cfg.defaultOutputChannel.value());
+            backend().channels().connect(inputChannelName, cfg.defaultOutputChannel.value());
         } catch (const std::exception& e) {
             PROXY_LOG_WARN("Failed to create default output channel '{}': {}", cfg.defaultOutputChannel, e.what());
         }
@@ -48,7 +56,7 @@ bool RouteHandler::onConfigure(const Core::Config::Configuration& config)
                 if (it == createdChannels.end()) {
                     try {
                         auto borrow = backend().channels().bindOutput(target, config);
-                        backend().channels().connect(cfg.inputChannel.value(), target);
+                        backend().channels().connect(inputChannelName, target);
                         outPtr = borrow;
                         createdChannels[target] = outPtr;
                     } catch (const std::exception& e) {
