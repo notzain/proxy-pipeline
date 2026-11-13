@@ -1,36 +1,24 @@
 #include "MergeHandler.hpp"
 #include "backend/IBackend.hpp"
 #include "backend/message/MessageView.hpp"
+#include "core/config/ConfigReader.hpp"
 #include "core/config/Configuration.hpp"
 #include "log/Log.hpp"
-#include <sstream>
 #include <utility>
 #include <vector>
-
-namespace {
-std::vector<std::string> splitString(std::string_view str, char delimiter)
-{
-    std::vector<std::string> tokens;
-    std::string token;
-    std::istringstream tokenStream { std::string(str) };
-    while (std::getline(tokenStream, token, delimiter)) {
-        auto start = token.find_first_not_of(" \t\r\n");
-        if (start != std::string::npos) {
-            auto end = token.find_last_not_of(" \t\r\n");
-            tokens.push_back(token.substr(start, end - start + 1));
-        }
-    }
-    return tokens;
-}
-} // namespace
 
 namespace Proxy::Handler {
 
 bool MergeHandler::onConfigure(const Core::Config::Configuration& config)
 {
     std::string outChannelName = config.getOr<std::string>("merge.output_channel", "pipe_out");
-    std::string inChannelsStr = config.getOr<std::string>("merge.input_channels", "");
-    std::vector<std::string> inChannelNames = splitString(inChannelsStr, ',');
+    auto inChannelNamesOpt = Core::Config::get<std::vector<std::string>>(config, "merge.input_channels");
+    if (!inChannelNamesOpt || inChannelNamesOpt->empty()) {
+        PROXY_LOG_ERROR("MergeHandler requires 'merge.input_channels' configured as a non-empty array of channel names");
+        return false;
+    }
+
+    const auto& inChannelNames = *inChannelNamesOpt;
 
     try {
         m_outputChannel = backend().channels().bindOutput(outChannelName, config);

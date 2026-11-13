@@ -193,7 +193,7 @@ def generate_handler_config(
     if "input_channels" in handler_spec:
         in_chs = handler_spec["input_channels"]
         val_chs = in_chs if isinstance(in_chs, list) else [s.strip() for s in str(in_chs).split(",") if s.strip()]
-        _set_path(result, "merge.input_channels", ",".join(val_chs) if isinstance(in_chs, str) else in_chs)
+        _set_path(result, "merge.input_channels", val_chs)
         _set_path(result, "gather.input_channels", ",".join(val_chs) if isinstance(in_chs, str) else in_chs)
 
     if "output_channel" in handler_spec:
