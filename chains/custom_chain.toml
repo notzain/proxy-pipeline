@@ -11,7 +11,7 @@ type = "dummy_send"
 output_channels = ["test_channel"]
 [handlers.config]
 "dummy.message" = "Hello from DummySend!"
-"dummy.delay_ms" = "1000"
+"dummy.delay_ms" = 1000
 
 [[handlers]]
 name = "dummy_receive_1"

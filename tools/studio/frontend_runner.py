@@ -34,10 +34,14 @@ import time
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-# Ensure scripts root is in sys.path
-scripts_dir = Path(__file__).resolve().parent
-if str(scripts_dir) not in sys.path:
-    sys.path.insert(0, str(scripts_dir))
+# Ensure tools root is in sys.path
+studio_dir = Path(__file__).resolve().parent
+tools_dir = studio_dir.parent
+root_dir = tools_dir.parent
+if str(tools_dir) not in sys.path:
+    sys.path.insert(0, str(tools_dir))
+if str(root_dir) not in sys.path:
+    sys.path.insert(0, str(root_dir))
 
 from proxy_runner.config import find_bin_dir, load_chain_config, serialize_chain_to_toml
 from proxy_runner.coordinator import InteractiveSimulationCoordinator
@@ -46,7 +50,7 @@ from proxy_runner.pcap import PcapPacket, PcapReader
 from proxy_runner.schema_validator import discover_handler_schemas, validate_chain_topology
 from proxy_runner.topology import MAX_TOPOLOGY_BODY_BYTES
 from proxy_runner.trace import TraceManager
-from read_telemetry import TelemetryCollector, run_listener, validate_topology_document
+from tools.telemetry.collector import TelemetryCollector, run_listener, validate_topology_document
 
 
 class ChainProcessManager:
@@ -55,8 +59,9 @@ class ChainProcessManager:
     Allows starting and stopping chains from the UI while keeping the frontend alive.
     """
 
-    def __init__(self, root_dir: Path):
+    def __init__(self, root_dir: Path, default_bin_dir: Optional[str] = None):
         self.root_dir = root_dir
+        self.default_bin_dir = default_bin_dir
         self.lock = threading.Lock()
         self.process: Optional[subprocess.Popen] = None
         self.state: str = "idle"  # "idle" | "running" | "stopped" | "error"
@@ -141,10 +146,11 @@ class ChainProcessManager:
             if resolved_backend == "sim":
                 self.coordinator = InteractiveSimulationCoordinator(chain_def, pcap_packets)
 
-            runner_script = self.root_dir / "scripts" / "chain_runner.py"
+            proxyctl_script = self.root_dir / "proxyctl"
             cmd = [
                 sys.executable,
-                str(runner_script),
+                str(proxyctl_script),
+                "run",
                 str(cfg_path),
                 "--backend",
                 resolved_backend,
@@ -153,8 +159,9 @@ class ChainProcessManager:
             ]
             if pcap_path:
                 cmd.extend(["--pcap", str(pcap_path)])
-            if bin_dir:
-                cmd.extend(["--bin-dir", str(bin_dir)])
+            effective_bin_dir = bin_dir or self.default_bin_dir
+            if effective_bin_dir:
+                cmd.extend(["--bin-dir", str(effective_bin_dir)])
 
             self.logs.clear()
             self.logs.append(f"[FrontendRunner] Starting chain: {cfg_path.name} (backend={resolved_backend})")
@@ -302,7 +309,7 @@ class ChainProcessManager:
 
 
 class FrontendStudioHandler(http.server.SimpleHTTPRequestHandler):
-    root_dir: Path = Path(__file__).resolve().parent.parent
+    root_dir: Path = Path(__file__).resolve().parent.parent.parent
     manager: ChainProcessManager
     collector: TelemetryCollector
     schemas: dict[str, Any] = {}
@@ -353,7 +360,7 @@ class FrontendStudioHandler(http.server.SimpleHTTPRequestHandler):
         self.wfile.write(file_path.read_bytes())
 
     def do_GET(self):
-        scripts_path = self.root_dir / "scripts"
+        scripts_path = self.root_dir / "tools" / "studio"
         request = urlsplit(self.path)
         clean_path = request.path
 
@@ -825,10 +832,12 @@ def main() -> int:
     parser.add_argument("--host", default="0.0.0.0", help="HTTP server bind address (default: 0.0.0.0)")
     parser.add_argument("--telemetry-port", type=int, default=8125, help="StatsD UDP listener port (default: 8125)")
     parser.add_argument("--telemetry-host", default="0.0.0.0", help="StatsD UDP bind address (default: 0.0.0.0)")
+    parser.add_argument("--bin-dir", type=str, default=None, help="Default binary directory to execute handlers from")
     parser.add_argument("--open", choices=["portal", "builder", "dashboard", "telemetry"], help="Open specific view in browser on startup")
+    parser.add_argument("--no-browser", action="store_true", help="Do not automatically open browser on startup")
     args = parser.parse_args()
 
-    root_dir = Path(__file__).resolve().parent.parent
+    root_dir = Path(__file__).resolve().parent.parent.parent
 
     # 1. Initialize Telemetry Collector & Background UDP Listener
     collector = TelemetryCollector()
@@ -841,7 +850,7 @@ def main() -> int:
     telemetry_thread.start()
 
     # 2. Initialize Process Manager
-    manager = ChainProcessManager(root_dir)
+    manager = ChainProcessManager(root_dir, default_bin_dir=args.bin_dir)
 
     # 3. Preload Handler Schemas
     schemas = discover_handler_schemas()

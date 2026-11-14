@@ -3,6 +3,7 @@ Chain and handler configuration management and binary discovery.
 """
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -218,6 +219,16 @@ def generate_handler_config(
         )
         _set_path(result, "telemetry.prefix", f"{global_prefix}.{handler_name}")
         _set_path(result, "sim.handler_name", handler_name)
+
+    # If telemetry host is configured globally or active via environment, ensure explicit statsd config
+    telemetry_host = os.environ.get("PROXY_TELEMETRY_HOST")
+    telemetry_port = os.environ.get("PROXY_TELEMETRY_PORT", "8125")
+    if telemetry_host and "telemetry.statsd.host" not in result and "telemetry.host" not in result:
+        _set_path(result, "telemetry.statsd.host", telemetry_host)
+        try:
+            _set_path(result, "telemetry.statsd.port", int(telemetry_port))
+        except ValueError:
+            _set_path(result, "telemetry.statsd.port", 8125)
 
     if backend_name == "sim":
         _set_path(result, "sim.event_sock", "/tmp/proxy_sim_events.sock")

@@ -115,6 +115,13 @@
         const response = await fetch("/api/runner/status", { cache: "no-store" });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const status = await response.json();
+        
+        // If the runner is running or has an active/configured chain, synchronize context & links
+        if (status.configPath) {
+          const activeBackend = status.backend || "";
+          setContext(status.configPath, activeBackend);
+        }
+
         const context = readContext();
         const chain = status.chainName || (status.configPath && status.configPath.split(/[\\/]/).pop()) || context.chain;
         const backend = status.backend || context.backend;

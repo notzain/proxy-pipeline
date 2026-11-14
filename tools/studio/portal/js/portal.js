@@ -58,9 +58,9 @@ PetiteVue.createApp({
   },
 
   async init() {
+    await this.pollStatus();
     await this.fetchChains();
     await this.fetchPcaps();
-    await this.pollStatus();
     
     // Periodically poll status & logs
     this.statusTimer = setInterval(() => {
@@ -84,7 +84,15 @@ PetiteVue.createApp({
         throw new Error(`Could not load chains (HTTP ${resp.status})`);
       }
       this.chains = await resp.json();
-      if (this.chains.length > 0 && !this.chains.some((chain) => chain.path === this.selectedChain)) {
+      if (this.status.configPath) {
+        const activeChain = this.chains.find((c) => c.path === this.status.configPath);
+        if (activeChain) {
+          this.selectedChain = activeChain.path;
+          this.selectedBackend = this.status.backend || activeChain.backend;
+          window.ProxyStudioContext?.set(this.selectedChain, this.selectedBackend);
+        }
+      }
+      if (!this.selectedChain && this.chains.length > 0) {
         this.selectedChain = this.chains[0].path;
         this.onChainSelected();
       } else if (this.chains.length === 0) {
@@ -143,6 +151,7 @@ PetiteVue.createApp({
         if (activeChain) {
           this.selectedChain = activeChain.path;
           this.selectedBackend = data.backend || activeChain.backend;
+          window.ProxyStudioContext?.set(this.selectedChain, this.selectedBackend);
         }
       }
       this.statusInitialized = true;

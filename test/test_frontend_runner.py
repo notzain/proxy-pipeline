@@ -15,10 +15,12 @@ from urllib.request import urlopen, Request
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "tools" / "studio"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from frontend_runner import ChainProcessManager, FrontendStudioHandler
-from read_telemetry import TelemetryCollector
+from tools.telemetry.collector import TelemetryCollector
 
 
 class FrontendRunnerTests(unittest.TestCase):

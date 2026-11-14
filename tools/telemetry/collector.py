@@ -275,7 +275,8 @@ def run_listener(collector: TelemetryCollector, host: str, port: int, stop_event
 
 
 def create_web_server(collector: TelemetryCollector, port: int = 8126, host: str = "127.0.0.1"):
-    html_file = Path(__file__).parent / "telemetry_dashboard.html"
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    html_file = repo_root / "tools" / "studio" / "telemetry_dashboard.html"
 
     class TelemetryHandler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -527,5 +528,5 @@ def main():
         listener_thread.join(timeout=1.0)
 
 
-if __name__ == "__main__":
-    main()
+def run_collector(argv: list[str] | None = None) -> int:
+    return main()
