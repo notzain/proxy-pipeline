@@ -35,19 +35,24 @@ This document tracks active issues, friction points, design tensions, and tempor
 
 ---
 
-### 4. Studio Control Deck Chain Visualization
-- **Problem**: In the Studio Portal landing page (`/`), selecting a chain only shows the file name, handler count, and default backend in a dropdown. The operator has no quick visual feedback on the chain's topology, channel wiring, or execution stages before clicking "Start Chain".
-- **Desired Feature / Enhancement**:
-  - Provide a **condensed / compact visual representation of the selected chain** right in the Control Deck (e.g. an inline mini-DAG, flow pills `[Ingress] ➔ (in_ch) ➔ [Filter] ➔ (out_ch) ➔ [Egress]`, or a collapsed collapsible topology preview).
-  - This allows developers to instantly verify channel connections, fan-outs, and handler sequences without having to switch tabs to the Visual Builder.
+### 4. Studio Control Deck Chain Visualization (Resolved)
+- **Problem**: In the Studio Portal landing page (`/`), selecting a chain only showed the file name, handler count, and default backend in a dropdown. The operator had no quick visual feedback on the chain's topology, channel wiring, or execution stages before clicking "Start Chain".
+- **Resolution**:
+  - `list_chains()` in `frontend_runner.py` now projects and exports the chain's topology (`nodes` and `edges`) in the `/api/runner/chains` response.
+  - The Control Deck renders an inline staged topology flow strip grouping handlers into topological stages:
+    - Splits and merges naturally render multiple handlers stacked vertically within their stage column.
+    - Connectors between stages are clean directional transition arrows (`➔`) without link names, keeping the preview legible and robust across complex fan-outs and fan-ins.
+  - Updates reactively when switching between chains in the dropdown.
 
 ---
 
-### 5. Studio Control Deck Ingress PCAP Capture Visibility
-- **Problem**: In the Studio Portal Control Deck (`/`), the "Ingress PCAP Capture (Optional)" dropdown is currently visible across all transport backends (`file`, `socket`, `shm`, `uds`, `sim`), even though PCAP replay is strictly a capability of the simulation (`sim`) backend.
-- **Desired Feature / Enhancement**:
-  - Dynamically display the **"Ingress PCAP Capture"** control only when the selected backend is `"sim"` (e.g., using `v-if="selectedBackend === 'sim'"`).
-  - Hide or disable it for live transport backends (`socket`, `file`, `shm`, `uds`) where PCAP packet injection is not supported, preventing operator confusion.
+### 5. Studio Control Deck Ingress PCAP Capture Visibility & Backend Dropdown Independence (Resolved)
+- **Problem**:
+  - In the Studio Portal Control Deck (`/`), the "Ingress PCAP Capture (Optional)" dropdown was visible across all transport backends (`file`, `socket`, `shm`, `uds`, `sim`), even though PCAP replay is strictly a capability of the simulation (`sim`) backend.
+  - Furthermore, selecting a different backend in the transport dropdown inadvertently re-triggered `onChainSelected()`, which reset `selectedBackend` back to the default backend declared in the selected chain file, preventing manual backend override.
+- **Resolution**:
+  - Added `v-if="selectedBackend === 'sim'"` to dynamically reveal the PCAP dropdown only when running under simulation mode, hiding it for live transport backends (`socket`, `file`, `shm`, `uds`).
+  - Separated the backend selection event handler to `onBackendChanged()`, allowing operators to freely override the transport backend without it resetting to the chain's default backend.
 
 ---
 

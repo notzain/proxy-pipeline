@@ -506,9 +506,131 @@ main.portal-main {
 
 .control-form-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
   align-items: end;
+}
+
+@media (max-width: 900px) {
+  .control-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.form-group-pcap {
+  transition: opacity 0.2s ease, visibility 0.2s ease;
+}
+
+.form-group-pcap.pcap-hidden {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Compact Chain Topology Preview */
+.chain-preview-card {
+  background-color: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chain-preview-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.preview-title {
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--accent-cyan);
+}
+
+.preview-meta {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.preview-meta code {
+  font-family: var(--font-mono);
+  color: var(--accent-amber);
+}
+
+.chain-flow-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 8px 0;
+  overflow-x: auto;
+}
+
+.chain-stage-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.chain-stage-column {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  justify-content: center;
+}
+
+.chain-node-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  transition: border-color 0.15s ease;
+}
+
+.chain-node-pill:hover {
+  border-color: var(--accent-cyan);
+}
+
+.node-type-tag {
+  font-size: 10px;
+  text-transform: uppercase;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.15);
+  color: var(--accent-cyan);
+}
+
+.node-name-text {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.chain-flow-connector {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+}
+
+.connector-arrow {
+  color: var(--accent-cyan);
+  font-size: 15px;
+  line-height: 1;
 }
 
 .portal-feedback {

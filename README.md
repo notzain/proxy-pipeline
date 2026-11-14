@@ -313,7 +313,7 @@ Allows stepping packets through native compiled C++ handlers one step at a time,
 
 ```bash
 # Start simulation coordinator & server with a PCAP packet source
-./scripts/chain_runner.py chains/example_socket_chain.toml --pcap sample_orders.pcap
+./scripts/chain_runner.py chains/example_socket_chain.toml --pcap pcaps/sample_orders.pcap
 ```
 Then navigate to `http://localhost:8090` to inspect packets, step execution, and observe branch decisions.
 
@@ -331,7 +331,7 @@ Generates synthetic traffic or replays recorded PCAP captures to an ingress UDP 
 
 ```bash
 # Replay captured traffic with rate limiting
-./scripts/send_ingress.py --pcap sample_orders.pcap --host 127.0.0.1 --port 9001 --rate 1000
+./scripts/send_ingress.py --pcap pcaps/sample_orders.pcap --host 127.0.0.1 --port 9001 --rate 1000
 ```
 
 ### 4. OCI Container Packaging (`build-oci.sh`)

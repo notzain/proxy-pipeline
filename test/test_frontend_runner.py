@@ -77,6 +77,13 @@ class FrontendRunnerTests(unittest.TestCase):
             self.assertIsInstance(chains, list)
             self.assertTrue(len(chains) > 0)
             self.assertTrue(any(c["name"].endswith(".toml") for c in chains))
+            # Verify topology projection is populated for chains
+            for c in chains:
+                self.assertIn("topology", c)
+                self.assertIn("nodes", c["topology"])
+                self.assertIn("edges", c["topology"])
+                if c["handlersCount"] > 0:
+                    self.assertEqual(len(c["topology"]["nodes"]), c["handlersCount"])
 
         with urlopen(f"{self.base_url}/api/runner/pcaps") as resp:
             self.assertEqual(resp.status, 200)

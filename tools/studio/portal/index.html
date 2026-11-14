@@ -207,7 +207,8 @@
 
         <div class="form-group">
           <label for="backend-select">Transport Backend</label>
-          <select id="backend-select" class="form-select" v-model="selectedBackend" @change="onChainSelected()" :disabled="status.state === 'running'">
+          <select id="backend-select" class="form-select" v-model="selectedBackend" @change="onBackendChanged()"
+            :disabled="status.state === 'running'">
             <option value="sim">sim (Simulation with hold sockets)</option>
             <option value="socket">socket (UDP datagram transport)</option>
             <option value="file">file (Filesystem directory transport)</option>
@@ -216,14 +217,40 @@
           </select>
         </div>
 
-        <div class="form-group">
+        <div class="form-group form-group-pcap" :class="{ 'pcap-hidden': selectedBackend !== 'sim' }">
           <label for="pcap-select">Ingress PCAP Capture (Optional)</label>
-          <select id="pcap-select" class="form-select" v-model="selectedPcap" :disabled="status.state === 'running'">
+          <select id="pcap-select" class="form-select" v-model="selectedPcap"
+            :disabled="status.state === 'running' || selectedBackend !== 'sim'">
             <option value="">(None / Autonomous generators)</option>
             <option v-if="pcapsLoading" value="" disabled>Loading PCAP captures…</option>
             <option v-else-if="pcaps.length === 0" value="" disabled>No PCAP captures found</option>
             <option v-for="p in pcaps" :key="p" :value="p">{{ p }}</option>
           </select>
+        </div>
+      </div>
+
+      <!-- Compact Chain Topology Preview -->
+      <div v-if="topologyStages.length > 0" class="chain-preview-card">
+        <div class="chain-preview-header">
+          <span class="preview-title">Pipeline Topology Preview</span>
+          <span class="preview-meta">
+            {{ activeTopology.nodes.length }} handlers &middot; {{ activeTopology.edges ? activeTopology.edges.length : 0 }}
+            internal channels &middot; default backend: <code>{{ activeChainInfo?.backend || 'sim' }}</code>
+          </span>
+        </div>
+        <div class="chain-flow-strip">
+          <div v-for="(stage, sIdx) in topologyStages" :key="'stage-' + sIdx" class="chain-stage-step">
+            <div class="chain-stage-column">
+              <div v-for="node in stage" :key="node.name" class="chain-node-pill"
+                :title="'Handler: ' + node.name + ' (' + node.type + ')'">
+                <span class="node-type-tag">{{ node.type }}</span>
+                <span class="node-name-text">{{ node.name }}</span>
+              </div>
+            </div>
+            <div v-if="sIdx < topologyStages.length - 1" class="chain-flow-connector">
+              <span class="connector-arrow">➔</span>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -249,7 +276,7 @@
         <a href="/builder/" class="feedback-link">Open Visual Builder</a>
       </div>
       <div v-if="!pcapsLoading && !pcapsError && pcaps.length === 0" class="portal-hint">
-        No PCAP files found. You can still run chains with generator handlers.
+        No PCAP files found in pcaps/. Place .pcap files into the pcaps/ directory to select them here.
       </div>
 
       <!-- Live Runner Status Strip -->

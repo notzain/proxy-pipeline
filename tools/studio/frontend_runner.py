@@ -48,7 +48,7 @@ from proxy_runner.coordinator import InteractiveSimulationCoordinator
 from proxy_runner.handlers import load_handler_descriptor
 from proxy_runner.pcap import PcapPacket, PcapReader
 from proxy_runner.schema_validator import discover_handler_schemas, validate_chain_topology
-from proxy_runner.topology import MAX_TOPOLOGY_BODY_BYTES
+from proxy_runner.topology import MAX_TOPOLOGY_BODY_BYTES, project_chain_topology
 from proxy_runner.trace import TraceManager
 from tools.telemetry.collector import TelemetryCollector, run_listener, validate_topology_document
 
@@ -280,11 +280,16 @@ class ChainProcessManager:
                 if f.is_file() and f.suffix in (".toml", ".json") and not f.name.endswith(".trace.json"):
                     try:
                         cfg = load_chain_config(f)
+                        topo = project_chain_topology(cfg, f.stem)
                         result.append({
                             "name": f.name,
                             "path": str(f.relative_to(self.root_dir)),
                             "backend": cfg.get("backend", "file"),
                             "handlersCount": len(cfg.get("handlers", [])),
+                            "topology": {
+                                "nodes": topo.get("nodes", []),
+                                "edges": topo.get("edges", []),
+                            },
                         })
                     except Exception:
                         result.append({
@@ -292,19 +297,20 @@ class ChainProcessManager:
                             "path": str(f.relative_to(self.root_dir)),
                             "backend": "unknown",
                             "handlersCount": 0,
+                            "topology": {
+                                "nodes": [],
+                                "edges": [],
+                            },
                         })
         return result
 
     def list_pcaps(self) -> list[str]:
         result = []
-        candidates = [self.root_dir] + list(self.root_dir.glob("pcaps")) + list(self.root_dir.glob("data"))
-        for d in candidates:
-            if d.is_dir():
-                for f in sorted(d.glob("*.pcap")):
-                    if f.is_file():
-                        rel = str(f.relative_to(self.root_dir))
-                        if rel not in result:
-                            result.append(rel)
+        pcaps_dir = self.root_dir / "pcaps"
+        if pcaps_dir.is_dir():
+            for f in sorted(pcaps_dir.glob("*.pcap")):
+                if f.is_file():
+                    result.append(str(f.relative_to(self.root_dir)))
         return result
 
 

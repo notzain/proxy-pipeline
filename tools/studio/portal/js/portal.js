@@ -57,6 +57,62 @@ PetiteVue.createApp({
     return this.terminalTabs.findIndex((tab) => tab.source === this.selectedTerminalSource);
   },
 
+  get activeChainInfo() {
+    return this.chains.find((c) => c.path === this.selectedChain) || null;
+  },
+
+  get activeTopology() {
+    return this.activeChainInfo?.topology || null;
+  },
+
+  get topologyStages() {
+    const topo = this.activeTopology;
+    if (!topo || !topo.nodes || topo.nodes.length === 0) return [];
+
+    const nodes = topo.nodes;
+    const edges = topo.edges || [];
+
+    const inEdges = new Map();
+    for (const n of nodes) inEdges.set(n.name, []);
+    for (const e of edges) {
+      if (inEdges.has(e.to)) inEdges.get(e.to).push(e.from);
+    }
+
+    const depth = new Map();
+    for (const n of nodes) {
+      if ((inEdges.get(n.name) || []).length === 0) {
+        depth.set(n.name, 0);
+      }
+    }
+
+    let changed = true;
+    let iterations = 0;
+    while (changed && iterations < nodes.length + 1) {
+      changed = false;
+      iterations++;
+      for (const e of edges) {
+        if (depth.has(e.from)) {
+          const nextD = depth.get(e.from) + 1;
+          if (!depth.has(e.to) || depth.get(e.to) < nextD) {
+            depth.set(e.to, nextD);
+            changed = true;
+          }
+        }
+      }
+    }
+
+    for (const n of nodes) {
+      if (!depth.has(n.name)) depth.set(n.name, 0);
+    }
+
+    const maxD = Math.max(0, ...Array.from(depth.values()));
+    const stages = Array.from({ length: maxD + 1 }, () => []);
+    for (const n of nodes) {
+      stages[depth.get(n.name)].push(n);
+    }
+    return stages.filter((s) => s.length > 0);
+  },
+
   async init() {
     await this.pollStatus();
     await this.fetchChains();
@@ -128,6 +184,10 @@ PetiteVue.createApp({
     } else if (!this.selectedBackend) {
       this.selectedBackend = "sim";
     }
+    window.ProxyStudioContext?.set(this.selectedChain, this.selectedBackend);
+  },
+
+  onBackendChanged() {
     window.ProxyStudioContext?.set(this.selectedChain, this.selectedBackend);
   },
 
