@@ -20,30 +20,24 @@ name = "tcp_ingress"
 type = "tcp_ingress_handler"
 output_channels = ["raw_tcp_stream"]
 [handlers.config]
-"channel.output" = "raw_tcp_stream"
-"tcp.host" = "127.0.0.1"
-"tcp.port" = 9001
-"tcp.framing" = "length_prefixed"
-"tcp.framing.header_bytes" = 4
-"tcp.framing.byte_order" = "big"
+"ingress.host" = "127.0.0.1"
+"ingress.port" = 9001
+"ingress.framing" = "length_prefixed"
+"ingress.length_bytes" = 4
 
 [[handlers]]
 name = "stream_logger"
 type = "print_handler"
 input_channels = ["raw_tcp_stream"]
 output_channels = ["processed_stream"]
-[handlers.config]
-"channel.input" = "raw_tcp_stream"
-"channel.output" = "processed_stream"
 
 [[handlers]]
 name = "tcp_egress"
 type = "tcp_egress_handler"
 input_channels = ["processed_stream"]
 [handlers.config]
-"channel.input" = "processed_stream"
-"tcp.dest_host" = "127.0.0.1"
-"tcp.dest_port" = 9002
-"tcp.framing" = "length_prefixed"
-"tcp.framing.header_bytes" = 4
-"tcp.framing.byte_order" = "big"
+"egress.dest_host" = "127.0.0.1"
+"egress.dest_port" = 9002
+"egress.framing" = "length_prefixed"
+"egress.length_bytes" = 4
+"egress.length_endian" = "big"

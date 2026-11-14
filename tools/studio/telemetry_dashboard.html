@@ -517,25 +517,39 @@
         async function fetchMetrics() {
             try {
                 const res = await fetch("/api/metrics", { cache: "no-store" });
-                if (!res.ok) throw new Error("HTTP error");
+                if (!res.ok) throw new Error("HTTP error " + res.status);
                 const data = await res.json();
                 latestData = data;
-                updateUI(data);
 
                 if (!data.topologyAvailable) {
                     latestTopology = null;
-                    renderTopology(data);
-                    return;
-                }
-                const topologyResponse = await fetch("/api/topology", { cache: "no-store" });
-                if (topologyResponse.ok) {
-                    latestTopology = await topologyResponse.json();
-                    renderTopology(data);
                 } else {
-                    latestTopology = null;
+                    try {
+                        const topologyResponse = await fetch("/api/topology", { cache: "no-store" });
+                        if (topologyResponse.ok) {
+                            latestTopology = await topologyResponse.json();
+                        } else {
+                            latestTopology = null;
+                        }
+                    } catch (tErr) {
+                        console.warn("Could not fetch topology:", tErr);
+                        latestTopology = null;
+                    }
+                }
+
+                try {
+                    updateUI(data);
+                } catch (uiErr) {
+                    console.error("Error in updateUI:", uiErr);
+                }
+
+                try {
                     renderTopology(data);
+                } catch (topErr) {
+                    console.error("Error in renderTopology:", topErr);
                 }
             } catch (err) {
+                console.error("Error in fetchMetrics:", err);
                 setConnectionStatus("Collector disconnected", false);
                 document.getElementById("topology-freshness").textContent = "Collector unavailable";
                 const topologyStatus = document.getElementById("topology-status");
@@ -558,7 +572,14 @@
         }
 
         function setTopologyVisibility(svg, visible) {
-            if (svg) svg.hidden = !visible;
+            if (!svg) return;
+            if (visible) {
+                svg.removeAttribute("hidden");
+                svg.hidden = false;
+            } else {
+                svg.setAttribute("hidden", "");
+                svg.hidden = true;
+            }
         }
 
         function svgElement(name, attributes = {}, text = null) {

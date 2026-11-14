@@ -236,15 +236,29 @@ def validate_handler_instance(
     params_schema = schema.get("parameters", {})
     instance_config = handler_spec.get("config", {})
 
+    known_keys: set[str] = set(params_schema.keys())
+
     for param_key, param_meta in params_schema.items():
         val = instance_config.get(param_key)
         # Check if alternative embedded content key is provided (e.g. embed_param: "xml.xsd_content")
         embed_param = param_meta.get("embed_param")
+        if embed_param:
+            known_keys.add(embed_param)
         if val is None or val == "":
             if embed_param and instance_config.get(embed_param):
                 # Embedded content was provided instead of the file path
                 val = instance_config.get(embed_param)
         _validate_value(val, param_meta, h_name, param_key, errors)
+
+    # 3. Check for unknown/unrecognized configuration parameters
+    # Allow framework-level properties: execution.model, telemetry.*
+    framework_prefixes = ("telemetry.", "execution.", "log.")
+    framework_exact = {"execution.model", "log.console", "log.level"}
+
+    for key in instance_config.keys():
+        if key in known_keys or key in framework_exact or any(key.startswith(p) for p in framework_prefixes):
+            continue
+        errors.append(f"Handler '{h_name}' has unrecognized configuration parameter: '{key}'")
 
     return errors
 

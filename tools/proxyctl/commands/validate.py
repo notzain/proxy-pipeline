@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import sys
 
@@ -18,19 +19,22 @@ def register_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     parser.add_argument("chain_file", type=str, help="Path to the chain configuration file (.toml or .json).")
     parser.add_argument(
-        "-p", "--preset", type=str, default=None, help="CMake preset to verify binaries against (e.g. debug, release)."
+        "-p", "--preset", type=str, default=None, help="Optional CMake preset to verify binaries against (e.g. debug, release)."
     )
     parser.add_argument(
         "-B", "--bin-dir", type=str, default=None, help="Explicit path to binary directory."
+    )
+    parser.add_argument(
+        "--check-binaries", action="store_true", help="Enforce verification of compiled handler binaries."
     )
     parser.set_defaults(func=run_validate)
 
 
 def run_validate(args: argparse.Namespace) -> int:
     repo_root = Path(__file__).resolve().parent.parent.parent.parent
-    scripts_dir = repo_root / "scripts"
-    if str(scripts_dir) not in sys.path:
-        sys.path.insert(0, str(scripts_dir))
+    tools_dir = repo_root / "tools"
+    if str(tools_dir) not in sys.path:
+        sys.path.insert(0, str(tools_dir))
 
     from proxy_runner.config import load_chain_config
     from proxy_runner.schema_validator import discover_handler_schemas, validate_chain_topology
@@ -74,7 +78,19 @@ def run_validate(args: argparse.Namespace) -> int:
 
     success("Channel topology and schema contracts valid.")
 
-    # 3. Resolve and verify binary availability
+    # 3. Optional binary presence check (only if preset/bin-dir passed or --check-binaries)
+    has_preset_intent = bool(
+        args.preset
+        or args.bin_dir
+        or args.check_binaries
+        or os.getenv("PROXY_PRESET")
+        or os.getenv("PROXY_BIN_DIR")
+    )
+
+    if not has_preset_intent:
+        print(colorize("\n✔ Chain configuration valid.", Colors.BOLD + Colors.GREEN))
+        return 0
+
     try:
         bin_dir = resolve_bin_dir(preset=args.preset, bin_dir=args.bin_dir, repo_root=repo_root)
     except ResolutionError as ex:

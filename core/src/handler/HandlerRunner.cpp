@@ -46,11 +46,23 @@ bool HandlerRunner::configure(const Config::Configuration& config)
 void HandlerRunner::configureTelemetry(const Config::Configuration& config)
 {
     std::string statsdHost = config.getOr<std::string>("telemetry.statsd.host", config.getOr<std::string>("telemetry.host", ""));
-    if (!statsdHost.empty()) {
-        uint16_t statsdPort = static_cast<uint16_t>(config.getOr<int>("telemetry.statsd.port", config.getOr<int>("telemetry.port", 8125)));
-        std::string prefix = config.getOr<std::string>("telemetry.prefix", "proxy");
-        int intervalMs = config.getOr<int>("telemetry.interval_ms", 1000);
+    uint16_t statsdPort = static_cast<uint16_t>(config.getOr<int>("telemetry.statsd.port", config.getOr<int>("telemetry.port", 8125)));
+    std::string prefix = config.getOr<std::string>("telemetry.prefix", "proxy");
+    int intervalMs = config.getOr<int>("telemetry.interval_ms", 1000);
 
+    // Check environment variables as a seamless zero-config fallback if not configured in JSON
+    if (statsdHost.empty()) {
+        const char* envHost = std::getenv("PROXY_TELEMETRY_HOST");
+        if (envHost && *envHost) {
+            statsdHost = envHost;
+            const char* envPort = std::getenv("PROXY_TELEMETRY_PORT");
+            if (envPort && *envPort) {
+                statsdPort = static_cast<uint16_t>(std::atoi(envPort));
+            }
+        }
+    }
+
+    if (!statsdHost.empty()) {
         PROXY_LOG_INFO("StatsD exporter initialized to {host}:{port} (prefix: '{prefix}', flush interval: {intervalMs}ms)",
             statsdHost, statsdPort, prefix, intervalMs);
 
@@ -99,17 +111,6 @@ void HandlerRunner::startAsync(bool registerSignals)
 {
     ensureStrategy();
     m_stopRequested.store(false, std::memory_order_release);
-
-    // Check environment variables as a seamless zero-config fallback if not configured via configure()
-    if (!m_telemetryExporter) {
-        const char* envHost = std::getenv("PROXY_TELEMETRY_HOST");
-        if (envHost && *envHost) {
-            const char* envPort = std::getenv("PROXY_TELEMETRY_PORT");
-            uint16_t port = envPort ? static_cast<uint16_t>(std::atoi(envPort)) : 8125;
-            m_telemetryExporter = std::make_unique<Telemetry::StatsDExporter>(envHost, port, "proxy");
-            m_telemetryExporter->start(std::chrono::milliseconds(1000));
-        }
-    }
 
     if (registerSignals) {
         PosixSignalManager::acquire(this);
