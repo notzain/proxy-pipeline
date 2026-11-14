@@ -7,10 +7,12 @@ Distributed, multi-process message pipelines are notoriously difficult to observ
 - **Deterministic Replay**: Verifying that a new routing rule or validator behaves identically across edge-case packets requires reproducible execution traces.
 
 The Proxy system addresses this with a comprehensive **Python and Web-based Control Plane**:
-1. **Unified Web Studio & Control Plane Runner (`scripts/frontend_runner.py`)**: Authoritative landing portal (`http://localhost:8080/`), persistent background service, DAG visual builder (`/builder/`), simulation visualizer (`/dashboard/`), and real-time telemetry dashboard (`/telemetry/`).
-2. **Interactive Step-Wise Simulation Coordinator (`scripts/proxy_runner/coordinator.py`)**: Multi-process socket hold interception, multi-trace fan-out aggregation, and dynamic payload generator injection.
-3. **Real-Time StatsD Ingestion & Telemetry Aggregator (`scripts/read_telemetry.py` & embedded collector)**: Collects metrics over UDP port 8125 with lock-free hot path recording.
-4. **Headless Multi-Process Pipeline Supervisor (`scripts/chain_runner.py`)**: Focused exclusively on process spawning, configuration file isolation, process-group signal routing, and CI trace assertions.
+1. **Unified Developer & Operations CLI (`proxyctl`)**: Authoritative command-line interface providing `run`, `validate`, `inspect`, `studio`, `top`, and `benchmark` subcommands.
+2. **Unified Web Studio & Control Plane Runner (`tools/studio/frontend_runner.py`)**: Authoritative landing portal (`http://localhost:8080/`), persistent background service, DAG visual builder (`/builder/`), simulation visualizer (`/dashboard/`), and real-time telemetry dashboard (`/telemetry/`).
+3. **Interactive Step-Wise Simulation Coordinator (`tools/proxy_runner/coordinator.py`)**: Multi-process socket hold interception, multi-trace fan-out aggregation, and dynamic payload generator injection.
+4. **Real-Time StatsD Ingestion & Telemetry Aggregator (`tools/telemetry/collector.py` & embedded collector)**: Collects metrics over UDP port 8125 with lock-free hot path recording, namespace filtering, and dynamic SVG DAG projection.
+5. **Headless Multi-Process Pipeline Supervisor (`proxyctl run` & `tools/proxy_runner/server.py`)**: Focused exclusively on process spawning, isolated handler JSON generation, process-group signal routing, and CI trace assertions.
+6. **Live & Offline Channel Inspector (`proxyctl inspect`)**: Non-destructive packet snooper supporting `shm` (memory-mapped ring buffers), `file`, `socket`, and `uds` with envelope, JSON, and hex decoders, featuring automatic chain discovery and curses menu navigation.
 
 ---
 
@@ -82,13 +84,13 @@ flowchart LR
         EXPN["StatsDExporter (UDP 8125)"]
     end
 
-    subgraph Collector ["Telemetry Server (scripts/read_telemetry.py)"]
-        UDP_SRV["UDP StatsD Receiver Thread"]
+    subgraph Collector ["Telemetry Server (tools/telemetry/collector.py)"]
+        UDP_SRV["UDP StatsD Receiver Thread (Port 8125)"]
         AGG["In-Memory Aggregator (Percentiles, Rates, Gauges)"]
-        HTTP_SRV["HTTP Server (Port 8126) /api/metrics & /api/topology"]
+        HTTP_SRV["HTTP Server (Unified Port 8080) /api/metrics & /api/topology"]
     end
 
-    subgraph Dashboard ["Live Web Dashboard (telemetry_dashboard.html)"]
+    subgraph Dashboard ["Live Web Dashboard (tools/studio/telemetry_dashboard.html)"]
         BROWSER["Browser UI (Polled every 1000ms via fetch)"]
     end
 
@@ -112,10 +114,21 @@ flowchart LR
 
 ---
 
-## 4. Multi-Process Pipeline Orchestration (`chain_runner.py`)
+## 4. Multi-Process Pipeline Orchestration (`proxyctl run`)
 
 - **Dedicated Headless Supervisor**: Refocused strictly on process lifecycle management, environment resolution, and process-group signal delivery (`os.killpg(pid, SIGINT)`). Stripped of web server hosting to prevent connection drops on chain restarts.
 - **Topology Resolution**: Automatically resolves handler binary targets across backends (`file`, `socket`, `uds`, `shm`, `sim`, `vendor`) and generates isolated temporary configuration files.
 - **Trace Assertion & CI Verification**: Captures normalized execution traces (`--trace`) and asserts identity against golden baselines (`--assert-trace`), failing with exact line and column locations if divergence occurs.
-- **Decoupled Web Studio Integration**: Managed seamlessly in the background by `scripts/frontend_runner.py` via REST endpoints (`/api/runner/start`, `/api/runner/stop`, `/api/runner/status`).
+- **Decoupled Web Studio Integration**: Managed seamlessly in the background by `tools/studio/frontend_runner.py` via REST endpoints (`/api/runner/start`, `/api/runner/stop`, `/api/runner/status`).
+- **Telemetry Auto-Injection**: Injects `PROXY_TELEMETRY_HOST` / `PROXY_TELEMETRY_PORT` and explicit `telemetry.prefix` blocks into generated handler configs so every spawned process streams metrics directly to the local StatsD collector.
+
+---
+
+## 5. Channel Traffic Inspection (`proxyctl inspect`)
+
+The `proxyctl inspect` command enables non-destructive snooping of message traffic:
+
+- **Non-Destructive Shared Memory Snooping (`-b shm`)**: Memory-maps ring buffer files in read-only mode (`mmap.ACCESS_READ`), tails committed slot payloads, and decodes Proxy `EnvelopeHeader` frames without modifying producer or consumer indices.
+- **Auto-Discovery & Context Awareness**: Automatically queries the running Studio runner or parses offline chain files (`.toml`) to detect transport backends and channel paths.
+- **Interactive Terminal UI**: Provides a curses-based menu to navigate channels, display producer/consumer roles, and view decoded packet streams, raw bytes, JSON trees, or hexdumps.
 

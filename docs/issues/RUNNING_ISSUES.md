@@ -48,3 +48,27 @@ This document tracks active issues, friction points, design tensions, and tempor
 - **Desired Feature / Enhancement**:
   - Dynamically display the **"Ingress PCAP Capture"** control only when the selected backend is `"sim"` (e.g., using `v-if="selectedBackend === 'sim'"`).
   - Hide or disable it for live transport backends (`socket`, `file`, `shm`, `uds`) where PCAP packet injection is not supported, preventing operator confusion.
+
+---
+
+### 6. Channel Inspection Semantics Across Transports & Studio UI Wiretap
+- **Problem**:
+  - The inspect capabilities (`proxyctl inspect`) currently operate in the terminal, but the transport mechanisms have fundamentally different physics:
+    - **`shm` (Shared Memory)**: Non-destructive mmap snooping works cleanly without advancing consumer indices or stealing messages.
+    - **`file` (Filesystem)**: Naturally non-destructive by observing directory files.
+    - **`socket` (UDP Datagrams)**: Binding an external socket listener on the same UDP port risks packet theft/round-robining by the OS kernel unless multicast or socket mirroring is used.
+    - **`uds` (UNIX Domain Sockets)**: Point-to-point sockets reject duplicate listeners; external snooping cannot attach without disconnecting the consumer.
+    - **`sim` (Simulation)**: Fully observable via deterministic trace memory, but currently requires coordinator introspection.
+  - Additionally, operators in the Web Studio (`/telemetry/` or `/dashboard/`) can observe aggregate throughput and latency on DAG edges, but cannot tap into an edge to inspect live payloads (e.g. XML orders, JSON events, Envelope headers, or hex dumps) in transit.
+- **Architectural Constraints & Design Agreements**:
+  - **No Unthrottled Browser Streaming**: High-throughput backends (`shm` at millions of msgs/sec) must never stream a firehose to a browser DOM. Any UI snooper must enforce **rate-limited sampling** (e.g. at most 5 samples/sec or fixed count *N*).
+  - **Transport-Safe Tapping**:
+    - For `shm` and `file`: Direct read-only snooping via background thread.
+    - For `socket` and `uds`: Live snooping requires either a transparent in-memory mirror tap (`SplitHandler` / `FanOutHandler`) or loopback PCAP capture rather than raw socket re-binding.
+  - **Security & Data Redaction**: Payload snooping exposes sensitive message data (PII, order values). Provide configuration to disable payload snooping in production environments or mask sensitive fields.
+- **Desired Feature / Enhancement**:
+  - **Clickable Topology Edges in Web Studio**: Allow operators to click on any channel connection / edge in the Live Chain Overview DAG (`/telemetry/` or `/dashboard/`).
+  - **Live Snooper Side Panel / Modal**: Surface a live packet snoop stream in the UI powered by an SSE or WebSocket endpoint (`/api/channels/{channel_id}/stream`) with sampled packet delivery.
+  - **Payload Views**: Support toggling between Envelope Header metadata, formatted JSON/XML payloads, and Wireshark-style hexdump streams in real time.
+  - **Post-Mortem / Offline Ring Buffer Inspection**: Allow inspecting stopped `shm` files and `file` backend directories directly from the UI or CLI to diagnose crashes after a pipeline halts.
+
