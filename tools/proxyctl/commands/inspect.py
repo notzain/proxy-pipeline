@@ -320,35 +320,16 @@ def run_inspect(args: argparse.Namespace) -> int:
     captured = 0
 
     if backend == "socket":
-        # Format host:port or port
-        if ":" in target:
-            host, port_str = target.split(":", 1)
-            port = int(port_str)
-        else:
-            host = "127.0.0.1"
-            port = int(target)
+        warn("Direct UDP socket binding with SO_REUSEPORT causes the OS kernel to round-robin/steal packets from active handlers.")
+        warn("In zero-dependency mode, live packet snooping is omitted for 'socket' to protect production pipelines.")
+        warn("To inspect network backends safely, configure an output mirror port or inspect offline PCAP traces.")
+        error(f"Wiretap is disabled for backend '{backend}'.")
+        return 1
 
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            sock.bind((host, port))
-        except Exception as ex:
-            error(f"Failed to bind UDP socket on {host}:{port}: {ex}")
-            return 1
-
-        info(f"Listening for UDP datagrams on {host}:{port}... (Ctrl+C to stop)")
-        try:
-            while True:
-                data, addr = sock.recvfrom(65535)
-                captured += 1
-                _print_message(data, fmt, captured)
-                if count and captured >= count:
-                    break
-        except KeyboardInterrupt:
-            print()
-            info(f"Stopped inspection. Captured {captured} message(s).")
-        finally:
-            sock.close()
-        return 0
+    elif backend == "uds":
+        warn("UNIX domain sockets are point-to-point and reject duplicate listeners (EADDRINUSE).")
+        error(f"Wiretap is disabled for backend '{backend}'.")
+        return 1
 
     elif backend == "file":
         path = Path(target)

@@ -56,24 +56,20 @@ This document tracks active issues, friction points, design tensions, and tempor
 
 ---
 
-### 6. Channel Inspection Semantics Across Transports & Studio UI Wiretap
+### 6. Channel Inspection Semantics Across Transports & Studio UI Wiretap (Resolved)
 - **Problem**:
-  - The inspect capabilities (`proxyctl inspect`) currently operate in the terminal, but the transport mechanisms have fundamentally different physics:
+  - The inspect capabilities (`proxyctl inspect`) operated strictly in the terminal and lacked Web Studio integration. Operators observing aggregate throughput and latency on DAG edges in `/telemetry/` could not tap into an edge to inspect live payloads in transit.
+  - Furthermore, transport mechanisms exhibit fundamentally different physics:
     - **`shm` (Shared Memory)**: Non-destructive mmap snooping works cleanly without advancing consumer indices or stealing messages.
     - **`file` (Filesystem)**: Naturally non-destructive by observing directory files.
-    - **`socket` (UDP Datagrams)**: Binding an external socket listener on the same UDP port risks packet theft/round-robining by the OS kernel unless multicast or socket mirroring is used.
-    - **`uds` (UNIX Domain Sockets)**: Point-to-point sockets reject duplicate listeners; external snooping cannot attach without disconnecting the consumer.
-    - **`sim` (Simulation)**: Fully observable via deterministic trace memory, but currently requires coordinator introspection.
-  - Additionally, operators in the Web Studio (`/telemetry/` or `/dashboard/`) can observe aggregate throughput and latency on DAG edges, but cannot tap into an edge to inspect live payloads (e.g. XML orders, JSON events, Envelope headers, or hex dumps) in transit.
-- **Architectural Constraints & Design Agreements**:
-  - **No Unthrottled Browser Streaming**: High-throughput backends (`shm` at millions of msgs/sec) must never stream a firehose to a browser DOM. Any UI snooper must enforce **rate-limited sampling** (e.g. at most 5 samples/sec or fixed count *N*).
-  - **Transport-Safe Tapping**:
-    - For `shm` and `file`: Direct read-only snooping via background thread.
-    - For `socket` and `uds`: Live snooping requires either a transparent in-memory mirror tap (`SplitHandler` / `FanOutHandler`) or loopback PCAP capture rather than raw socket re-binding.
-  - **Security & Data Redaction**: Payload snooping exposes sensitive message data (PII, order values). Provide configuration to disable payload snooping in production environments or mask sensitive fields.
-- **Desired Feature / Enhancement**:
-  - **Clickable Topology Edges in Web Studio**: Allow operators to click on any channel connection / edge in the Live Chain Overview DAG (`/telemetry/` or `/dashboard/`).
-  - **Live Snooper Side Panel / Modal**: Surface a live packet snoop stream in the UI powered by an SSE or WebSocket endpoint (`/api/channels/{channel_id}/stream`) with sampled packet delivery.
-  - **Payload Views**: Support toggling between Envelope Header metadata, formatted JSON/XML payloads, and Wireshark-style hexdump streams in real time.
-  - **Post-Mortem / Offline Ring Buffer Inspection**: Allow inspecting stopped `shm` files and `file` backend directories directly from the UI or CLI to diagnose crashes after a pipeline halts.
+    - **`socket` (UDP Datagrams)**: Direct socket re-binding with `SO_REUSEPORT` causes OS kernel packet round-robining/theft from downstream consumers.
+    - **`uds` (UNIX Domain Sockets)**: Point-to-point sockets reject duplicate listeners (`EADDRINUSE`).
+- **Resolution**:
+  - Implemented zero-dependency wiretap engine in `tools/proxy_runner/wiretap.py`:
+    - `ShmWiretap`: Maps `/tmp/proxy_shm_{channel}.dat` with `mmap.ACCESS_READ`, reading slots up to `writeIndex` without modifying or advancing `readIndex` (at offset 72). Zero contention or packet loss for downstream handlers.
+    - `FileWiretap`: Watches channel directories non-destructively.
+    - Network Backends (`socket` and `uds`): In zero-dependency mode, live packet snooping is intentionally omitted to protect production pipelines from message loss, returning actionable diagnostic notices to the user.
+  - Exposed `/api/channels/{channel_id}/stream` (Server-Sent Events) and `/api/channels/{channel_id}/snapshot` (REST) in `tools/studio/frontend_runner.py` with rate-limited sampling (1 Hz, 5 Hz, 10 Hz) to protect the browser DOM.
+  - Added clickable SVG topology edges in `/telemetry/` opening the slide-out **Channel Wiretap Drawer** with EnvelopeHeader, formatted JSON/XML, and Hexdump viewers.
+  - Documented future roadmap for network backends (transport-level mirror taps and passive BPF packet capture) in `docs/features/infrastructure/015-channel-wiretap-inspection-and-zero-dependency-transports.md`.
 

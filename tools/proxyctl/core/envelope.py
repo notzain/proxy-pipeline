@@ -75,3 +75,18 @@ def unpack_envelope(data: bytes) -> DecodedEnvelope | None:
         metadata=metadata,
         payload=payload,
     )
+
+
+def pack_envelope(
+    payload: bytes,
+    version: int = 1,
+    protocol: int = 1,
+    timestamp_ns: int = 0,
+    metadata: bytes = b"",
+) -> bytes:
+    """Pack an EnvelopeHeader followed by optional metadata and payload bytes."""
+    meta_len = len(metadata)
+    payload_len = len(payload)
+    header = struct.pack("<HBBIHQ", ENVELOPE_MAGIC, version, protocol, meta_len, payload_len, timestamp_ns)
+    return header + metadata + payload
+
