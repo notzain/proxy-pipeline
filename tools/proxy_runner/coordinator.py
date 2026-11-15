@@ -551,13 +551,31 @@ class InteractiveSimulationCoordinator:
                 print(f"[Coordinator] Error delivering held envelope to {next_in_sock}: {ex}")
         s.close()
 
+        # Collect expected message timestamps from held envelope data if present,
+        # otherwise fallback to the PCAP packet timestamps.
+        expected_msg_ts: set[int] = set()
+        for b, _, _ in branches_to_deliver:
+            held_data = b["held_data"]
+            items = held_data if isinstance(held_data, list) else ([held_data] if held_data else [])
+            for raw_b in items:
+                if isinstance(raw_b, (bytes, bytearray)) and len(raw_b) >= 18:
+                    magic = struct.unpack_from(">H", raw_b, 0)[0]
+                    if magic == 0x5058:
+                        expected_msg_ts.add(struct.unpack_from(">Q", raw_b, 10)[0])
+                    else:
+                        magic_le = struct.unpack_from("<H", raw_b, 0)[0]
+                        if magic_le == 0x5058:
+                            expected_msg_ts.add(struct.unpack_from("<Q", raw_b, 10)[0])
+        if not expected_msg_ts:
+            expected_msg_ts = {packet.timestamp_ns for packet in batch_pkts}
+
         # Wait for MessageResult from all target consumer handlers
         expected_handler_names = {consumer["name"] for _, consumer, _ in branches_to_deliver}
         results = self._wait_for_message_results(
             expected_handler=expected_handler_names,
             expected_count=len(branches_to_deliver) * len(batch_pkts),
             timeout_sec=0.5,
-            expected_msg_timestamps={packet.timestamp_ns for packet in batch_pkts},
+            expected_msg_timestamps=expected_msg_ts,
         )
         elapsed_us = round(max(1.0, (time.time_ns() - send_time_ns) / 1000.0), 2)
 
@@ -676,7 +694,7 @@ class InteractiveSimulationCoordinator:
                         "detail": f"No message result received from '{c_name}'",
                     })
                     continue
-                primary_tr = dropped_traces[0]
+                primary_tr = dropped_trs[0]
                 reason = primary_tr.get("reason") or "Message rejected by handler"
                 error_code = int(primary_tr.get("errorCode") or 0)
                 code_suffix = f" (code {error_code})" if error_code else ""
