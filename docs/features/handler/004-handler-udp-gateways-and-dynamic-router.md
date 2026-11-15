@@ -95,5 +95,5 @@ udp_egress.reply_to_origin = true
 - [x] Implement `UdpIngressHandler` (`handler/udp_ingress_handler`) (`51f8fdb`).
 - [x] Implement `UdpEgressHandler` (`handler/udp_egress_handler`) with `reply_to_origin` provenance routing (`5932201`).
 - [x] Implement `RouteHandler` (`handler/route_handler`) with `Substring`, `Prefix`, `XmlTag`, and `Regex` pattern variants (`cd630fd`).
-- [x] Add comprehensive unit tests in `test/TestUdpIngress.cpp` and `test/TestRouteHandler.cpp`.
+- [x] Add unit tests in `test/TestUdpIngress.cpp` and `test/TestRouteHandler.cpp`.
 

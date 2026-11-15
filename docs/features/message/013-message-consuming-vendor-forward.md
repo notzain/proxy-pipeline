@@ -130,7 +130,7 @@ classDiagram
 
 ### 3.3 1-to-N Fan-Out Fallback on Consumed Messages
 - **Decision**: In `VendorOutputChannel::send(const MessageView&)`, if `message.consumeLeaseState()` returns a valid `VendorLeaseState`, move and send its `Sdk::VendorMessage`; otherwise (if no lease was attached or a prior channel in `SplitHandler` already consumed it), construct and send a new `Sdk::VendorMessage` from `message.payload()`.
-- **Rationale**: Satisfies single-consumption ownership for the original `VendorMessage` while allowing 1-to-N broadcast handlers (`SplitHandler`) to function seamlessly across all channels.
+- **Rationale**: Satisfies single-consumption ownership for the original `VendorMessage` while allowing 1-to-N broadcast handlers (`SplitHandler`) to function across all channels.
 
 ---
 

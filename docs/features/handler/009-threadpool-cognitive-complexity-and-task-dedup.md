@@ -2,7 +2,7 @@
 
 ## Overview & Problem Statement
 
-In the concurrency and message ingress pipeline, `ThreadPoolStrategy` is responsible for dispatching incoming network packets across worker threads under two distinct execution profiles:
+In the concurrency and message ingress pipeline, `ThreadPoolStrategy` dispatches incoming network packets across worker threads under two distinct execution profiles:
 1. **Strict FIFO Mode (`m_strictFifo = true`)**: Packets belonging to the same flow or channel are hashed and pinned to a dedicated per-worker SPSC ring buffer.
 2. **Unconstrained Mode (`m_strictFifo = false`)**: Messages are distributed across worker threads via a shared MPMC queue to achieve maximum parallel throughput.
 

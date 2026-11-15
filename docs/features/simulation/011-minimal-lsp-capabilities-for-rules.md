@@ -128,7 +128,7 @@ When a handler verifies or structures message payloads (e.g. `xml_verification_h
 | **Declarative `dsl` block in JSON Schema** | Decouples language features from any specific handler. Handlers expose their own DSL capabilities, functions, and documentation. | Hardcoding handler rules in JavaScript (breaks extensibility when new handlers are added). |
 | **Dynamic `metadata_catalog` Scope Resolution** | Bridges C++ `MetadataCatalog` reflection with web UI autocomplete without duplicating field lists. | Manually maintaining duplicate field names in JSON schemas. |
 | **Lightweight Zero-Dependency Editor (`dsl_editor.js`)** | Zero heavy third-party vendor bloat (~15KB total). Provides native syntax highlighting, VS Code-style popup completions, and diagnostics cleanly integrated with Petite-Vue. | Heavy IDE bundles (Monaco, large multi-module distributions). |
-| **Petite-Vue Reactive Two-Way Sync** | Integrates seamlessly with existing drawer architecture, automatically syncing edits into `item[prop.key]` and running live chain validation. | Separate iframe or modal window (disrupts editing flow in the sidebar drawer). |
+| **Petite-Vue Reactive Two-Way Sync** | Integrates with existing drawer architecture, automatically syncing edits into `item[prop.key]` and running live chain validation. | Separate iframe or modal window (disrupts editing flow in the sidebar drawer). |
 
 ---
 

@@ -16,7 +16,7 @@ We introduced strongly-typed configuration primitives in `Core::Config` (`core/i
    - `ConfigItem<T>` pairs the key name, data type, and default value into a single member declaration.
    - Items self-register into the enclosing `ConfigSection` via `Common::Memory::ObserverPtr<ConfigSection>` at construction, allowing a single `cfg.load(config)` call to load all registered keys.
    - Container storage uses safe non-owning references (`Common::Memory::Borrow<IConfigItem>`), completely avoiding raw pointers across API boundaries.
-2. **Seamless `Core::Serialization` Integration**:
+2. **`Core::Serialization` Integration**:
    - `ConfigSection::toIr()` exports registered items into a `Core::Serialization::Ir::ObjectType` map, allowing immediate serialization to JSON, XML, or vendor dictionaries without custom reflection.
 3. **100% C++17 & C++20 Compatibility**:
    - Zero external dependencies and zero build-time code generation.

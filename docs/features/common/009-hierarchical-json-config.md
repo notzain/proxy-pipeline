@@ -90,6 +90,6 @@ auto rules = Core::Config::get<std::vector<RouteRuleConfig>>(config, "rules");
 - [x] Adapt `Core::Config::Configuration` to store `Ir::Value` and support pure JSON ingestion.
 - [x] Implement `Core::Config::ConfigReader` providing `Core::Config::get<T>` for reflected types and vectors.
 - [x] Support structured `rules` array querying in `RouteHandlerConfig`.
-- [x] Add comprehensive unit tests in `test/TestConfiguration.cpp`.
+- [x] Add unit tests in `test/TestConfiguration.cpp`.
 - [x] Verify complete test suite (`proxy_tests` and python `unittest`).
 

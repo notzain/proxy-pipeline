@@ -9,10 +9,10 @@ Furthermore, traditional console logging formatted contextual domain variables (
 Additionally, standard compiler macros like `__FILE__` expand to full absolute filesystem paths (e.g. `/Users/...` or `/build/...`), introducing security risks (CWE-200 / CWE-497 path leakage) and redundant noise if both the file path and component name are recorded.
 
 ### Goals
-1. **Runtime Output Mode Switch**: Seamlessly toggle between human-friendly colored terminal text and structured machine-readable JSON (NDJSON) via configuration (e.g. `log.format = "json"` or `log.structured = true`).
+1. **Runtime Output Mode Switch**: Toggle between human-friendly colored terminal text and structured machine-readable JSON (NDJSON) via configuration (e.g. `log.format = "json"` or `log.structured = true`).
 2. **Zero-Boilerplate Component Tagging**: Automatically capture the component/handler name at compile-time from the source file stem without leaking absolute system paths or requiring developers to manually write `[HandlerName]`.
 3. **Natural Human-Friendly Syntax with Structured Fields**: Support natural prose with named placeholders (e.g. `"Channel {channel} received {bytes} bytes"`) and automatic variable naming, extracting variables into first-class queryable JSON keys while rendering natural sentences in the terminal.
-4. **Deep `DebugTraits` and `TypeTraits` Integration**: Leverage the reflection system in `Core::Serialization` to automatically format reflected structs into nested JSON objects or colorized terminal output without manual serializer glue.
+4. **Deep `DebugTraits` and `TypeTraits` Integration**: Use the reflection system in `Core::Serialization` to automatically format reflected structs into nested JSON objects or colorized terminal output without manual serializer glue.
 5. **Compile-Time Guardrails**: Encourage structured logging over untyped anonymous `{}` placeholders through compile-time validation.
 
 ---
@@ -67,7 +67,7 @@ flowchart TD
    - **Mode A (Named Placeholder Interpolation)**: Format strings with named `{field_name}` placeholders embed variables naturally in prose while extracting key names for structured serialization.
    - **Mode B (Dual-Mode Auto-Extractor)**: When a plain message is passed alongside raw variable arguments without placeholders (e.g. `PROXY_LOG_WARN("Queue overflow detected", queueCapacity, droppedCount)`), the macro automatically stringifies the variable expressions (`#var`) to extract field keys without requiring placeholders or repetitive `kv()` wrappers.
    - In Text mode, trailing variables are formatted cleanly as `[key1=val1 key2=val2]`.
-   - In JSON mode, both modes emit top-level structured JSON keys seamlessly.
+   - In JSON mode, both modes emit top-level structured JSON keys.
 4. **Reflection Interoperability**:
    - For primitive types (`int`, `double`, `bool`, `std::string_view`), values map directly to JSON primitives.
    - For reflected types satisfying `Core::Serialization::TypeTraits<T>`, fields are serialized as nested JSON dictionaries.

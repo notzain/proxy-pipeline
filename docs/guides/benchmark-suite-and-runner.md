@@ -11,7 +11,7 @@ In low-latency systems development, micro-benchmarks on isolated functions (e.g.
 The repository provides a dedicated, standalone benchmarking application (`proxy_benchmark` compiled from `benchmark/`):
 - Executes end-to-end multi-channel pipelines across all transport backends under identical synthetic workloads.
 - Collects high-resolution nanosecond timestamps per message.
-- Computes comprehensive statistical profiles: throughput (msg/s), data throughput (MB/s), average latency, median (p50), 95th percentile (p95), and 99th percentile (p99) latency in microseconds.
+- Computes statistical profiles: throughput (msg/s), data throughput (MB/s), average latency, median (p50), 95th percentile (p95), and 99th percentile (p99) latency in microseconds.
 
 ---
 

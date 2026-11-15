@@ -89,5 +89,5 @@ m_outputChannel = registerOutputChannel(backend().createOutputChannel("orders", 
 
 - [x] Implement `ObserverPtr<T>` and `SmallSpanBuffer<T, N>` (`46bc3e6`, `7da2296`).
 - [x] Implement `UniqueFd`, `Borrow<T>`, and `NotNull<T>` and adopt across sockets, channels, and handlers (`334cda2`).
-- [x] Add comprehensive unit tests in `test/TestValueTypes.cpp`.
+- [x] Add unit tests in `test/TestValueTypes.cpp`.
 

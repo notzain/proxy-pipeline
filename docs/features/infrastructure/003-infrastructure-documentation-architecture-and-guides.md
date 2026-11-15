@@ -1,4 +1,4 @@
-# 003: Comprehensive Documentation Architecture, Guides, & Repository `README.md`
+# 003: Documentation Architecture, Guides, & Repository `README.md`
 
 ## 1. Overview & Problem Statement
 

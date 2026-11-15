@@ -206,7 +206,7 @@ OrderBookSnapshot snapshot{
     std::nullopt
 };
 
-// Formats nested structs, lists, and optionals seamlessly:
+// Formats nested structs, lists, and optionals:
 fmt::print("{}\n", snapshot);
 // Output: { market: "NASDAQ", activeOrders: [TradeOrder { orderId: 101, ... }, TradeOrder { orderId: 102, ... }], notes: none }
 ```
@@ -294,7 +294,7 @@ To eliminate impedance mismatch between C++ source code, JSON configuration sche
 - Endpoints: `{host}`, `{port}`, `{targetHost}`, `{targetPort}`, `{destinationPath}`
 - Diagnostics: `errorMessage`, `cause`
 
-This ensures trailing variables in C++ (`..., channelCount, bytesRead`) seamlessly match explicit format placeholders (`{channelCount}`) without requiring casing conversions or causing key bifurcation in log databases.
+This ensures trailing variables in C++ (`..., channelCount, bytesRead`) match explicit format placeholders (`{channelCount}`) without requiring casing conversions or causing key bifurcation in log databases.
 
 ### Explicit Fields for Expressions and Member Variables: `LogField`
 

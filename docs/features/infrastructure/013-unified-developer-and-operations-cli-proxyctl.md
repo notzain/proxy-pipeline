@@ -67,7 +67,7 @@ The sprawling `scripts/` directory was restructured into clean, cohesive modules
    - Headless multi-process supervisor executing the handler graph.
    - Synchronizes process group shutdown on `SIGINT` / `SIGTERM`.
    - Formats and colorizes stdout/stderr streams per handler.
-   - Preserves telemetry namespace prefixes (e.g. `chain_name.handler_name.*`) so metrics seamlessly flow into Studio and external StatsD collectors.
+   - Preserves telemetry namespace prefixes (e.g. `chain_name.handler_name.*`) so metrics flow into Studio and external StatsD collectors.
 
 3. **`proxyctl studio`**:
    - Launches the Web Studio portal, chain visualizer, and telemetry dashboard at `http://127.0.0.1:8080`.

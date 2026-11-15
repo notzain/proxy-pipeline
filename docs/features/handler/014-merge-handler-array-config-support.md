@@ -41,7 +41,7 @@ flowchart TD
    - In accordance with the alpha development guidelines (`AGENTS.md` Section 6: "The project is in active alpha development. Do not maintain backwards compatibility shims..."), `MergeHandler` expects a structured array (`std::vector<std::string>`) under `merge.input_channels` and rejects missing or empty values.
 2. **Python Runner Alignment**:
    - `scripts/proxy_runner/config.py` now maps `input_channels` directly as a list under `merge.input_channels`.
-3. **Comprehensive Test Coverage**:
+3. **Test Coverage**:
    - Added unit test suite in `test/TestMergeHandler.cpp` verifying valid string array configuration and rejection of missing/empty channel lists.
 
 ---

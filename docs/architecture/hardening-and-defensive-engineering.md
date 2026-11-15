@@ -59,7 +59,7 @@ The following matrix contrasts the failure modes and threat profiles of the prim
 
 #### What Hardening Entails
 1. **Length-Delimited Wire Framing**:
-   - For stream sockets (`SOCK_STREAM`), message framing is mandatory to prevent message boundary slippage. We leverage `EnvelopeHeader` with explicit `PayloadLength` and `MetadataLength`.
+   - For stream sockets (`SOCK_STREAM`), message framing is mandatory to prevent message boundary slippage. The system uses `EnvelopeHeader` with explicit `PayloadLength` and `MetadataLength`.
 2. **Filesystem Access Control**:
    - Restrict socket files to dedicated system users/groups (`0660` or `0600`) in protected runtime directories (e.g., `/run/proxy/` or `/tmp/proxy-uds/`).
 3. **Peer Credential Authentication (`SO_PEERCRED` / `LOCAL_PEERCRED`)**:
@@ -169,7 +169,7 @@ Handlers that ingest complex message formats (e.g. XML, JSON) represent signific
      ```
 2. **Buffer Safety Primitives**:
    - Elimination of raw `char*` or C-style string functions.
-   - All string and binary slicing operations utilize `Common::Compat::span<const uint8_t>` and `std::string_view` with boundary checks.
+   - All string and binary slicing operations use `Common::Compat::span<const uint8_t>` and `std::string_view` with boundary checks.
 
 ---
 

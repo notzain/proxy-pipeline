@@ -102,7 +102,7 @@ Intermediate handlers that decode and re-encode envelopes must not drop unrecogn
 - Downstream handlers on $v2$ receive their complete metadata unmolested, even after traversing multiple $v1$ intermediate hops.
 
 ### Pattern 3: Zero-Copy Pass-Through Semantics
-Whenever an intermediate handler acts as a router, filter, or tap (e.g. `RouteHandler`, `ScatterHandler`, `SplitHandler`):
+Whenever an intermediate handler serves as a router, filter, or tap (e.g. `RouteHandler`, `ScatterHandler`, `SplitHandler`):
 - Handlers do **not** deserialize into mutable intermediate representation structs.
 - Handlers forward the original contiguous `Common::Memory::BufferSlice` or `MessageView` directly to output channels.
 - Zero-copy pass-through eliminates CPU overhead and guarantees 100% byte-exact fidelity across arbitrary version hops.

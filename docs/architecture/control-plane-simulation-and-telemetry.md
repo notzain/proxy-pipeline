@@ -6,7 +6,7 @@ Distributed, multi-process message pipelines are notoriously difficult to observ
 - **The "Black Box" Debugging Problem**: When an order is dropped or misrouted four hops into an IPC pipeline, attaching debuggers (`gdb`/`lldb`) across five active processes simultaneously is virtually impossible and destroys timing relationships.
 - **Deterministic Replay**: Verifying that a new routing rule or validator behaves identically across edge-case packets requires reproducible execution traces.
 
-The Proxy system addresses this with a comprehensive **Python and Web-based Control Plane**:
+The Proxy system provides a **Python and Web-based Control Plane**:
 1. **Unified Developer & Operations CLI (`proxyctl`)**: Authoritative command-line interface providing `run`, `validate`, `inspect`, `studio`, `top`, and `benchmark` subcommands.
 2. **Unified Web Studio & Control Plane Runner (`tools/studio/frontend_runner.py`)**: Authoritative landing portal (`http://localhost:8080/`), persistent background service, DAG visual builder (`/builder/`), simulation visualizer (`/dashboard/`), and real-time telemetry dashboard (`/telemetry/`). Features a responsive Control Deck with staged pipeline topology preview, decoupled backend transport overrides, and dedicated `pcaps/` capture integration.
 3. **Interactive Step-Wise Simulation Coordinator (`tools/proxy_runner/coordinator.py`)**: Multi-process socket hold interception, multi-trace fan-out aggregation, and dynamic payload generator injection.
@@ -119,7 +119,7 @@ flowchart LR
 - **Dedicated Headless Supervisor**: Refocused strictly on process lifecycle management, environment resolution, and process-group signal delivery (`os.killpg(pid, SIGINT)`). Stripped of web server hosting to prevent connection drops on chain restarts.
 - **Topology Resolution**: Automatically resolves handler binary targets across backends (`file`, `socket`, `uds`, `shm`, `sim`, `vendor`) and generates isolated temporary configuration files.
 - **Trace Assertion & CI Verification**: Captures normalized execution traces (`--trace`) and asserts identity against golden baselines (`--assert-trace`), failing with exact line and column locations if divergence occurs.
-- **Decoupled Web Studio Integration**: Managed seamlessly in the background by `tools/studio/frontend_runner.py` via REST endpoints (`/api/runner/start`, `/api/runner/stop`, `/api/runner/status`, `/api/runner/chains`, `/api/runner/pcaps`).
+- **Decoupled Web Studio Integration**: Managed in the background by `tools/studio/frontend_runner.py` via REST endpoints (`/api/runner/start`, `/api/runner/stop`, `/api/runner/status`, `/api/runner/chains`, `/api/runner/pcaps`).
   - **Topology Projection**: `/api/runner/chains` exposes resolved topology nodes and edges for every chain in `chains/`.
   - **Staged Pipeline Preview**: Control Deck renders an inline topology preview grouping handlers into topological stages with clean flow connectors, supporting splits and merges without visual distortion.
   - **Decoupled Backend Overrides**: Operators can freely override the transport backend without the selection snapping back to the chain's default.

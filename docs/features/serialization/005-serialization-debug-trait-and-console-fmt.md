@@ -69,7 +69,7 @@ flowchart TD
 - [x] Create `core/include/core/serialization/DebugTraits.hpp`.
 - [x] Create `core/include/core/serialization/fmt/DebugFormat.hpp`.
 - [x] Implement compile-time fold expression field iteration and format specifier parsing.
-- [x] Add comprehensive test coverage in `test/TestSerialization.cpp` testing compact, pretty, nested, and container formatting.
+- [x] Add test coverage in `test/TestSerialization.cpp` testing compact, pretty, nested, and container formatting.
 - [x] Format all touched files with `clang-format`.
 - [x] Verify test suite passes on debug build.
 - [x] Document system architecture in `docs/architecture/logging-formatting-and-diagnostics.md`.

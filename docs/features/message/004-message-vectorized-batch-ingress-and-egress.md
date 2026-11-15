@@ -44,7 +44,7 @@ sequenceDiagram
 
 ### 3.2 Backwards-Compatible Default Implementations
 - **Decision**: `IInputChannel::receiveBatch` and `IOutputChannel::sendBatch` provide default implementations that iterate over single-message `receiveSlot` / `send`, while `IHandler::onBatchReceived` defaults to iterating over `onMessageReceived`.
-- **Rationale**: Simple transports (`backend/file`, `backend/vendor`) and simple handlers (`PrintHandler`, `DummyReceiveHandler`) only need to implement the single-message primitive while still participating seamlessly in batched execution strategies.
+- **Rationale**: Simple transports (`backend/file`, `backend/vendor`) and simple handlers (`PrintHandler`, `DummyReceiveHandler`) only need to implement the single-message primitive while still participating in batched execution strategies.
 
 ---
 

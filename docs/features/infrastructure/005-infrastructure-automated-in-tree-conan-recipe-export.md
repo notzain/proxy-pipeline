@@ -13,7 +13,7 @@ If a developer omitted the `conan export` step:
 ### The Solution
 We automated in-tree recipe exports directly inside root `conanfile.py` (`ProxyConan.init()`):
 1. **Zero-Touch In-Tree Discovery**: Whenever Conan runs (`conan install`, `conan graph`, or CMake configuration via `conan_provider.cmake`), `ProxyConan.init()` automatically discovers all in-tree recipes (`common`, `log`, `backend/interface`, `core`, and `backend/*`) and exports them into the local cache if present.
-2. **Seamless Out-of-Tree Transition**: If a backend is migrated to an independent Git repository, removing `backend/<name>` causes `conanfile.py` to stop auto-exporting that directory and seamlessly resolve the package from a remote registry (e.g. Artifactory/Nexus) without modifying CMake build rules or developer commands.
+2. **Out-of-Tree Transition**: If a backend is migrated to an independent Git repository, removing `backend/<name>` causes `conanfile.py` to stop auto-exporting that directory and resolve the package from a remote registry (e.g. Artifactory/Nexus) without modifying CMake build rules or developer commands.
 
 ---
 

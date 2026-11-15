@@ -8,7 +8,7 @@ Handlers such as `xml_verification_handler` take external file references (e.g.,
 3. **Container & OCI Isolation Issues**: Distroless runtime containers require mounting local schemas separately rather than baking pipelines into immutable, self-contained artifacts.
 4. **Lack of Type & Parameter Validation**: Parameter definitions lacked enforcement for string regular expressions, numeric ranges, and file type requirements across the Visual Builder, the Python execution engine, and the C++ configuration loader.
 
-This feature establishes a unified, schema-driven configuration and validation architecture where `handler.schema.json` acts as the single source of truth for constraints, allowing files to be either referenced or embedded directly into pipeline configurations, and enforcing parameter constraints before handler execution.
+This feature establishes a unified, schema-driven configuration and validation architecture where `handler.schema.json` is the single source of truth for constraints, allowing files to be either referenced or embedded directly into pipeline configurations, and enforcing parameter constraints before handler execution.
 
 ## Architecture & How It Works
 
@@ -59,7 +59,7 @@ flowchart TD
      - Regex matching via `pattern` for strings.
      - Numeric bounds (`min` / `max`) for integers and numbers.
      - `file` type rules: if `allow_embed` is enabled, validates either file existence on disk or the presence of embedded content.
-   - `config.py` seamlessly handles embedded content during handler configuration generation and TOML serialization.
+   - `config.py` handles embedded content during handler configuration generation and TOML serialization.
 
 ## Design Decisions
 

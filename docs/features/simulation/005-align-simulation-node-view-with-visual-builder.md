@@ -27,7 +27,7 @@ Upgrade the Canvas visualizer in `scripts/dashboard/js/canvas.js` (and associate
 3. **Channel Pill Badges**:
    - Rounded pill badge centered on the wire curve displaying the channel name with dark fill, colored border, and drop shadow.
 4. **Cinematic Particle & Envelope Integration**:
-   - Kinematic packet particles and persistent envelope status badges travel seamlessly along the Bézier paths between sockets and sit prominently above active nodes.
+   - Kinematic packet particles and persistent envelope status badges travel along the Bézier paths between sockets and sit prominently above active nodes.
 
 ---
 

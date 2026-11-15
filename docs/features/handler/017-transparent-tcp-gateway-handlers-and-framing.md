@@ -69,7 +69,7 @@ The framing engine supports three modes:
   - [x] Implement `LengthFramingParser` / `LengthFramingEncoder` supporting configurable endianness and width.
   - [x] Implement `DelimiterFramingParser` / `DelimiterFramingEncoder`.
   - [x] Implement `RawChunkFramingParser` / `RawChunkFramingEncoder`.
-  - [x] Comprehensive unit tests verifying partial chunk assembly, fragmentation, and coalesced frames (`test/TestFramingEngine.cpp`).
+  - [x] Unit tests verifying partial chunk assembly, fragmentation, and coalesced frames (`test/TestFramingEngine.cpp`).
 - [x] **Phase 2: TCP Channel Abstractions (`Core::Net`)**
   - [x] Implement `TcpMetadata` with reflection traits and envelope preamble packing.
   - [x] Implement `TcpInputChannel` (listening/accepting, non-blocking polling, frame accumulation, self-healing).
