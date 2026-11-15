@@ -18,16 +18,20 @@ from ..core.resolver import ResolutionError, resolve_bin_dir
 from ..core.ui import Colors, colorize, error, info, success, warn
 
 from proxy_runner import (
+    BackendCapabilityContract,
+    BackendTraceCapability,
     InteractiveSimulationCoordinator,
     PcapPacket,
     PcapReader,
     TraceDiffError,
     TraceManager,
     generate_handler_config,
+    get_backend_capability_contract,
     load_chain_config,
     load_handler_descriptor,
     project_chain_topology,
     publish_topology,
+    validate_trace_capability,
 )
 
 
@@ -127,6 +131,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
     chain_def = load_chain_config(chain_path)
     backend = args.backend
     if (args.pcap or args.export_trace or args.assert_trace) and not backend:
+        # Default to deterministic simulation contract when trace assertions or PCAP replay are requested
         backend = "sim"
     if not backend:
         backend = chain_def.get("backend")
@@ -134,6 +139,14 @@ def run_pipeline(args: argparse.Namespace) -> int:
     if not backend:
         error("Chain file missing required 'backend' field.")
         return 1
+
+    # Validate backend capability contract against requested flags
+    is_trace_assert = bool(args.assert_trace or args.pcap)
+    if is_trace_assert:
+        contract_err = validate_trace_capability(backend, require_deterministic=True)
+        if contract_err:
+            error(contract_err)
+            return 1
 
     handlers = chain_def.get("handlers", [])
     if not handlers:

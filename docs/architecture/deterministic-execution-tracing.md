@@ -11,9 +11,10 @@ In multi-process, multi-stage proxy pipelines:
 ### The Solution
 The system provides a **deterministic execution tracing engine** (`scripts/proxy_runner/trace.py`) paired with `chain_runner.py`:
 1. **Canonical Event Normalization**: Every handler outcome (`MessageResult`: Forwarded, Consumed, Dropped) is emitted and captured as an immutable structured trace event.
-2. **Topology Embedding**: Trace files embed the exact pipeline graph (node types, channel bindings, backend transport) alongside execution events.
-3. **Semantic Tree Diffing**: Trace comparisons ignore transient timing jitter and memory addresses, strictly validating logical event sequences, payload checksums, and drop reasons.
-4. **Exact File & Line Attribution**: When an assertion fails, `TraceSourceLocator` points developers to the exact line, column, and field in the expected reference artifact (`test/traces/*.json`).
+2. **Backend Capability Contracts**: Formalized contracts (`BackendCapabilityContract` in `tools/proxy_runner/contracts.py`) distinguish deterministic simulation replay (`sim`) from live telemetry capture (`shm`, `file`, `socket`, `uds`), validating execution parameters before pipeline spawn.
+3. **Topology Embedding**: Trace files embed the exact pipeline graph (node types, channel bindings, backend transport) alongside execution events.
+4. **Semantic Tree Diffing**: Trace comparisons ignore transient timing jitter and memory addresses, strictly validating logical event sequences, payload checksums, and drop reasons.
+5. **Exact File & Line Attribution**: When an assertion fails, `TraceSourceLocator` points developers to the exact line, column, and field in the expected reference artifact (`test/traces/*.json`).
 
 ---
 

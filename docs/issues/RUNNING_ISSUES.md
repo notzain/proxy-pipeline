@@ -26,12 +26,15 @@ This document tracks active issues, friction points, design tensions, and tempor
 
 ---
 
-### 3. Trace Assertions Backend Requirement
+### 3. Trace Assertions Backend Requirement (Resolved)
 - **Problem**: When running trace assertions (`--assert-trace`), chains originally configured with `backend = "shm"` or `backend = "socket"` failed trace diffs because live transports produce different timing, thread IDs, and memory addresses compared to the deterministic simulator.
-- **Current Tactical Workaround**:
-  - `proxyctl run` automatically forces the backend override to `"sim"` when `--pcap`, `--assert-trace`, or `--export-trace` flags are present (unless explicitly overridden).
-- **Long-Term Target Architecture**:
-  - Formalize trace capability contracts per backend: declare whether a backend supports deterministic replay vs. live telemetry-only capture.
+- **Resolution**:
+  - Formalized backend trace capability contracts in `tools/proxy_runner/contracts.py`:
+    - `sim` declares `DETERMINISTIC_REPLAY`, supporting lock-step stepping, PCAP injection, and golden trace assertions.
+    - Live transports (`shm`, `file`, `socket`, `uds`) declare `LIVE_TELEMETRY_ONLY`.
+  - In `proxyctl run`, if trace assertions or PCAP replays are requested without an explicit backend override, the CLI defaults to the deterministic `sim` contract. If an incompatible backend is explicitly forced (e.g. `--backend shm --assert-trace ...`), `proxyctl` rejects the execution with an actionable diagnostic message.
+  - Resolved downstream envelope timestamp correlation in `coordinator.py` by extracting the authoritative `timestampNs` from staged `EnvelopeHeader` buffers, eliminating unconfirmed egress timeouts.
+  - Documented in `docs/features/simulation/013-transport-backend-trace-capability-contracts.md`.
 
 ---
 

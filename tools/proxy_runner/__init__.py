@@ -13,6 +13,12 @@ from .injectors import BasePacketInjector, UdpPacketInjector, UnixSocketPacketIn
 from .pcap import PcapPacket, PcapReader
 from .config import load_chain_config, find_bin_dir, generate_handler_config, serialize_chain_to_toml
 from .coordinator import InteractiveSimulationCoordinator
+from .contracts import (
+    BackendCapabilityContract,
+    BackendTraceCapability,
+    get_backend_capability_contract,
+    validate_trace_capability,
+)
 from .trace import TraceManager, TraceDiffError
 from .server import start_dashboard_server
 from .topology import project_chain_topology, publish_topology
@@ -33,6 +39,10 @@ __all__ = [
     "generate_handler_config",
     "serialize_chain_to_toml",
     "InteractiveSimulationCoordinator",
+    "BackendCapabilityContract",
+    "BackendTraceCapability",
+    "get_backend_capability_contract",
+    "validate_trace_capability",
     "TraceManager",
     "TraceDiffError",
     "start_dashboard_server",
