@@ -10,7 +10,7 @@ namespace Common::Memory {
  * @brief Non-owning, nullable observer pointer mimicking std::experimental::observer_ptr.
  *
  * Clearly documents non-ownership semantics at API boundaries instead of raw pointers.
- * Supports implicit construction from raw pointers and nullptr for seamless brace initialization.
+ * Supports implicit construction from raw pointers and nullptr for brace initialization.
  *
  * @tparam T The element type being observed.
  */

@@ -34,7 +34,7 @@ public:
     }
 
     /**
-     * @brief Functor operator for convenient serializer instances.
+     * @brief Serializer call operator.
      */
     std::string operator()(const T& value, const Options& options = { }) const
     {
@@ -66,7 +66,7 @@ public:
     }
 
     /**
-     * @brief Functor operator for convenient deserializer instances.
+     * @brief Deserializer call operator.
      */
     std::optional<T> operator()(std::string_view input) const
     {

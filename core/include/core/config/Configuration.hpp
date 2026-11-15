@@ -96,7 +96,7 @@ private:
     const Core::Serialization::Ir::Value* m_node { nullptr };
 };
 
-// Convenient modern alias matching the design
+// Modern alias
 using Config = Configuration;
 
 } // namespace Core::Config

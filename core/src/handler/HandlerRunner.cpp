@@ -50,7 +50,7 @@ void HandlerRunner::configureTelemetry(const Config::Configuration& config)
     std::string prefix = config.getOr<std::string>("telemetry.prefix", "proxy");
     int intervalMs = config.getOr<int>("telemetry.interval_ms", 1000);
 
-    // Check environment variables as a seamless zero-config fallback if not configured in JSON
+    // Check environment variables as fallback when not configured in JSON
     if (statsdHost.empty()) {
         const char* envHost = std::getenv("PROXY_TELEMETRY_HOST");
         if (envHost && *envHost) {

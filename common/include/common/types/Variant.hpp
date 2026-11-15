@@ -29,7 +29,7 @@ Overload(Fs...) -> Overload<Fs...>;
 /**
  * @brief Ergonomic wrapper around std::variant.
  *
- * Inherits from `std::variant<Ts...>` to provide seamless interop with standard variant algorithms
+ * Inherits from `std::variant<Ts...>` for interop with standard variant algorithms
  * and type traits, while augmenting it with intuitive member functions:
  * - `is<T>()`: replaces `std::holds_alternative<T>`
  * - `get<T>()`: replaces `std::get<T>` and `std::get_if<T>`, returning `std::optional`

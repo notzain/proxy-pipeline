@@ -10,7 +10,7 @@ namespace Common::Compat {
  *
  * In C++20, std::chrono::system_clock is formally mandated to measure time since the Unix epoch in UTC.
  * On all supported POSIX (Linux, macOS) and MSVC targets, std::chrono::system_clock has always measured
- * UTC time since 1970-01-01 00:00:00 UTC, providing seamless C++17 and C++20 compatibility.
+ * UTC time since 1970-01-01 00:00:00 UTC, compatible with C++17 and C++20.
  */
 using UtcTimePoint = std::chrono::time_point<std::chrono::system_clock, std::chrono::nanoseconds>;
 
