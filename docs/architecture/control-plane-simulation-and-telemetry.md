@@ -128,11 +128,20 @@ flowchart LR
 
 ---
 
-## 5. Channel Traffic Inspection (`proxyctl inspect`)
+## 5. Channel Traffic Inspection & Studio UI Wiretap (`proxyctl inspect` & SSE Streaming)
 
-The `proxyctl inspect` command enables non-destructive snooping of message traffic:
+The Proxy architecture provides non-destructive snooping of message traffic both via CLI and interactive Web UI:
 
-- **Non-Destructive Shared Memory Snooping (`-b shm`)**: Memory-maps ring buffer files in read-only mode (`mmap.ACCESS_READ`), tails committed slot payloads, and decodes Proxy `EnvelopeHeader` frames without modifying producer or consumer indices.
+- **Non-Destructive Shared Memory Snooping (`-b shm`)**: Memory-maps ring buffer files in read-only mode (`mmap.ACCESS_READ`), tails committed slot payloads up to `writeIndex` without modifying `readIndex` (at offset 72), and decodes Proxy `EnvelopeHeader` frames without contention or message stealing.
 - **Auto-Discovery & Context Awareness**: Automatically queries the running Studio runner or parses offline chain files (`.toml`) to detect transport backends and channel paths.
 - **Interactive Terminal UI**: Provides a curses-based menu to navigate channels, display producer/consumer roles, and view decoded packet streams, raw bytes, JSON trees, or hexdumps.
+- **Zero-Dependency Transport Policy & Network Safety**:
+  - Live wiretap is supported for `shm`, `file`, and `sim` using Python standard library primitives.
+  - Direct socket re-binding on UDP (`socket`) with `SO_REUSEPORT` causes OS kernel packet round-robining / theft from downstream handlers, and `uds` rejects duplicate bindings. In zero-dependency mode, live packet snooping is intentionally omitted for `socket` and `uds` with clear diagnostic feedback, preventing pipeline corruption.
+- **Studio Wiretap & Server-Sent Events (SSE)**:
+  - In the Live Telemetry Dashboard (`/telemetry/`), operators can click any channel edge in the SVG DAG to open the **Channel Wiretap Drawer**.
+  - Powered by `/api/channels/{channel_id}/stream` (SSE) and `/api/channels/{channel_id}/snapshot` (JSON).
+  - Enforces rate-limited sampling (1 Hz, 5 Hz, 10 Hz) to prevent browser DOM freezing on high-throughput pipelines.
+  - Supports EnvelopeHeader, pretty-printed JSON/XML, and 16-byte offset hexdump viewing.
+
 

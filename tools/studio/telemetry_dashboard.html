@@ -184,8 +184,50 @@
         .topology-node text { font-family: ui-sans-serif, system-ui, sans-serif; fill: #f8fafc; }
         .topology-node .node-subtitle { fill: #94a3b8; font-size: 11px; }
         .topology-node .node-stat { fill: #7dd3fc; font-family: ui-monospace, monospace; font-size: 12px; }
-        .topology-edge { stroke: #475569; stroke-width: 2; fill: none; marker-end: url(#topology-arrow); }
-        .topology-edge-label { fill: #cbd5e1; font: 11px ui-monospace, monospace; text-anchor: middle; }
+        .topology-edge { stroke: #475569; stroke-width: 2; fill: none; marker-end: url(#topology-arrow); cursor: pointer; transition: stroke 0.2s, stroke-width 0.2s; }
+        .topology-edge:hover { stroke: #38bdf8; stroke-width: 3.5; }
+        .topology-edge-label { fill: #cbd5e1; font: 11px ui-monospace, monospace; text-anchor: middle; cursor: pointer; }
+        .topology-edge-label:hover { fill: #38bdf8; font-weight: 700; }
+        /* Wiretap Bottom Dock Styles */
+        .wiretap-modal { position: fixed; inset: 0; z-index: 9999; display: flex; flex-direction: column; justify-content: flex-end; pointer-events: none; }
+        .wiretap-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.45); backdrop-filter: blur(2px); pointer-events: auto; }
+        .wiretap-panel { position: relative; width: 100%; height: 460px; max-height: 85vh; background: #0f172a; border-top: 2px solid #0284c7; display: flex; flex-direction: column; box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.7); z-index: 10; pointer-events: auto; }
+        .wiretap-panel.expanded { height: 75vh; }
+        .wiretap-header { padding: 12px 20px; border-bottom: 1px solid #334155; display: flex; justify-content: space-between; align-items: center; background: #131d2e; flex-shrink: 0; }
+        .wiretap-badge { background: #0284c7; color: #fff; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px; letter-spacing: 0.5px; }
+        .wiretap-select { background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 6px; padding: 4px 8px; font-size: 12px; font-family: inherit; }
+        .wiretap-btn { background: #1e293b; color: #f8fafc; border: 1px solid #334155; border-radius: 6px; padding: 4px 10px; font-size: 12px; font-weight: 500; cursor: pointer; }
+        .wiretap-btn:hover { background: #334155; }
+        .wiretap-btn-icon { background: transparent; border: 1px solid #334155; border-radius: 6px; color: #94a3b8; font-size: 14px; cursor: pointer; padding: 3px 8px; }
+        .wiretap-btn-icon:hover { color: #f8fafc; background: #1e293b; }
+        .wiretap-btn-close { background: transparent; border: none; color: #94a3b8; font-size: 22px; cursor: pointer; padding: 0 4px; line-height: 1; }
+        .wiretap-btn-close:hover { color: #f8fafc; }
+        .wiretap-alert { margin: 16px; padding: 12px 16px; border-radius: 8px; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3); }
+        .wiretap-body { flex: 1; display: grid; grid-template-columns: 240px 420px 1fr; min-height: 0; background: #0a0f1d; }
+        .wiretap-col-stream { border-right: 1px solid #334155; display: flex; flex-direction: column; min-height: 0; background: #0d1424; }
+        .wiretap-col-detail { border-right: 1px solid #334155; display: flex; flex-direction: column; min-height: 0; background: #0f172a; }
+        .wiretap-col-hexdump { display: flex; flex-direction: column; min-height: 0; background: #0b1120; }
+        .wiretap-pane-title { font-size: 11px; font-weight: 700; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.5px; padding: 8px 14px; border-bottom: 1px solid #1e293b; background: rgba(15, 23, 42, 0.6); display: flex; justify-content: space-between; align-items: center; flex-shrink: 0; }
+        .wiretap-msg-list { flex: 1; overflow-y: auto; }
+        .wiretap-msg-item { padding: 8px 12px; border-bottom: 1px solid #1e293b; cursor: pointer; font-family: ui-monospace, monospace; font-size: 11px; transition: background 0.1s; }
+        .wiretap-msg-item:hover { background: #1e293b; }
+        .wiretap-msg-item.selected { background: rgba(56, 189, 248, 0.15); border-left: 3px solid #38bdf8; color: #38bdf8; }
+        .wiretap-detail-scroll { flex: 1; overflow-y: auto; padding: 14px; font-family: ui-monospace, monospace; font-size: 12px; }
+        .wiretap-hex-scroll { flex: 1; overflow: auto; padding: 12px 14px; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5; white-space: pre; }
+        /* Hex Viewer Color Tokens */
+        .hex-ruler { color: #64748b; font-weight: 700; border-bottom: 1px dashed #334155; padding-bottom: 4px; margin-bottom: 4px; display: flex; align-items: center; }
+        .hex-row { display: flex; align-items: center; line-height: 1.5; }
+        .hex-offset { color: #64748b; width: 72px; flex-shrink: 0; user-select: none; }
+        .hex-col-group { display: flex; align-items: center; gap: 6px; }
+        .hex-col-group-hdr { display: flex; align-items: center; gap: 6px; color: #64748b; font-weight: 700; }
+        .hex-byte { display: inline-block; width: 18px; text-align: center; color: #38bdf8; flex-shrink: 0; }
+        .hex-byte.null-byte { color: #334155; }
+        .hex-byte.envelope-header { color: #4ade80; font-weight: 700; }
+        .hex-gutter { width: 16px; flex-shrink: 0; }
+        .hex-ascii-col { color: #cbd5e1; border-left: 1px solid #334155; padding-left: 10px; margin-left: 14px; letter-spacing: 2px; }
+        .hex-ascii-hdr { border-left: 1px solid #334155; padding-left: 10px; margin-left: 14px; color: #64748b; font-weight: 700; }
+        .hex-ascii-col .null-char { color: #334155; }
+        .hex-ascii-col .env-char { color: #4ade80; font-weight: 700; }
         .overview-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
         .overview-card { padding: 15px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
         .overview-card .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
@@ -417,6 +459,89 @@
             </div>
         </div>
         </section>
+    </div>
+
+    <!-- Channel Wiretap Bottom Dock -->
+    <div id="wiretap-modal" class="wiretap-modal" hidden>
+        <div class="wiretap-backdrop" id="wiretap-backdrop"></div>
+        <div class="wiretap-panel" id="wiretap-panel">
+            <div class="wiretap-header">
+                <div class="flex items-center gap-3">
+                    <span class="wiretap-badge">WIRETAP</span>
+                    <div>
+                        <div class="flex items-center gap-2">
+                            <h2 class="text-base font-bold font-mono text-[var(--foreground)]" id="wiretap-channel-title">channel_name</h2>
+                            <span class="text-xs px-2 py-0.5 rounded font-mono bg-sky-950 text-sky-400 border border-sky-800" id="wiretap-backend-badge">SHM</span>
+                        </div>
+                        <p class="text-xs text-[var(--muted)] mt-0.5 font-mono" id="wiretap-route-info">producer -> consumer</p>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2">
+                    <select id="wiretap-rate-select" class="wiretap-select" title="Polling & sampling frequency">
+                        <option value="1">1 Hz (Slow)</option>
+                        <option value="5" selected>5 Hz (Normal)</option>
+                        <option value="10">10 Hz (Fast)</option>
+                    </select>
+                    <button id="wiretap-pause-btn" class="wiretap-btn">Pause</button>
+                    <button id="wiretap-clear-btn" class="wiretap-btn">Clear</button>
+                    <button id="wiretap-expand-btn" class="wiretap-btn-icon" title="Toggle dock height">⤢</button>
+                    <button id="wiretap-close-btn" class="wiretap-btn-close">&times;</button>
+                </div>
+            </div>
+
+            <!-- Unsupported notice if backend is socket or UDS -->
+            <div id="wiretap-unsupported-notice" class="wiretap-alert" hidden>
+                <div class="font-bold text-amber-400 flex items-center gap-2">
+                    <span>⚠️</span>
+                    <span>Live Wiretap Omitted for Network/Socket Backend</span>
+                </div>
+                <p class="text-xs text-slate-300 mt-1" id="wiretap-unsupported-reason">
+                    Direct UDP socket binding with SO_REUSEPORT causes packet theft from active handlers.
+                </p>
+                <div class="mt-2 text-xs text-[var(--muted)]">
+                    In zero-dependency mode, live packet snooping is supported for <code>shm</code>, <code>file</code>, and <code>sim</code>. To inspect network backends, consider switching the chain transport to <code>backend = "shm"</code> or configuring an explicit output mirror.
+                </div>
+            </div>
+
+            <!-- Streaming View Area: 3-Pane Wiretap Dock -->
+            <div id="wiretap-stream-area" class="wiretap-body">
+                <!-- Pane 1: Message List -->
+                <div class="wiretap-col-stream">
+                    <div class="wiretap-pane-title">
+                        <span>Packets</span>
+                        <span id="wiretap-msg-count" class="font-mono text-[10px] text-sky-400">0</span>
+                    </div>
+                    <div class="wiretap-msg-list" id="wiretap-msg-list">
+                        <div class="text-xs text-[var(--muted)] p-3 font-mono">Waiting for traffic...</div>
+                    </div>
+                </div>
+
+                <!-- Pane 2: Decoded Protocol & Payload Tree -->
+                <div class="wiretap-col-detail">
+                    <div class="wiretap-pane-title">
+                        <span>Payload</span>
+                        <div class="flex gap-1" id="detail-tab-group">
+                            <button class="wiretap-tab active text-[10px] py-0.5 px-2" data-tab="envelope">Envelope</button>
+                            <button class="wiretap-tab text-[10px] py-0.5 px-2" data-tab="payload">JSON/Text</button>
+                        </div>
+                    </div>
+                    <div class="wiretap-detail-scroll" id="wiretap-detail-view">
+                        <div class="text-xs text-[var(--muted)] font-mono">Select a packet to inspect fields.</div>
+                    </div>
+                </div>
+
+                <!-- Pane 3: Wireshark-Style Hexdump -->
+                <div class="wiretap-col-hexdump">
+                    <div class="wiretap-pane-title">
+                        <span>Hexdump</span>
+                        <span class="text-[10px] font-mono text-[var(--muted)]" id="wiretap-hex-info">0 bytes</span>
+                    </div>
+                    <div class="wiretap-hex-scroll" id="wiretap-hex-view">
+                        <div class="text-xs text-[var(--muted)] font-mono">Select a packet to view hex stream.</div>
+                    </div>
+                </div>
+            </div>
+        </div>
     </div>
 
     <script src="/studio/context.js?v=2"></script>
@@ -756,16 +881,19 @@
                     class: "topology-edge",
                     d: `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`,
                 });
+                path.addEventListener("click", () => openWiretap(edge, topology));
                 svg.append(path);
                 const targetNode = nodeByName.get(edge.to);
                 const targetMetric = `${targetNode.metricPrefix}.messages_ingress_total`;
                 const targetStatus = isStale ? "STALE" : metricStatus(data, targetMetric);
                 const targetRate = targetStatus || formatRate(Number(data.rateDeltas?.[targetMetric] || 0));
-                svg.append(svgElement("text", {
+                const label = svgElement("text", {
                     class: "topology-edge-label",
                     x: midX,
                     y: (y1 + y2) / 2 - 7,
-                }, `${edge.channel} · ${targetRate}`));
+                }, `${edge.channel} · ${targetRate}`);
+                label.addEventListener("click", () => openWiretap(edge, topology));
+                svg.append(label);
             }
 
             topology.nodes.forEach(node => {
@@ -1273,6 +1401,288 @@
             window.setTimeout(pollMetrics, 1000);
         }
         pollMetrics();
+
+        // -----------------------------------------------------------------
+        // Live Wiretap Client Controller
+        // -----------------------------------------------------------------
+        let currentWiretapSource = null;
+        let wiretapPaused = false;
+        let capturedMessages = [];
+        let selectedMessageIdx = 0;
+        let activeWiretapTab = "envelope";
+
+        let activeWiretapBackend = "shm";
+
+        function openWiretap(edge, topology) {
+            const modal = document.getElementById("wiretap-modal");
+            const title = document.getElementById("wiretap-channel-title");
+            const badge = document.getElementById("wiretap-backend-badge");
+            const route = document.getElementById("wiretap-route-info");
+            const notice = document.getElementById("wiretap-unsupported-notice");
+            const reasonEl = document.getElementById("wiretap-unsupported-reason");
+            const streamArea = document.getElementById("wiretap-stream-area");
+
+            modal.hidden = false;
+            title.textContent = edge.channel;
+            let backend = (topology.backend || "shm").toLowerCase();
+            activeWiretapBackend = backend;
+            badge.textContent = backend.toUpperCase();
+            route.textContent = `${edge.from} ➔ ${edge.to}`;
+
+            // Reset state
+            closeWiretapStream();
+            capturedMessages = [];
+            selectedMessageIdx = 0;
+            wiretapPaused = false;
+            document.getElementById("wiretap-pause-btn").textContent = "Pause";
+            renderWiretapMessageList();
+            renderWiretapDetail();
+
+            if (backend === "socket" || backend === "uds") {
+                notice.hidden = false;
+                streamArea.hidden = true;
+                reasonEl.textContent = backend === "socket"
+                    ? "Direct UDP socket binding with SO_REUSEPORT causes packet theft from active handlers. Live wiretap is omitted in zero-dependency mode."
+                    : "UNIX domain sockets are point-to-point and reject duplicate listeners (EADDRINUSE). Live wiretap is omitted in zero-dependency mode.";
+            } else {
+                notice.hidden = true;
+                streamArea.hidden = false;
+                startWiretapStream(edge.channel);
+            }
+        }
+
+        function closeWiretap() {
+            closeWiretapStream();
+            document.getElementById("wiretap-modal").hidden = true;
+        }
+
+        function closeWiretapStream() {
+            if (currentWiretapSource) {
+                currentWiretapSource.close();
+                currentWiretapSource = null;
+            }
+        }
+
+        function startWiretapStream(channel) {
+            closeWiretapStream();
+            const rate = document.getElementById("wiretap-rate-select").value || "5";
+            const sseUrl = `/api/channels/${encodeURIComponent(channel)}/stream?rate=${rate}`;
+            currentWiretapSource = new EventSource(sseUrl);
+
+            currentWiretapSource.addEventListener("status", (e) => {
+                const data = JSON.parse(e.data);
+                if (data.backend) {
+                    activeWiretapBackend = data.backend.toLowerCase();
+                    document.getElementById("wiretap-backend-badge").textContent = data.backend.toUpperCase();
+                }
+                if (!data.supported) {
+                    document.getElementById("wiretap-unsupported-notice").hidden = false;
+                    document.getElementById("wiretap-unsupported-reason").textContent = data.reason;
+                    document.getElementById("wiretap-stream-area").hidden = true;
+                    closeWiretapStream();
+                }
+            });
+
+            currentWiretapSource.onmessage = (e) => {
+                if (wiretapPaused) return;
+                try {
+                    const msg = JSON.parse(e.data);
+                    capturedMessages.push(msg);
+                    if (capturedMessages.length > 100) {
+                        capturedMessages.shift();
+                    }
+                    document.getElementById("wiretap-msg-count").textContent = `${capturedMessages.length} messages captured`;
+                    renderWiretapMessageList();
+                    if (capturedMessages.length === 1) {
+                        selectWiretapMessage(0);
+                    }
+                } catch (err) {}
+            };
+        }
+
+        function renderWiretapMessageList() {
+            const listEl = document.getElementById("wiretap-msg-list");
+            if (capturedMessages.length === 0) {
+                listEl.innerHTML = '<div class="text-xs text-[var(--muted)] p-3 font-mono">Waiting for traffic...</div>';
+                return;
+            }
+            listEl.innerHTML = capturedMessages.map((m, i) => {
+                const isSelected = i === selectedMessageIdx;
+                const envTag = m.is_envelope ? 'PX' : 'RAW';
+                const skipNotice = m.skipped_before && m.skipped_before > 0
+                    ? `<div class="text-[10px] text-amber-400 font-mono py-1 px-1.5 my-1 rounded bg-amber-950/60 border border-amber-800/80 text-center">⚠ ${m.skipped_before.toLocaleString()} msgs skipped</div>`
+                    : '';
+                return `
+                    ${skipNotice}
+                    <div class="wiretap-msg-item ${isSelected ? 'selected' : ''}" onclick="selectWiretapMessage(${i})">
+                        <div class="font-bold flex justify-between">
+                            <span>#${m.index}</span>
+                            <span class="text-[10px] text-sky-400">${envTag}</span>
+                        </div>
+                        <div class="text-[10px] text-[var(--muted)] mt-0.5">${m.size} bytes</div>
+                    </div>
+                `;
+            }).reverse().join("");
+        }
+
+        function selectWiretapMessage(idx) {
+            selectedMessageIdx = idx;
+            renderWiretapMessageList();
+            renderWiretapDetail();
+        }
+
+        function renderWiretapDetail() {
+            const viewEl = document.getElementById("wiretap-detail-view");
+            const hexEl = document.getElementById("wiretap-hex-view");
+            const hexInfo = document.getElementById("wiretap-hex-info");
+
+            if (capturedMessages.length === 0 || !capturedMessages[selectedMessageIdx]) {
+                viewEl.innerHTML = '<div class="text-xs text-[var(--muted)] p-4 font-mono">Select a packet to view decoded fields.</div>';
+                hexEl.innerHTML = '<div class="text-xs text-[var(--muted)] p-4 font-mono">Select a packet to view hex stream.</div>';
+                hexInfo.textContent = "0 bytes";
+                return;
+            }
+            const msg = capturedMessages[selectedMessageIdx];
+            hexInfo.textContent = `${msg.size} bytes (${msg.is_envelope ? 'V' + msg.envelope.version + ' Envelope' : 'Raw'})`;
+
+            // 1. Render Left/Middle Decoded Protocol / Payload Panel
+            if (activeWiretapTab === "envelope") {
+                const skipInfo = msg.skipped_before && msg.skipped_before > 0
+                    ? `<div class="text-amber-400 font-bold mb-2 p-2 rounded bg-amber-950/60 border border-amber-800 text-[11px]">⚠ Rate Limiting: ${msg.skipped_before.toLocaleString()} intermediate messages were skipped before this message (#${msg.index}).</div>`
+                    : '';
+                if (!msg.is_envelope || !msg.envelope) {
+                    viewEl.innerHTML = `${skipInfo}<div class="text-amber-400 font-bold mb-2 text-xs">Notice: Payload is not framed in standard EnvelopeHeader.</div>\n<div class="text-slate-300 text-xs">${msg.payload_text ? escapeHtml(msg.payload_text) : 'Binary stream'}</div>`;
+                } else {
+                    const env = msg.envelope;
+                    viewEl.innerHTML = `
+${skipInfo}
+<div class="space-y-1.5 text-xs">
+  <div class="text-emerald-400 font-bold border-b border-slate-700/60 pb-1">EnvelopeHeader (V${env.version})</div>
+  <div class="flex justify-between items-center"><span class="text-[var(--muted)]">Sequence:</span><span class="font-bold text-sky-400">#${msg.index}</span></div>
+  <div class="flex justify-between items-center"><span class="text-[var(--muted)]">Magic:</span><span>${env.magic} (OK)</span></div>
+  <div class="flex justify-between items-center"><span class="text-[var(--muted)]">Protocol ID:</span><span>${env.protocol}</span></div>
+  <div class="flex justify-between items-center"><span class="text-[var(--muted)]">Timestamp:</span><span>${env.timestamp_ns} ns</span></div>
+  <div class="flex justify-between items-center"><span class="text-[var(--muted)]">Timestamp ISO:</span><span class="text-[11px] font-mono text-slate-200">${env.timestamp_iso || 'N/A'}</span></div>
+  <div class="flex justify-between items-center"><span class="text-[var(--muted)]">Metadata Length:</span><span>${env.metadata_length} B</span></div>
+  <div class="flex justify-between items-center"><span class="text-[var(--muted)]">Payload Length:</span><span>${env.payload_length} B</span></div>
+  <div class="text-sky-400 font-bold border-b border-slate-700/60 pt-2 pb-1">Payload String Preview</div>
+  <div class="p-2 bg-slate-900 rounded border border-slate-800 text-slate-200 text-[11px] break-all">${msg.payload_text ? escapeHtml(msg.payload_text) : '<span class="text-[var(--muted)]">Binary payload</span>'}</div>
+</div>
+                    `.trim();
+                }
+            } else if (activeWiretapTab === "payload") {
+                if (msg.payload_json) {
+                    viewEl.innerHTML = `<pre class="text-[11px] text-emerald-400">${escapeHtml(JSON.stringify(msg.payload_json, null, 2))}</pre>`;
+                } else if (msg.payload_text) {
+                    viewEl.innerHTML = `<pre class="text-[11px] text-slate-200 break-all whitespace-pre-wrap">${escapeHtml(msg.payload_text)}</pre>`;
+                } else {
+                    viewEl.innerHTML = `<div class="text-amber-400 text-xs">Non-text binary payload. See Hexdump pane on right.</div>`;
+                }
+            }
+
+            // 2. Render Right Wireshark-Style Hexdump Pane
+            renderWiresharkHexdump(hexEl, msg);
+        }
+
+        function escapeHtml(str) {
+            return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        }
+
+        function renderWiresharkHexdump(container, msg) {
+            const raw = msg.raw_bytes || [];
+            if (!raw || raw.length === 0) {
+                container.innerHTML = `<pre class="text-xs text-slate-300">${msg.hexdump || 'No bytes'}</pre>`;
+                return;
+            }
+
+            const isEnv = Boolean(msg.is_envelope);
+            const headerBytesCount = isEnv ? 18 : 0;
+
+            const lines = [];
+            // Header ruler precisely mapped to the column flex layout
+            const hdr1 = ['00','01','02','03','04','05','06','07'].map(h => `<span class="hex-byte">${h}</span>`).join('');
+            const hdr2 = ['08','09','0A','0B','0C','0D','0E','0F'].map(h => `<span class="hex-byte">${h}</span>`).join('');
+            lines.push(`<div class="hex-ruler"><span class="hex-offset">OFFSET</span><div class="hex-col-group-hdr">${hdr1}</div><span class="hex-gutter"></span><div class="hex-col-group-hdr">${hdr2}</div><span class="hex-ascii-hdr">ASCII</span></div>`);
+
+            for (let i = 0; i < raw.length; i += 16) {
+                const chunk = raw.slice(i, i + 16);
+                const offsetStr = i.toString(16).padStart(8, '0');
+
+                let hexPart1 = '';
+                let hexPart2 = '';
+                let asciiPart = '';
+
+                for (let j = 0; j < 16; j++) {
+                    const byteIdx = i + j;
+                    if (j < chunk.length) {
+                        const b = chunk[j];
+                        const hexStr = b.toString(16).padStart(2, '0');
+                        const isNull = b === 0;
+                        const isEnvHeader = isEnv && byteIdx < headerBytesCount;
+
+                        const cls = isEnvHeader ? 'envelope-header' : (isNull ? 'null-byte' : '');
+                        const byteHtml = `<span class="hex-byte ${cls}">${hexStr}</span>`;
+
+                        if (j < 8) {
+                            hexPart1 += byteHtml;
+                        } else {
+                            hexPart2 += byteHtml;
+                        }
+
+                        // ASCII
+                        const charStr = (b >= 32 && b <= 126) ? escapeHtml(String.fromCharCode(b)) : '.';
+                        const charCls = isEnvHeader ? 'env-char' : (isNull ? 'null-char' : '');
+                        asciiPart += `<span class="${charCls}">${charStr}</span>`;
+                    } else {
+                        // Padding for short line
+                        const pad = '<span class="hex-byte">&nbsp;&nbsp;</span>';
+                        if (j < 8) {
+                            hexPart1 += pad;
+                        } else {
+                            hexPart2 += pad;
+                        }
+                    }
+                }
+
+                lines.push(`<div class="hex-row"><span class="hex-offset">${offsetStr}</span><div class="hex-col-group">${hexPart1}</div><span class="hex-gutter"></span><div class="hex-col-group">${hexPart2}</div><span class="hex-ascii-col">${asciiPart}</span></div>`);
+            }
+
+            container.innerHTML = lines.join('');
+        }
+
+        // Attach modal event listeners
+        document.getElementById("wiretap-close-btn").addEventListener("click", closeWiretap);
+        document.getElementById("wiretap-backdrop").addEventListener("click", closeWiretap);
+        document.getElementById("wiretap-expand-btn").addEventListener("click", () => {
+            const panel = document.getElementById("wiretap-panel");
+            panel.classList.toggle("expanded");
+            document.getElementById("wiretap-expand-btn").textContent = panel.classList.contains("expanded") ? "⤓" : "⤢";
+        });
+        document.getElementById("wiretap-clear-btn").addEventListener("click", () => {
+            capturedMessages = [];
+            selectedMessageIdx = 0;
+            document.getElementById("wiretap-msg-count").textContent = "0";
+            renderWiretapMessageList();
+            renderWiretapDetail();
+        });
+        document.getElementById("wiretap-pause-btn").addEventListener("click", () => {
+            wiretapPaused = !wiretapPaused;
+            document.getElementById("wiretap-pause-btn").textContent = wiretapPaused ? "Resume" : "Pause";
+        });
+        document.getElementById("wiretap-rate-select").addEventListener("change", () => {
+            const ch = document.getElementById("wiretap-channel-title").textContent;
+            startWiretapStream(ch);
+        });
+
+        document.querySelectorAll("#detail-tab-group .wiretap-tab").forEach(tab => {
+            tab.addEventListener("click", () => {
+                document.querySelectorAll("#detail-tab-group .wiretap-tab").forEach(t => t.classList.remove("active"));
+                tab.classList.add("active");
+                activeWiretapTab = tab.dataset.tab;
+                renderWiretapDetail();
+            });
+        });
+
 
     </script>
 </body>

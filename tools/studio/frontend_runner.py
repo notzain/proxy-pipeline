@@ -50,6 +50,7 @@ from proxy_runner.pcap import PcapPacket, PcapReader
 from proxy_runner.schema_validator import discover_handler_schemas, validate_chain_topology
 from proxy_runner.topology import MAX_TOPOLOGY_BODY_BYTES, project_chain_topology
 from proxy_runner.trace import TraceManager
+from proxy_runner.wiretap import ChannelWiretapManager
 from tools.telemetry.collector import TelemetryCollector, run_listener, validate_topology_document
 
 
@@ -122,8 +123,10 @@ class ChainProcessManager:
 
             chain_def = load_chain_config(cfg_path)
             chain_def.setdefault("name", chain_name or cfg_path.stem)
-            self.current_chain_def = chain_def
             resolved_backend = backend or chain_def.get("backend", "sim")
+            chain_def["backend"] = resolved_backend
+            self.current_chain_def = chain_def
+            self.backend = resolved_backend
 
             pcap_path: Optional[Path] = None
             pcap_packets: list[PcapPacket] = []
@@ -318,6 +321,7 @@ class FrontendStudioHandler(http.server.SimpleHTTPRequestHandler):
     root_dir: Path = Path(__file__).resolve().parent.parent.parent
     manager: ChainProcessManager
     collector: TelemetryCollector
+    wiretap_mgr: ChannelWiretapManager = ChannelWiretapManager()
     schemas: dict[str, Any] = {}
     http_port: int = 8080
 
@@ -484,6 +488,81 @@ class FrontendStudioHandler(http.server.SimpleHTTPRequestHandler):
             if topology is None:
                 return self._send_json(404, {"error": "No chain topology has been published yet"})
             return self._send_json(200, topology)
+
+        # -------------------------------------------------------------
+        # 7B. REST APIS: WIRETAP & CHANNEL SNOOPING
+        # -------------------------------------------------------------
+        if clean_path.startswith("/api/channels/") and clean_path.endswith("/snapshot"):
+            parts = clean_path.split("/")
+            # Path layout: /api/channels/<channel_id>/snapshot
+            if len(parts) >= 5:
+                channel_id = parts[3]
+                chain_def = self.manager.current_chain_def
+                backend = self.manager.backend or chain_def.get("backend", "shm")
+                target_path = Path(f"/tmp/proxy_shm_{channel_id}.dat") if backend == "shm" else (
+                    Path(f"/tmp/proxy_file_{channel_id}") if backend == "file" else Path(channel_id)
+                )
+                params = parse_qs(request.query)
+                count = int(params.get("count", [10])[0])
+                snapshot = self.wiretap_mgr.read_snapshot(backend, target_path, count=count)
+                snapshot["channel"] = channel_id
+                return self._send_json(200, snapshot)
+
+        if clean_path.startswith("/api/channels/") and clean_path.endswith("/stream"):
+            parts = clean_path.split("/")
+            if len(parts) >= 5:
+                channel_id = parts[3]
+                chain_def = self.manager.current_chain_def
+                backend = self.manager.backend or chain_def.get("backend", "shm")
+                supported, reason = self.wiretap_mgr.get_channel_support(backend)
+
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "keep-alive")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+
+                if not supported:
+                    unsupported_payload = json.dumps({
+                        "channel": channel_id,
+                        "supported": False,
+                        "backend": backend,
+                        "reason": reason,
+                    })
+                    self.wfile.write(f"event: status\ndata: {unsupported_payload}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                    return
+
+                target_path = Path(f"/tmp/proxy_shm_{channel_id}.dat") if backend == "shm" else Path(f"/tmp/proxy_file_{channel_id}")
+                snooper = self.wiretap_mgr.get_shm_snooper(target_path) if backend == "shm" else self.wiretap_mgr.get_file_snooper(target_path)
+
+                # Send initial status event
+                init_payload = json.dumps({
+                    "channel": channel_id,
+                    "supported": True,
+                    "backend": backend,
+                    "target": str(target_path),
+                })
+                self.wfile.write(f"event: status\ndata: {init_payload}\n\n".encode("utf-8"))
+                self.wfile.flush()
+
+                params = parse_qs(request.query)
+                rate_hz = float(params.get("rate", [5.0])[0])
+                sleep_interval = max(0.05, 1.0 / max(1.0, min(rate_hz, 20.0)))
+
+                try:
+                    while True:
+                        new_msgs = snooper.read_available(max_messages=5)
+                        for m in new_msgs:
+                            m["channel"] = channel_id
+                            data_line = json.dumps(m)
+                            self.wfile.write(f"data: {data_line}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+                        time.sleep(sleep_interval)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
 
         # -------------------------------------------------------------
         # 8. REST APIS: INTERACTIVE SIMULATION
@@ -825,6 +904,18 @@ class FrontendStudioHandler(http.server.SimpleHTTPRequestHandler):
 
         self.send_response(404)
         self.end_headers()
+
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except (ConnectionResetError, BrokenPipeError):
+            self.close_connection = True
+
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError):
+            pass
 
     def log_message(self, format, *args):
         pass  # Suppress HTTP spam

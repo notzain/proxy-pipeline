@@ -269,7 +269,10 @@ def run_pipeline(args: argparse.Namespace) -> int:
         # Publish topology if telemetry configured
         if collector_url:
             try:
-                topology_doc = project_chain_topology(chain_def, chain_path.stem)
+                # Ensure chain_def reflects the active running backend override
+                chain_def_with_backend = dict(chain_def)
+                chain_def_with_backend["backend"] = backend
+                topology_doc = project_chain_topology(chain_def_with_backend, chain_path.stem)
                 publish_topology(collector_url, topology_doc)
             except Exception as ex:
                 warn(f"Could not publish chain topology: {ex}")
