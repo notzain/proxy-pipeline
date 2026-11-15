@@ -8,7 +8,7 @@ Distributed, multi-process message pipelines are notoriously difficult to observ
 
 The Proxy system addresses this with a comprehensive **Python and Web-based Control Plane**:
 1. **Unified Developer & Operations CLI (`proxyctl`)**: Authoritative command-line interface providing `run`, `validate`, `inspect`, `studio`, `top`, and `benchmark` subcommands.
-2. **Unified Web Studio & Control Plane Runner (`tools/studio/frontend_runner.py`)**: Authoritative landing portal (`http://localhost:8080/`), persistent background service, DAG visual builder (`/builder/`), simulation visualizer (`/dashboard/`), and real-time telemetry dashboard (`/telemetry/`).
+2. **Unified Web Studio & Control Plane Runner (`tools/studio/frontend_runner.py`)**: Authoritative landing portal (`http://localhost:8080/`), persistent background service, DAG visual builder (`/builder/`), simulation visualizer (`/dashboard/`), and real-time telemetry dashboard (`/telemetry/`). Features a responsive Control Deck with staged pipeline topology preview, decoupled backend transport overrides, and dedicated `pcaps/` capture integration.
 3. **Interactive Step-Wise Simulation Coordinator (`tools/proxy_runner/coordinator.py`)**: Multi-process socket hold interception, multi-trace fan-out aggregation, and dynamic payload generator injection.
 4. **Real-Time StatsD Ingestion & Telemetry Aggregator (`tools/telemetry/collector.py` & embedded collector)**: Collects metrics over UDP port 8125 with lock-free hot path recording, namespace filtering, and dynamic SVG DAG projection.
 5. **Headless Multi-Process Pipeline Supervisor (`proxyctl run` & `tools/proxy_runner/server.py`)**: Focused exclusively on process spawning, isolated handler JSON generation, process-group signal routing, and CI trace assertions.
@@ -119,7 +119,11 @@ flowchart LR
 - **Dedicated Headless Supervisor**: Refocused strictly on process lifecycle management, environment resolution, and process-group signal delivery (`os.killpg(pid, SIGINT)`). Stripped of web server hosting to prevent connection drops on chain restarts.
 - **Topology Resolution**: Automatically resolves handler binary targets across backends (`file`, `socket`, `uds`, `shm`, `sim`, `vendor`) and generates isolated temporary configuration files.
 - **Trace Assertion & CI Verification**: Captures normalized execution traces (`--trace`) and asserts identity against golden baselines (`--assert-trace`), failing with exact line and column locations if divergence occurs.
-- **Decoupled Web Studio Integration**: Managed seamlessly in the background by `tools/studio/frontend_runner.py` via REST endpoints (`/api/runner/start`, `/api/runner/stop`, `/api/runner/status`).
+- **Decoupled Web Studio Integration**: Managed seamlessly in the background by `tools/studio/frontend_runner.py` via REST endpoints (`/api/runner/start`, `/api/runner/stop`, `/api/runner/status`, `/api/runner/chains`, `/api/runner/pcaps`).
+  - **Topology Projection**: `/api/runner/chains` exposes resolved topology nodes and edges for every chain in `chains/`.
+  - **Staged Pipeline Preview**: Control Deck renders an inline topology preview grouping handlers into topological stages with clean flow connectors, supporting splits and merges without visual distortion.
+  - **Decoupled Backend Overrides**: Operators can freely override the transport backend without the selection snapping back to the chain's default.
+  - **Dedicated PCAP Directory (`pcaps/`)**: The Control Deck scans `pcaps/` for packet capture fixtures, showing the PCAP selector only when the `sim` backend is active and hiding it without layout jitter.
 - **Telemetry Auto-Injection**: Injects `PROXY_TELEMETRY_HOST` / `PROXY_TELEMETRY_PORT` and explicit `telemetry.prefix` blocks into generated handler configs so every spawned process streams metrics directly to the local StatsD collector.
 
 ---

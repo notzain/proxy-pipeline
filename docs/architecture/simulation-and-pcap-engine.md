@@ -77,7 +77,7 @@ classDiagram
 
 ## 3. Native PCAP Binary Wire Parsing
 
-`PcapReader` reads classical 24-byte PCAP file headers and 16-byte packet records, stripping the Ethernet, IPv4, and UDP link framing to deliver clean application payloads:
+`PcapReader` reads classical 24-byte PCAP file headers and 16-byte packet records, stripping the Ethernet, IPv4, and UDP link framing to deliver clean application payloads. Capture fixtures are stored in the dedicated root `pcaps/` folder (such as `pcaps/sample_orders.pcap`) and auto-discovered by the studio control plane:
 
 ```mermaid
 flowchart LR
