@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Proxy :: Interactive Simulation &amp; Trace Dashboard</title>
+  <title>Proxy Simulation Visualizer</title>
   <link rel="stylesheet" href="css/dashboard.css?v=8">
   <script src="vendor/petite-vue.iife.js?v=7"></script>
 </head>
 <body v-scope @vue:mounted="init()">
 
-  <!-- Top Header Navigation & Mode-Specific Controls -->
+  <!-- Header & Controls -->
   <header>
     <div class="brand">
       <div class="workspace-dropdown">
@@ -23,21 +23,21 @@
             <span class="item-icon">🏠</span>
             <div class="item-text">
               <span class="item-title">Control Plane</span>
-              <span class="item-desc">Portal &amp; chain supervisor</span>
+              <span class="item-desc">Portal &amp; chain runner</span>
             </div>
           </a>
           <a href="/builder/" class="workspace-item">
             <span class="item-icon">🎨</span>
             <div class="item-text">
               <span class="item-title">Visual Builder</span>
-              <span class="item-desc">DAG pipeline composer &amp; schemas</span>
+              <span class="item-desc">DAG pipeline composer</span>
             </div>
           </a>
           <a href="/dashboard/" class="workspace-item active">
             <span class="item-icon">🔍</span>
             <div class="item-text">
               <span class="item-title">Simulation Visualizer</span>
-              <span class="item-desc">Packet queue, stepping &amp; traces</span>
+              <span class="item-desc">Packet queue &amp; traces</span>
             </div>
             <span class="item-active-check">✓</span>
           </a>
@@ -45,7 +45,7 @@
             <span class="item-icon">📊</span>
             <div class="item-text">
               <span class="item-title">Live Telemetry</span>
-              <span class="item-desc">StatsD rates, latencies &amp; topology</span>
+              <span class="item-desc">Rates, latency &amp; topology</span>
             </div>
           </a>
         </div>
@@ -68,70 +68,70 @@
     </div>
 
     <div class="controls">
-      <!-- REAL-TIME SIMULATION CONTROLS -->
+      <!-- Real-time Controls -->
       <div v-if="mode === 'realtime'" style="display: contents;">
         <button class="primary"
                 @click="stepForward()"
                 :disabled="!state.inFlight && !state.hasPendingQueue && state.currentPacketIdx >= state.packetCount"
-                title="Step forward through handlers or auto-load the next packet"
-                aria-label="Step forward through the simulation">
+                title="Step forward or load next packet"
+                aria-label="Step forward">
           <span class="btn-icon">⏭</span>
           <span class="btn-text">Step</span>
         </button>
-        <button @click="togglePlay()" title="Automatically load and step packets through the chain"
+        <button @click="togglePlay()" title="Auto-step packets through chain"
                 :aria-label="isPlaying ? 'Pause simulation' : 'Play simulation'">
           <span class="btn-icon">{{ isPlaying ? "⏸" : "▶" }}</span>
           <span class="btn-text">{{ isPlaying ? "Pause" : "Play" }}</span>
         </button>
-        <button @click="resetSim()" title="Reset simulation state and return to Packet #1" aria-label="Reset simulation">
+        <button @click="resetSim()" title="Reset simulation" aria-label="Reset simulation">
           <span class="btn-icon">↺</span>
           <span class="btn-text">Reset</span>
         </button>
         <button @click="exportTrace()"
                 :disabled="state.events.length === 0"
                 style="color: var(--success);"
-                title="Download deterministic export.trace.json" aria-label="Export execution trace">
+                title="Export trace JSON" aria-label="Export execution trace">
           <span class="btn-icon">💾</span>
           <span class="btn-text">Export</span>
         </button>
         <button @click="switchToTraceModeFromLive()"
                 :disabled="state.events.length === 0"
                 style="color: #c084fc;"
-                title="Inspect current execution trace in Trace Simulation Mode (step forwards & backwards)"
+                title="Inspect execution in trace mode"
                 aria-label="Inspect execution trace">
           <span class="btn-icon">🔍</span>
           <span class="btn-text">Trace</span>
         </button>
       </div>
 
-      <!-- TRACE SIMULATION CONTROLS -->
+      <!-- Trace Controls -->
       <div v-else style="display: contents;">
         <button @click="stepBack()"
                 :disabled="traceStepIdx <= 0"
-                title="Step backward one event in the execution trace (Left Arrow)" aria-label="Step backward in trace">
+                title="Step back (Left Arrow)" aria-label="Step backward">
           <span class="btn-icon">⏮</span>
           <span class="btn-text">Back</span>
         </button>
         <button class="primary"
                 @click="stepForward()"
                 :disabled="traceStepIdx >= traceAllEvents.length"
-                title="Step forward one event in the execution trace (Right Arrow)" aria-label="Step forward in trace">
+                title="Step forward (Right Arrow)" aria-label="Step forward">
           <span class="btn-icon">⏭</span>
           <span class="btn-text">Step</span>
         </button>
-        <button @click="togglePlay()" title="Replay trace events automatically (Space)"
-                :aria-label="isPlaying ? 'Pause trace replay' : 'Play trace replay'">
+        <button @click="togglePlay()" title="Replay trace (Space)"
+                :aria-label="isPlaying ? 'Pause replay' : 'Play replay'">
           <span class="btn-icon">{{ isPlaying ? "⏸" : "▶" }}</span>
           <span class="btn-text">{{ isPlaying ? "Pause" : "Play" }}</span>
         </button>
-        <button @click="resetSim()" title="Rewind to the start of the trace (R)" aria-label="Rewind trace">
+        <button @click="resetSim()" title="Rewind trace (R)" aria-label="Rewind trace">
           <span class="btn-icon">↺</span>
           <span class="btn-text">Rewind</span>
         </button>
         <button v-if="realtimeAvailable"
                 @click="returnToRealtimeMode()"
                 style="color: var(--success);"
-                title="Return to live Real-Time Simulation" aria-label="Return to live simulation">
+                title="Return to real-time simulation" aria-label="Return to live simulation">
           <span class="btn-icon">🟢</span>
           <span class="btn-text">Live</span>
         </button>
@@ -140,12 +140,12 @@
       <input type="file" id="trace-file-input" accept=".json" style="display: none;" @change="handleTraceFile($event)">
       <button onclick="document.getElementById('trace-file-input').click()"
               style="color: var(--accent);"
-              title="Load an export.trace.json file into Trace Simulation Mode" aria-label="Load execution trace">
+              title="Load trace JSON file" aria-label="Load execution trace">
         <span class="btn-icon">📂</span>
         <span class="btn-text">Load</span>
       </button>
 
-      <div class="speed-ctrl" title="Step playback speed">
+      <div class="speed-ctrl" title="Playback speed">
         <span class="speed-label">⚡</span>
         <input type="range" min="0.2" max="3.0" step="0.2" :value="(stepInterval / 1000).toFixed(1)" @input="updateSpeed($event.target.value)">
         <span class="speed-val">{{ (stepInterval / 1000).toFixed(1) }}s</span>
@@ -153,9 +153,9 @@
     </div>
   </header>
 
-  <!-- 3-Column Main Stage -->
+  <!-- Main View -->
   <main id="main-stage">
-    <!-- Left Column: PCAP Packets Queue -->
+    <!-- Left Column: Packets Queue -->
     <div class="panel panel-left" id="panel-left">
       <div class="panel-header">
         <div v-if="mode === 'trace'" style="display: contents;">
@@ -188,7 +188,7 @@
           <span class="v" v-if="!state.selectedPacket.batchCount || state.selectedPacket.batchCount <= 1">{{ state.selectedPacket.size }} bytes</span>
         </div>
         <div class="meta-grid" v-else>
-          <span class="k">Status:</span><span class="v" style="color: var(--text-muted);">Select any packet to inspect</span>
+          <span class="k">Status:</span><span class="v" style="color: var(--text-muted);">Select a packet to inspect</span>
         </div>
         <div class="inspector-title" style="margin-top: 4px;">
           <span>Payload Content</span>
@@ -207,9 +207,9 @@
         <div v-if="!state.packets || state.packets.length === 0" style="padding: 20px 14px; font-size: 12px; color: var(--text-muted); text-align: center; line-height: 1.5;">
           <div v-if="mode === 'trace'">
             <div style="font-size: 20px; margin-bottom: 8px;">📜</div>
-            <strong style="color: #c084fc;">Trace Simulation Active</strong><br>
+            <strong style="color: #c084fc;">Trace Active</strong><br>
             <span style="font-size: 11px;">Loaded {{ traceAllEvents.length }} events from {{ state.pcap }}.</span><br><br>
-            Use <strong>⏮ Step Back</strong> and <strong>⏭ Step Forward</strong> or click any event on the right to step through the trace.
+            Use <strong>⏮ Back</strong> and <strong>⏭ Step</strong> or click an event to step through the trace.
           </div>
           <div v-else>
             <div v-if="!state.chain.handlers || state.chain.handlers.length === 0">
@@ -220,16 +220,16 @@
             <div v-else-if="state.chain.handlers.some(handler => handler.role === 'generator')">
               <div style="font-size: 20px; margin-bottom: 8px;">⚡</div>
               <strong style="color: var(--accent);">Waiting for generated messages</strong><br>
-              Click <strong>⚡ Trigger Emit</strong> on a generator node or use the Play control.
+              Click <strong>⚡ Trigger Emit</strong> on a generator node or press Play.
             </div>
             <div v-else>
               <strong style="color: var(--accent);">No packets loaded</strong><br>
-              Start with a PCAP input or send traffic to a configured ingress handler, then step the pipeline.
+              Start with a PCAP input or send traffic to an ingress handler.
             </div>
           </div>
         </div>
 
-        <!-- Rendered PCAP Queue Items (Pre-grouped displayQueue from backend) -->
+        <!-- Rendered PCAP Queue Items -->
         <div v-else style="display: contents;">
           <div v-for="item in state.displayQueue" :key="item.key" style="display: contents;">
             <!-- Batch Group Card -->
@@ -299,12 +299,12 @@
     <!-- Left Splitter Resizer -->
     <div class="resizer" id="resizer-left" title="Drag to resize PCAP Queue panel"></div>
 
-    <!-- Center Column: Stats, Canvas DAG, and Node Inspector -->
+    <!-- Center Column: Stats, Canvas, Inspector -->
     <div class="center-viewport" id="center-viewport">
-      <!-- 4 Stats Cards -->
+      <!-- Stats Cards -->
       <div class="stats-row">
         <div class="stat-card">
-          <div class="label">{{ mode === 'trace' ? 'Trace Progress' : 'PCAP Packets' }}</div>
+          <div class="label">{{ mode === 'trace' ? 'Trace Progress' : 'Packets' }}</div>
           <div class="val">
             {{ mode === 'trace' ? (traceStepIdx + ' / ' + traceAllEvents.length) : (state.currentPacketIdx + ' / ' + state.packetCount) }}
           </div>
@@ -318,7 +318,7 @@
           <div class="val" style="color: var(--success);">{{ state.stats.delivered }}</div>
         </div>
         <div class="stat-card">
-          <div class="label">Dropped by Handler</div>
+          <div class="label">Dropped</div>
           <div class="val" style="color: var(--danger);">{{ state.stats.dropped }}</div>
         </div>
         <div class="stat-card">
@@ -331,19 +331,19 @@
       <div class="canvas-container" id="canvas-container">
         <canvas id="sim-canvas"></canvas>
 
-        <!-- Canvas Floating Controls (Zoom / Pan Reset) -->
+        <!-- Canvas Controls -->
         <div class="canvas-controls">
           <button @click="canvasRenderer.zoomIn()" title="Zoom In" aria-label="Zoom in">+</button>
           <button @click="canvasRenderer.zoomOut()" title="Zoom Out" aria-label="Zoom out">-</button>
-          <button @click="canvasRenderer.resetView()" title="Fit / Reset View" aria-label="Fit pipeline view">⌂</button>
+          <button @click="canvasRenderer.resetView()" title="Fit View" aria-label="Fit pipeline view">⌂</button>
         </div>
       </div>
 
-      <!-- Clickable Handler Node Inspector with Config & Logs Tabs -->
+      <!-- Handler Node Inspector -->
       <div class="node-inspector-pane" :class="{ active: !!state.selectedNode }">
         <div class="node-header">
           <div style="display: flex; align-items: center; gap: 8px;">
-            <span>🔍 {{ state.selectedNode ? 'Node: ' + state.selectedNode.name : 'Handler Node Inspector (Click any node above)' }}</span>
+            <span>🔍 {{ state.selectedNode ? 'Node: ' + state.selectedNode.name : 'Handler Inspector (click node above)' }}</span>
             <span v-if="state.selectedNode && state.selectedNode.role" class="role-badge" :class="'role-' + state.selectedNode.role">
               {{ state.selectedNode.role.replace('external_', '') }}
             </span>
@@ -396,7 +396,7 @@
         </div>
 
         <div v-else style="font-size: 12px; color: var(--text-muted); padding: 8px 0;">
-          Click any handler node in the topology canvas above to inspect its channel bindings, configuration, or execution logs.
+          Select a handler node to view its configuration, channels, and logs.
         </div>
       </div>
     </div>
@@ -404,7 +404,7 @@
     <!-- Right Splitter Resizer -->
     <div class="resizer" id="resizer-right" title="Drag to resize Execution Trace panel"></div>
 
-    <!-- Right Column: Execution Trace Panel & Step Outcome Inspector -->
+    <!-- Right Column: Execution Trace -->
     <div class="panel panel-right" id="panel-right">
       <div class="panel-header">
         <span>Execution Trace ({{ mode === 'trace' ? traceAllEvents.length : state.events.length }})</span>
@@ -413,7 +413,7 @@
         </span>
       </div>
 
-      <!-- Step / MessageResult Inspector -->
+      <!-- Step Inspector -->
       <div class="inspector-box">
         <div class="inspector-title">
           <span>STEP INSPECTOR</span>
@@ -448,7 +448,7 @@
         <div class="meta-grid" v-else>
           <span class="k">Status:</span>
           <span class="v" style="color: var(--text-muted);">
-            {{ mode === 'trace' ? 'Click Step Forward to step through the trace' : 'Click Load Next Packet then Step Forward' }}
+            {{ mode === 'trace' ? 'Step forward to inspect trace events' : 'Load and step packets to inspect execution' }}
           </span>
         </div>
         <div class="inspector-title" style="margin-top: 4px;">Message Payload</div>
@@ -556,17 +556,17 @@
     <div class="modal-dialog" @click.stop>
       <div class="modal-header">
         <span class="modal-title">
-          <span>⚡ Emit Custom Generator Payload</span>
+          <span>⚡ Emit Custom Payload</span>
           <span style="font-size: 11px; font-weight: 500; color: #38bdf8; background: rgba(56,189,248,0.15); padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(56,189,248,0.3);">
             {{ payloadModalNode?.name }}
           </span>
         </span>
-        <button class="modal-close-btn" @click="closeCustomPayloadModal()" title="Close (Esc)" aria-label="Close custom payload dialog">✕</button>
+        <button class="modal-close-btn" @click="closeCustomPayloadModal()" title="Close (Esc)" aria-label="Close dialog">✕</button>
       </div>
 
       <div class="modal-body">
         <div style="font-size: 11px; color: var(--text-muted); display: flex; justify-content: space-between; align-items: center;">
-          <span>Target Output Channel: <strong>{{ payloadModalNode?.output_channel || payloadModalNode?.config?.['dummy.channel'] || 'default' }}</strong></span>
+          <span>Channel: <strong>{{ payloadModalNode?.output_channel || payloadModalNode?.config?.['dummy.channel'] || 'default' }}</strong></span>
           <span>Shortcut: <kbd style="background: #1e293b; padding: 1px 4px; border-radius: 3px; font-size: 10px; border: 1px solid #334155;">Ctrl+Enter</kbd></span>
         </div>
 
@@ -575,15 +575,15 @@
                   @keydown.meta.enter="submitCustomPayload()"
                   @keydown.esc="closeCustomPayloadModal()"
                   rows="7"
-                  placeholder="Enter custom dynamic payload (XML, JSON, raw text)..."
+                  placeholder="Enter payload (XML, JSON, text)..."
                   style="width: 100%; box-sizing: border-box; background: #090d16; color: #f1f5f9; border: 1px solid #334155; border-radius: 6px; padding: 8px 10px; font-family: monospace; font-size: 12px; line-height: 1.4; resize: vertical; outline: none;"></textarea>
       </div>
 
       <div class="modal-footer">
         <button @click="resetPayloadModalToDefault()"
-                title="Reset input to handler's configured default message"
+                title="Reset to default message"
                 style="margin-right: auto; background: transparent; border: 1px solid #334155; color: var(--text-muted); font-size: 11px; padding: 6px 10px; border-radius: 4px; cursor: pointer;">
-          ↺ Reset Default
+          ↺ Default
         </button>
         <button @click="closeCustomPayloadModal()"
                 style="background: transparent; border: 1px solid #334155; color: var(--text); font-size: 11px; padding: 6px 12px; border-radius: 4px; cursor: pointer;">
@@ -592,7 +592,7 @@
         <button class="primary"
                 @click="submitCustomPayload()"
                 style="background: #0284c7; color: white; border: none; font-size: 11px; font-weight: 600; padding: 6px 14px; border-radius: 4px; cursor: pointer; display: flex; align-items: center; gap: 4px;">
-          <span>⚡ Emit Custom</span>
+          <span>⚡ Emit</span>
         </button>
       </div>
     </div>

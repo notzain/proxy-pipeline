@@ -248,7 +248,7 @@
     </style>
 </head>
 <body class="min-h-screen flex flex-col" style="background: var(--background); margin: 0; padding: 0;">
-    <!-- Unified Top Header Navigation -->
+    <!-- Top Navigation Header -->
     <header style="height: 52px; background: #0f172a; border-bottom: 1px solid #334155; padding: 0 16px; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; box-sizing: border-box; width: 100%;">
         <div style="display: flex; align-items: center; gap: 12px;">
             <div class="workspace-dropdown">
@@ -262,35 +262,35 @@
                         <span class="item-icon">🏠</span>
                         <div class="item-text">
                             <span class="item-title">Control Plane</span>
-                            <span class="item-desc">Portal &amp; chain supervisor</span>
+                            <span class="item-desc">Portal &amp; chain runner</span>
                         </div>
                     </a>
                     <a href="/builder/" class="workspace-item">
                         <span class="item-icon">🎨</span>
                         <div class="item-text">
                             <span class="item-title">Visual Builder</span>
-                            <span class="item-desc">DAG pipeline composer &amp; schemas</span>
+                            <span class="item-desc">DAG pipeline composer</span>
                         </div>
                     </a>
                     <a href="/dashboard/" class="workspace-item">
                         <span class="item-icon">🔍</span>
                         <div class="item-text">
                             <span class="item-title">Simulation Visualizer</span>
-                            <span class="item-desc">Packet queue, stepping &amp; traces</span>
+                            <span class="item-desc">Packet queue &amp; traces</span>
                         </div>
                     </a>
                     <a href="/telemetry/" class="workspace-item active">
                         <span class="item-icon">📊</span>
                         <div class="item-text">
                             <span class="item-title">Live Telemetry</span>
-                            <span class="item-desc">StatsD rates, latencies &amp; topology</span>
+                            <span class="item-desc">Rates, latency &amp; topology</span>
                         </div>
                         <span class="item-active-check">✓</span>
                     </a>
                 </div>
             </div>
             <div class="telemetry-brand-title" style="font-size: 15px; font-weight: 700; letter-spacing: 0.5px; color: #f8fafc; display: flex; align-items: center; gap: 8px;">
-                <span>Proxy Pipeline Telemetry</span>
+                <span>Proxy Telemetry</span>
             </div>
         </div>
 
@@ -397,17 +397,17 @@
             </div>
         </div>
 
-        <!-- Global Real-time Throughput Activity -->
+        <!-- Pipeline Throughput -->
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-4">
             <div class="flex items-center justify-between">
                 <div>
-                    <h2 class="text-sm font-semibold uppercase tracking-wider text-[var(--foreground)]">Global Pipeline Throughput Activity</h2>
-                    <p class="text-xs text-[var(--muted)] mt-0.5">Rolling 30-second source ingress message rate</p>
+                    <h2 class="text-sm font-semibold uppercase tracking-wider text-[var(--foreground)]">Pipeline Throughput</h2>
+                    <p class="text-xs text-[var(--muted)] mt-0.5">Rolling 30-second ingress message rate</p>
                 </div>
                 <span class="text-xs font-mono text-[var(--primary)]" id="current-rate-label">Rate: 0 msg/s</span>
             </div>
             <div class="bg-slate-950/40 rounded-lg border border-[var(--border)] overflow-hidden">
-                <svg id="throughput-chart" class="throughput-chart" role="img" aria-label="Source ingress message rate over the last 30 seconds"></svg>
+                <svg id="throughput-chart" class="throughput-chart" role="img" aria-label="Ingress rate over last 30 seconds"></svg>
             </div>
             <div class="flex justify-between text-xs text-[var(--muted)] font-mono pt-1">
                 <span>-30s</span>
@@ -420,12 +420,12 @@
         <div class="space-y-4">
             <div class="flex items-center justify-between border-b border-[var(--border)] pb-2">
                 <div class="flex items-center gap-2" id="namespace-tabs">
-                    <!-- Tab buttons injected here e.g. [All Namespaces] [network_ingress] [xml_validator] [network_egress] -->
+                    <!-- Tab buttons injected here -->
                     <button class="px-4 py-2 text-xs font-semibold rounded-lg bg-sky-500 text-slate-950 shadow-sm" data-tab="all">
                         All Namespaces
                     </button>
                 </div>
-                <span class="text-xs text-[var(--muted)] font-mono" id="namespace-count-label">0 Namespaces Detected</span>
+                <span class="text-xs text-[var(--muted)] font-mono" id="namespace-count-label">0 Namespaces</span>
             </div>
 
             <!-- Tab Content Pane -->
@@ -434,11 +434,11 @@
             </div>
         </div>
 
-        <!-- Raw Metric Registry Table -->
+        <!-- Metrics Table -->
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-[var(--border)] flex justify-between items-center">
-                <h3 class="text-sm font-semibold text-[var(--foreground)]">Registered Metrics (Current Namespace View)</h3>
-                <span class="text-xs text-[var(--muted)] font-mono">Prometheus / StatsD Registry</span>
+                <h3 class="text-sm font-semibold text-[var(--foreground)]">Metrics</h3>
+                <span class="text-xs text-[var(--muted)] font-mono">Prometheus / StatsD</span>
             </div>
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-sm font-mono">

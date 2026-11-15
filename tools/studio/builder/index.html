@@ -12,7 +12,7 @@
 
 <body v-scope>
 
-  <!-- Top Header Navigation -->
+  <!-- Header -->
   <header>
     <div class="brand">
       <div class="workspace-dropdown">
@@ -26,14 +26,14 @@
             <span class="item-icon">🏠</span>
             <div class="item-text">
               <span class="item-title">Control Plane</span>
-              <span class="item-desc">Portal &amp; chain supervisor</span>
+              <span class="item-desc">Portal &amp; chain runner</span>
             </div>
           </a>
           <a href="/builder/" class="workspace-item active">
             <span class="item-icon">🎨</span>
             <div class="item-text">
               <span class="item-title">Visual Builder</span>
-              <span class="item-desc">DAG pipeline composer &amp; schemas</span>
+              <span class="item-desc">DAG pipeline composer</span>
             </div>
             <span class="item-active-check">✓</span>
           </a>
@@ -41,20 +41,20 @@
             <span class="item-icon">🔍</span>
             <div class="item-text">
               <span class="item-title">Simulation Visualizer</span>
-              <span class="item-desc">Packet queue, stepping &amp; traces</span>
+              <span class="item-desc">Packet queue &amp; traces</span>
             </div>
           </a>
           <a href="/telemetry/" class="workspace-item">
             <span class="item-icon">📊</span>
             <div class="item-text">
               <span class="item-title">Live Telemetry</span>
-              <span class="item-desc">StatsD rates, latencies &amp; topology</span>
+              <span class="item-desc">Rates, latency &amp; topology</span>
             </div>
           </a>
         </div>
       </div>
       <div class="brand-title">
-        <span>Proxy Pipeline Studio</span>
+        <span>Proxy Studio</span>
       </div>
       <div class="chain-name-wrapper" title="Click to edit chain name">
         <input type="text"
@@ -71,21 +71,21 @@
     </div>
 
     <div class="header-actions">
-      <button @click="openExportModal()" title="Export chain definition as TOML or JSON" aria-label="Export chain">
+      <button @click="openExportModal()" title="Export chain definition (TOML/JSON)" aria-label="Export chain">
         <span class="btn-icon">📥</span>
         <span class="btn-text">Export</span>
       </button>
-      <button class="danger-outline" @click="resetChain()" title="Clear and reset chain canvas to blank state" aria-label="Reset chain">
+      <button class="danger-outline" @click="resetChain()" title="Reset canvas" aria-label="Reset chain">
         <span class="btn-icon">↺</span>
         <span class="btn-text">Reset</span>
       </button>
-      <button class="primary" @click="openSaveModal()" title="Save chain to working directory" aria-label="Save chain">
+      <button class="primary" @click="openSaveModal()" title="Save chain to disk" aria-label="Save chain">
         <span class="btn-icon">💾</span>
-        <span class="btn-text">Save Chain</span>
+        <span class="btn-text">Save</span>
       </button>
-      <button class="success" @click="runSimulation()" title="Launch chain in interactive simulation runner" aria-label="Run in simulation">
+      <button class="success" @click="runSimulation()" title="Run simulation" aria-label="Run in simulation">
         <span class="btn-icon">▶</span>
-        <span class="btn-text">Run in Simulation</span>
+        <span class="btn-text">Run</span>
       </button>
     </div>
   </header>
@@ -93,7 +93,7 @@
   <!-- Workspace Container -->
   <div class="workspace">
 
-    <!-- Left Sidebar: Handler Palette & Search -->
+    <!-- Left Sidebar: Handlers & Search -->
     <aside class="sidebar-palette">
       <div class="panel-header">
         <span>Handler Palette</span>
@@ -104,7 +104,7 @@
         <span class="search-icon">🔍</span>
         <input type="text"
                v-model="searchQuery"
-               placeholder="Filter handlers by name or role..."
+               placeholder="Filter handlers..."
                class="palette-search-input">
         <button v-if="searchQuery" @click="searchQuery = ''" class="search-clear-btn" title="Clear search" aria-label="Clear handler search">✕</button>
       </div>
@@ -148,12 +148,12 @@
       <div class="canvas-viewport" id="canvas-viewport">
         <div v-if="nodes.length === 0" class="canvas-empty-state">
           <strong>Start building your pipeline</strong>
-          <span>Choose a handler from the palette or add a generator to create a runnable example.</span>
+          <span>Choose a handler from the palette or add a generator.</span>
           <button type="button" class="primary" @click="createNodeFromSchema('dummy_send', 250, 150)">
-            Add a message generator
+            Add message generator
           </button>
         </div>
-        <!-- SVG Wire Overlay placed inside viewport so coordinates match node positions -->
+        <!-- SVG Wire Overlay -->
         <svg class="canvas-svg" id="canvas-svg"></svg>
 
         <!-- Rendered Handler Nodes -->
@@ -162,14 +162,14 @@
             :class="{ selected: selectedNodeId === node.id, 'has-errors': getNodeErrors(node).length > 0, 'has-warnings': getNodeErrors(node).length === 0 && getNodeWarnings(node).length > 0 }"
             :data-node-id="node.id" :style="{ transform: 'translate(' + node.x + 'px, ' + node.y + 'px)' }">
 
-            <!-- Node Header with Inline Rename, Badges, Collapse and Delete -->
+            <!-- Node Header -->
             <div class="node-header">
               <button class="node-collapse-btn" @click.stop="toggleNodeCollapse(node)"
-                :title="node.collapsed ? 'Expand node parameters' : 'Collapse node to sockets only'">
+                :title="node.collapsed ? 'Expand node' : 'Collapse node'">
                 {{ node.collapsed ? '▸' : '▾' }}
               </button>
               <input type="text" class="node-title-input" v-model="node.name" @input="validateChain()"
-                @mousedown.stop title="Click to rename handler instance">
+                @mousedown.stop title="Click to rename handler">
               <span class="role-badge"
                 :class="'role-' + ((schemas[node.type] && schemas[node.type].role) || 'processor')">
                 {{ ((schemas[node.type] && schemas[node.type].role) || 'processor').replace('external_', '') }}
@@ -177,7 +177,7 @@
               <button class="node-delete-btn" @click.stop="deleteNode(node.id)" title="Delete handler node" :aria-label="'Delete ' + node.name">✕</button>
             </div>
 
-            <!-- Node Body: Sockets & Embedded Configuration -->
+            <!-- Node Body: Sockets & Config -->
             <div class="node-body">
               <div class="node-subhead">
                 <span class="node-type-label">{{ node.type }}</span>
@@ -205,14 +205,14 @@
                 </div>
               </div>
 
-              <!-- Discrete Input / Output Sockets Row -->
+              <!-- Input / Output Sockets Row -->
               <div class="node-ports-row">
                 <!-- Input Ports (Left) -->
                 <div class="node-ports-left">
                   <div v-for="item in getNodeInputPorts(node)" :key="'in-' + item.portName + '-' + item.index" class="port-item">
                     <div class="port-socket" :class="{ connected: isPortLinked(node.id, 'input', item.portName, item.index) }" :data-node-id="node.id"
                       :data-port-name="item.portName" :data-port-index="item.index" data-port-type="input"
-                      title="Input socket (drag wire from an output port)"></div>
+                      title="Input socket"></div>
                     <span class="port-label" :title="isPortLinked(node.id, 'input', item.portName, item.index) ? 'Channel: ' + item.channel : 'Unconnected'">
                       {{ item.label }}
                     </span>
@@ -239,7 +239,7 @@
                     </span>
                     <div class="port-socket" :class="{ connected: isPortLinked(node.id, 'output', item.portName, item.index), 'reject-port': item.isReject }" :data-node-id="node.id"
                       :data-port-name="item.portName" :data-port-index="item.index" data-port-type="output"
-                      :title="item.isReject ? 'Reject / DLQ socket' : 'Output socket (drag wire to downstream input port)'"></div>
+                      :title="item.isReject ? 'Reject / DLQ socket' : 'Output socket'"></div>
                   </div>
                   <!-- Plus button for multi-output ports -->
                   <div v-for="(val, pName) in node.outputs" :key="'add-out-' + pName" style="display: flex; justify-content: flex-end;">
@@ -249,7 +249,7 @@
                 </div>
               </div>
 
-              <!-- Inline Parameters (Embedded Inside Node Card) -->
+              <!-- Parameters -->
               <div v-if="!node.collapsed && schemas[node.type] && schemas[node.type].parameters && Object.keys(schemas[node.type].parameters).length > 0"
                 class="node-params-section" @mousedown.stop>
                 <div class="node-params-title">Parameters</div>
@@ -260,7 +260,7 @@
                     </span>
                   </div>
 
-                  <!-- Complex Array or Object: Render Tier 1 Status Pill -->
+                  <!-- Complex Array or Object -->
                   <div v-if="pDef.type === 'array' || pDef.type === 'object'">
                     <button class="node-param-pill-btn" @click.stop="openParamDrawer(node, pKey, pDef)">
                       <span>⚙ {{ pDef.label || pKey }}</span>
@@ -292,23 +292,23 @@
 
       </div>
 
-      <!-- Canvas Floating Navigation Controls -->
+      <!-- Canvas Navigation Controls -->
       <div class="canvas-controls">
         <button @click="canvasInstance.zoomIn()" title="Zoom In" aria-label="Zoom in">+</button>
         <button @click="canvasInstance.zoomOut()" title="Zoom Out" aria-label="Zoom out">-</button>
-        <button @click="canvasInstance.resetZoom()" title="Reset Pan / Zoom" aria-label="Reset canvas view">⌂</button>
+        <button @click="canvasInstance.resetZoom()" title="Reset View" aria-label="Reset canvas view">⌂</button>
       </div>
 
-      <!-- Floating Diagnostics Toast & Popover in Canvas Corner -->
+      <!-- Diagnostics Toast in Canvas Corner -->
       <div class="floating-diagnostics">
         <button class="diag-pill-btn" :class="{ 'is-clean': validation.valid && validation.warnings.length === 0, 'has-warnings': validation.valid && validation.warnings.length > 0, 'has-issues': !validation.valid }"
-          @click="showDiagnosticsDrawer = !showDiagnosticsDrawer" title="Toggle pipeline diagnostics">
+          @click="showDiagnosticsDrawer = !showDiagnosticsDrawer" title="Toggle diagnostics">
           <span class="pill-dot">●</span>
-          <span class="pill-text">{{ !validation.valid ? validation.errors.length + ' Issues' : (validation.warnings.length > 0 ? validation.warnings.length + ' Warnings' : 'Pipeline Clean') }}</span>
+          <span class="pill-text">{{ !validation.valid ? validation.errors.length + ' Issues' : (validation.warnings.length > 0 ? validation.warnings.length + ' Warnings' : 'Clean') }}</span>
           <span class="pill-arrow">{{ showDiagnosticsDrawer ? '▾' : '▴' }}</span>
         </button>
 
-        <!-- Expanded Diagnostics Drawer -->
+        <!-- Diagnostics Drawer -->
         <div v-if="showDiagnosticsDrawer" class="diag-drawer">
           <div class="diag-drawer-header">
             <span>Diagnostics</span>
@@ -316,7 +316,7 @@
           </div>
           <div class="diag-drawer-body">
             <div v-if="validation.valid && validation.warnings.length === 0" class="diag-item diag-valid">
-              ✓ Pipeline topology and handler configurations are verified.
+              ✓ Pipeline verified.
             </div>
             <div v-for="(diag, idx) in formattedDiagnostics" :key="'diag-' + idx"
                  class="diag-item" :class="'diag-' + diag.type">
@@ -334,11 +334,11 @@
 
   </div>
 
-  <!-- Modal: Save Chain Prompt (With Backend Selector) -->
+  <!-- Modal: Save Chain Prompt -->
   <div v-if="showSaveModal" class="modal-backdrop" @click="closeSaveModal()">
     <div class="modal-dialog" @click.stop>
       <div class="modal-header">
-        <span class="modal-title">💾 Save Pipeline Chain</span>
+        <span class="modal-title">💾 Save Pipeline</span>
         <button class="modal-close-btn" @click="closeSaveModal()" aria-label="Close save dialog">✕</button>
       </div>
       <div class="modal-body">
@@ -350,19 +350,18 @@
           <label class="field-label">Filename (.toml)</label>
           <input type="text" v-model="saveFilename" placeholder="custom_chain.toml" :disabled="Boolean(currentChainPath)">
           <div v-if="currentChainPath" style="font-size: 10px; color: var(--text-muted);">
-            Saving this chain keeps its existing path.
+            Existing path will be kept.
           </div>
         </div>
         <div v-if="overwriteRequired" class="save-warning" role="alert">
           This will replace <strong>{{ currentChainPath || saveFilename }}</strong>.
           <label>
             <input type="checkbox" v-model="overwriteConfirmed">
-            I understand this existing chain will be overwritten.
+            Confirm overwrite.
           </label>
         </div>
         <div v-if="saveError" class="save-error" role="alert">
           {{ saveError }}
-          <span>Correct the problem or confirm overwrite, then retry.</span>
         </div>
         <div class="field-group" style="margin-bottom: 12px;">
           <label class="field-label">Transport Backend</label>
@@ -373,16 +372,13 @@
             <option value="uds">UDS (Unix Domain Socket)</option>
             <option value="sim">Sim (Interactive Simulation)</option>
           </select>
-          <div style="font-size: 10px; color: var(--text-muted); margin-top: 4px;">
-            Selects the IPC / transport fabric runtime for this pipeline.
-          </div>
         </div>
       </div>
       <div class="modal-footer">
         <button @click="closeSaveModal()" :disabled="saving">Cancel</button>
         <button class="primary" @click="confirmSaveToDisk()"
                 :disabled="saving || (overwriteRequired && !overwriteConfirmed)">
-          {{ saving ? 'Saving…' : 'Save to Disk' }}
+          {{ saving ? 'Saving…' : 'Save' }}
         </button>
       </div>
     </div>
@@ -392,26 +388,26 @@
   <div v-if="showExportModal" class="modal-backdrop" @click="closeExportModal()">
     <div class="modal-dialog" @click.stop style="max-width: 420px;">
       <div class="modal-header">
-        <span class="modal-title">📥 Export Chain Definition</span>
+        <span class="modal-title">📥 Export Chain</span>
         <button class="modal-close-btn" @click="closeExportModal()" aria-label="Close export dialog">✕</button>
       </div>
       <div class="modal-body">
         <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.4;">
-          Choose the export format for pipeline <strong>{{ chainName }}</strong>:
+          Export format for <strong>{{ chainName }}</strong>:
         </p>
         <div style="display: flex; gap: 10px;">
           <button class="export-choice-card" @click="exportToml(); closeExportModal();">
             <span style="font-size: 24px;">📄</span>
             <div style="text-align: left;">
-              <div style="font-weight: 700; color: #fff;">TOML Format</div>
-              <div style="font-size: 10px; color: var(--text-muted);">Standard proxy configuration (.toml)</div>
+              <div style="font-weight: 700; color: #fff;">TOML</div>
+              <div style="font-size: 10px; color: var(--text-muted);">Standard configuration (.toml)</div>
             </div>
           </button>
           <button class="export-choice-card" @click="exportJson(); closeExportModal();">
             <span style="font-size: 24px;">📋</span>
             <div style="text-align: left;">
-              <div style="font-weight: 700; color: #fff;">JSON Format</div>
-              <div style="font-size: 10px; color: var(--text-muted);">Structured pipeline schema object (.json)</div>
+              <div style="font-weight: 700; color: #fff;">JSON</div>
+              <div style="font-size: 10px; color: var(--text-muted);">Structured pipeline schema (.json)</div>
             </div>
           </button>
         </div>
@@ -422,7 +418,7 @@
     </div>
   </div>
 
-  <!-- Modal: Generated Chain Definition / Syntax Error Viewer -->
+  <!-- Modal: Chain Definition / Error Viewer -->
   <div v-if="showChainViewerModal" class="modal-backdrop" @click="closeChainViewer()">
     <div class="modal-dialog chain-viewer-dialog" @click.stop>
       <div class="modal-header">
@@ -434,7 +430,7 @@
       </div>
 
       <div class="modal-body" style="padding: 12px 16px; gap: 10px; display: flex; flex-direction: column; overflow: hidden; max-height: calc(85vh - 120px);">
-        <div v-if="runningSimulation" class="save-warning" role="status">Starting simulation with the current pipeline definition…</div>
+        <div v-if="runningSimulation" class="save-warning" role="status">Starting simulation…</div>
         <!-- Error Banner if failed -->
         <div v-if="chainViewerError" class="chain-viewer-error-banner">
           <span style="font-size: 16px;">❌</span>
@@ -445,8 +441,8 @@
         </div>
 
         <div style="display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--text-muted);">
-          <span>Generated Pipeline TOML ({{ chainViewerLines.length }} lines):</span>
-          <span v-if="chainViewerError" style="color: #f87171; font-weight: 600;">Highlighted error line indicated below</span>
+          <span>Generated TOML ({{ chainViewerLines.length }} lines):</span>
+          <span v-if="chainViewerError" style="color: #f87171; font-weight: 600;">Error line indicated below</span>
         </div>
 
         <!-- Code Editor with Line Numbers & Syntax Highlighting -->
@@ -595,7 +591,7 @@
 
       <div class="param-drawer-footer">
         <span style="font-size: 11px; color: var(--text-muted);">
-          Changes are bound automatically to pipeline node state.
+          Changes are saved to node state.
         </span>
         <button class="primary" @click="closeParamDrawer()">Done</button>
       </div>

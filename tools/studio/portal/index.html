@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Proxy :: Control Plane &amp; Studio Portal</title>
+  <title>Proxy Control Plane</title>
   <link rel="stylesheet" href="/portal/css/portal.css?v=5">
   <script src="/portal/vendor/petite-vue.iife.js"></script>
 </head>
 <body v-scope @vue:mounted="init()">
 
-  <!-- Sticky Top Navigation Header -->
+  <!-- Header -->
   <header class="portal-header">
     <div class="brand-section">
       <div class="workspace-dropdown">
@@ -23,7 +23,7 @@
             <span class="item-icon">🏠</span>
             <div class="item-text">
               <span class="item-title">Control Plane</span>
-              <span class="item-desc">Portal &amp; chain supervisor</span>
+              <span class="item-desc">Portal &amp; chain runner</span>
             </div>
             <span class="item-active-check">✓</span>
           </a>
@@ -31,31 +31,31 @@
             <span class="item-icon">🎨</span>
             <div class="item-text">
               <span class="item-title">Visual Builder</span>
-              <span class="item-desc">DAG pipeline composer &amp; schemas</span>
+              <span class="item-desc">DAG pipeline composer</span>
             </div>
           </a>
           <a href="/dashboard/" class="workspace-item">
             <span class="item-icon">🔍</span>
             <div class="item-text">
               <span class="item-title">Simulation Visualizer</span>
-              <span class="item-desc">Packet queue, stepping &amp; traces</span>
+              <span class="item-desc">Packet queue &amp; traces</span>
             </div>
           </a>
           <a href="/telemetry/" class="workspace-item">
             <span class="item-icon">📊</span>
             <div class="item-text">
               <span class="item-title">Live Telemetry</span>
-              <span class="item-desc">StatsD rates, latencies &amp; topology</span>
+              <span class="item-desc">Rates, latency &amp; topology</span>
             </div>
           </a>
         </div>
       </div>
-      <span class="brand-title">Proxy Web Studio</span>
-      <span class="brand-subtitle">Unified Pipeline Interface</span>
+      <span class="brand-title">Proxy Studio</span>
+      <span class="brand-subtitle">Pipeline Interface</span>
     </div>
 
     <div class="header-status-group">
-      <!-- Chain Runner Status Pill -->
+      <!-- Chain Runner Status -->
       <div class="status-pill" :title="'Process State: ' + status.state">
         <span class="dot" :class="{
           'dot-green': status.state === 'running',
@@ -69,7 +69,7 @@
         </span>
       </div>
 
-      <!-- Telemetry Listener Pill -->
+      <!-- Telemetry Listener -->
       <div class="status-pill" title="StatsD UDP Telemetry Collector">
         <span class="dot dot-green"></span>
         <span class="pill-text">Telemetry: <strong>UDP :8125</strong></span>
@@ -80,28 +80,27 @@
   <!-- Main Content -->
   <main class="portal-main">
 
-    <!-- Hero Overview -->
+    <!-- Overview -->
     <section class="hero-card">
       <div class="hero-text">
-        <h1>Proxy Pipeline Studio &amp; Control Plane</h1>
+        <h1>Proxy Control Plane</h1>
         <p>
-          Single unified runner for all front-end tools: compose DAG pipelines in the Visual Builder,
-          interactively step packet execution in the Simulator, and monitor real-time throughput and microsecond latencies
-          via StatsD telemetry.
+          Compose pipelines in the Visual Builder, step through execution in the
+          Simulator, and monitor throughput and latency with live telemetry.
         </p>
       </div>
     </section>
 
-    <ol class="workflow-steps" aria-label="Typical pipeline workflow">
-      <li><strong>Choose or build</strong><span>Select a chain here or create one in the Visual Builder.</span></li>
-      <li><strong>Run and inspect</strong><span>Start it to follow messages in the Simulator.</span></li>
-      <li><strong>Monitor</strong><span>Check throughput, latency, and topology in Live Telemetry.</span></li>
+    <ol class="workflow-steps" aria-label="Pipeline workflow">
+      <li><strong>Choose or build</strong><span>Select a chain or create one in the Builder.</span></li>
+      <li><strong>Run and inspect</strong><span>Start it and inspect messages in the Simulator.</span></li>
+      <li><strong>Monitor</strong><span>Track throughput, latency, and topology in Telemetry.</span></li>
     </ol>
 
-    <!-- Interactive Navigation Cards -->
+    <!-- Workspaces -->
     <section>
       <div class="section-title">
-        <span>Studio Workspaces</span>
+        <span>Workspaces</span>
       </div>
       <div class="modules-grid">
         <!-- Visual Builder Card -->
@@ -110,12 +109,11 @@
             <span class="module-badge badge-builder">DAG Studio</span>
             <h2>Visual Chain Builder</h2>
             <p>
-              Interactive drag-and-drop pipeline composer. Design topologies, configure handlers with
-              strongly-typed schema validation, link channels, and export TOML/JSON configurations.
+              Design topologies, configure handlers, link channels, and export TOML/JSON configs.
             </p>
           </div>
           <div class="module-card-footer">
-            <span class="hint">Port: Unified /builder</span>
+            <span class="hint">/builder</span>
             <a href="/builder/" class="btn-open">Open Builder →</a>
           </div>
         </div>
@@ -123,15 +121,14 @@
         <!-- Simulation Visualizer Card -->
         <div class="module-card">
           <div>
-            <span class="module-badge badge-sim">Real-time &amp; Trace</span>
+            <span class="module-badge badge-sim">Simulation &amp; Trace</span>
             <h2>Simulation Visualizer</h2>
             <p>
-              Step-by-step pipeline execution and trace debugger. Inspect packets in-flight, observe
-              hold sockets and fan-out branches, trigger burst generators, and export deterministic trace artifacts.
+              Step through message processing, observe branches, trigger generators, and inspect traces.
             </p>
           </div>
           <div class="module-card-footer">
-            <span class="hint">Port: Unified /dashboard</span>
+            <span class="hint">/dashboard</span>
             <a href="/dashboard/" class="btn-open">Open Visualizer →</a>
           </div>
         </div>
@@ -140,27 +137,26 @@
         <div class="module-card">
           <div>
             <span class="module-badge badge-telemetry">StatsD &amp; Topology</span>
-            <h2>Live Telemetry Dashboard</h2>
+            <h2>Live Telemetry</h2>
             <p>
-              Real-time pipeline monitoring and topology inspection. Track end-to-end throughput,
-              per-stage microsecond latency distributions, buffer utilization, and live DAG routes.
+              Monitor throughput, stage latencies, queue status, and pipeline routes in real time.
             </p>
           </div>
           <div class="module-card-footer">
-            <span class="hint">Port: Unified /telemetry</span>
+            <span class="hint">/telemetry</span>
             <a href="/telemetry/" class="btn-open">Open Telemetry →</a>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Chain Runner Control Deck -->
+    <!-- Chain Controls -->
     <section class="control-deck">
       <div class="control-deck-header">
         <div class="deck-title">
           <div>
-            <h2>Chain Runner Control Deck</h2>
-            <p>Launch, monitor, and gracefully terminate handler chains without restarting the web interface.</p>
+            <h2>Chain Controls</h2>
+            <p>Start, stop, and inspect running handler chains.</p>
           </div>
         </div>
 
@@ -168,19 +164,19 @@
           <button class="btn-action btn-start"
                   @click="startChain()"
                   :disabled="status.state === 'running' || actionLoading || !selectedChain || chainsLoading"
-                  title="Spawn chain_runner.py with selected chain and backend">
+                  title="Start selected chain">
             ▶ Start Chain
           </button>
           <button class="btn-action"
                   @click="editSelectedChain()"
                   :disabled="!selectedChain || chainsLoading"
-                  title="Open the selected chain in the visual builder">
-            ✎ Edit Selected Chain
+                  title="Open selected chain in the builder">
+            ✎ Edit Chain
           </button>
           <button class="btn-action btn-stop"
                   @click="stopChain()"
                   :disabled="status.state !== 'running' || actionLoading"
-                  title="Gracefully stop running chain via SIGINT">
+                  title="Stop running chain">
             ⏹ Stop Chain
           </button>
           <button class="btn-action btn-restart"
@@ -195,10 +191,10 @@
       <!-- Config & Backend Selectors -->
       <div class="control-form-grid">
         <div class="form-group">
-          <label for="chain-select">Select Chain Configuration</label>
+          <label for="chain-select">Chain Configuration</label>
           <select id="chain-select" class="form-select" v-model="selectedChain" @change="onChainSelected()" :disabled="status.state === 'running'">
-            <option v-if="chainsLoading" value="">Loading chain configurations…</option>
-            <option v-else-if="chains.length === 0" value="">No chain configurations found</option>
+            <option v-if="chainsLoading" value="">Loading chains…</option>
+            <option v-else-if="chains.length === 0" value="">No chains found</option>
             <option v-for="c in chains" :key="c.path" :value="c.path">
               {{ c.name }} ({{ c.handlersCount }} handlers, default {{ c.backend }})
             </option>
@@ -209,9 +205,9 @@
           <label for="backend-select">Transport Backend</label>
           <select id="backend-select" class="form-select" v-model="selectedBackend" @change="onBackendChanged()"
             :disabled="status.state === 'running'">
-            <option value="sim">sim (Simulation with hold sockets)</option>
-            <option value="socket">socket (UDP datagram transport)</option>
-            <option value="file">file (Filesystem directory transport)</option>
+            <option value="sim">sim (Simulation)</option>
+            <option value="socket">socket (UDP datagram)</option>
+            <option value="file">file (Filesystem directory)</option>
             <option value="uds">uds (Unix Domain Sockets)</option>
             <option value="shm">shm (Shared Memory Ring Buffer)</option>
           </select>
@@ -229,10 +225,10 @@
         </div>
       </div>
 
-      <!-- Compact Chain Topology Preview -->
+      <!-- Chain Topology Preview -->
       <div v-if="topologyStages.length > 0" class="chain-preview-card">
         <div class="chain-preview-header">
-          <span class="preview-title">Pipeline Topology Preview</span>
+          <span class="preview-title">Pipeline Topology</span>
           <span class="preview-meta">
             {{ activeTopology.nodes.length }} handlers &middot; {{ activeTopology.edges ? activeTopology.edges.length : 0 }}
             internal channels &middot; default backend: <code>{{ activeChainInfo?.backend || 'sim' }}</code>
@@ -272,14 +268,14 @@
         <div v-if="actionMessage">{{ actionMessage }}</div>
       </div>
       <div v-if="!chainsLoading && !chainsError && chains.length === 0" class="portal-feedback">
-        No chain configurations are available yet. Create one in the Visual Builder, then save it to the project.
+        No chain configurations available. Create one in the Visual Builder.
         <a href="/builder/" class="feedback-link">Open Visual Builder</a>
       </div>
       <div v-if="!pcapsLoading && !pcapsError && pcaps.length === 0" class="portal-hint">
-        No PCAP files found in pcaps/. Place .pcap files into the pcaps/ directory to select them here.
+        No PCAP files found in pcaps/.
       </div>
 
-      <!-- Live Runner Status Strip -->
+      <!-- Runner Status -->
       <div class="runner-status-strip">
         <div class="status-stat">
           <span class="stat-label">Supervisor State</span>
@@ -313,7 +309,7 @@
         </div>
       </div>
 
-      <!-- Live Terminal Output -->
+      <!-- Terminal Output -->
       <div class="terminal-card">
         <div class="terminal-header">
           <div class="terminal-title">
@@ -347,7 +343,7 @@
           :aria-labelledby="'terminal-tab-' + selectedTerminalTabIndex"
           @scroll="onTerminalScroll">
           <div v-if="logs.length === 0" style="color: var(--text-muted); font-style: italic;">
-            Waiting for chain runner process to start... Click 'Start Chain' to launch.
+            Waiting for chain runner to start... Click 'Start Chain' to launch.
           </div>
           <div v-else-if="filteredLogs.length === 0" class="terminal-empty-filter">
             No output for {{ selectedTerminalSource }}.
@@ -362,7 +358,7 @@
 
   <!-- Sticky Footer -->
   <footer class="portal-footer">
-    <span>Proxy High-Performance Trading Architecture &middot; Web Studio &amp; Control Plane</span>
+    <span>Proxy &middot; Web Studio</span>
   </footer>
 
   <script src="/studio/context.js?v=2"></script>
