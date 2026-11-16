@@ -16,7 +16,6 @@ struct TestRule {
 
 template <>
 struct Core::Serialization::TypeTraits<TestRule> {
-    static constexpr bool isReflected = true;
     static constexpr auto fields()
     {
         return std::make_tuple(

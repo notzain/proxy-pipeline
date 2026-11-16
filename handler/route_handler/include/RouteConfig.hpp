@@ -28,12 +28,12 @@ struct RouteRuleConfig {
     std::string type { "contains" };
     std::string pattern;
     std::string target;
-    std::string actionType { "forward" };
+    RouteActionType actionType { RouteActionType::Forward };
     std::string rejectReason;
     std::string expr;
     std::string script;
     std::string field;
-    std::string op { "==" };
+    FieldOperator op { FieldOperator::Equal };
     int rejectErrorCode { 400 };
     int numericValue { 0 };
     int times { 1 };
@@ -53,8 +53,9 @@ struct RouteRuleConfig {
 
     /**
      * @brief Constructs a RouteRuleConfig from the given prefix and configuration store.
+     * @return RouteRuleConfig, or std::nullopt if the rule configuration is malformed.
      */
-    static RouteRuleConfig fromPrefix(std::string_view ruleName,
+    static std::optional<RouteRuleConfig> fromPrefix(std::string_view ruleName,
         std::string_view prefix,
         const Core::Config::Configuration& config)
     {
@@ -64,10 +65,24 @@ struct RouteRuleConfig {
         rule.script = config.getOr<std::string>(fmt::format("{}{}", prefix, KeySuffixScript), "");
         rule.type = config.getOr<std::string>(fmt::format("{}{}", prefix, KeySuffixType), "contains");
         rule.field = config.getOr<std::string>(fmt::format("{}{}", prefix, KeySuffixField), "");
-        rule.op = config.getOr<std::string>(fmt::format("{}{}", prefix, KeySuffixOp), "==");
+
+        auto opStr = config.getOr<std::string>(fmt::format("{}{}", prefix, KeySuffixOp), "==");
+        auto parsedOp = Core::Serialization::toEnum<FieldOperator>(opStr);
+        if (!parsedOp) {
+            return std::nullopt;
+        }
+        rule.op = *parsedOp;
+
         rule.pattern = config.getOr<std::string>(fmt::format("{}{}", prefix, KeySuffixPattern), "");
         rule.target = config.getOr<std::string>(fmt::format("{}{}", prefix, KeySuffixTarget), "");
-        rule.actionType = config.getOr<std::string>(fmt::format("{}{}", prefix, KeySuffixAction), "forward");
+
+        auto actionStr = config.getOr<std::string>(fmt::format("{}{}", prefix, KeySuffixAction), "forward");
+        auto parsedAction = Core::Serialization::toEnum<RouteActionType>(actionStr);
+        if (!parsedAction) {
+            return std::nullopt;
+        }
+        rule.actionType = *parsedAction;
+
         rule.rejectReason = config.getOr<std::string>(fmt::format("{}{}", prefix, KeySuffixRejectReason), "Message rejected by route rule");
         rule.rejectErrorCode = config.getOr<int>(fmt::format("{}{}", prefix, KeySuffixRejectErrorCode), 400);
         rule.numericValue = config.getOr<int>(fmt::format("{}{}", prefix, KeySuffixValue), 0);
@@ -101,23 +116,11 @@ struct RouteRuleConfig {
             } else if (type == "client_port" || type == "port") {
                 condition = std::make_unique<PortCondition>(static_cast<std::uint16_t>(numericValue));
             } else if (type == "metadata_field" || type == "field") {
-                FieldOperator fieldOp = FieldOperator::Equal;
-                if (op == "!=")
-                    fieldOp = FieldOperator::NotEqual;
-                else if (op == "<")
-                    fieldOp = FieldOperator::LessThan;
-                else if (op == "<=")
-                    fieldOp = FieldOperator::LessThanOrEqual;
-                else if (op == ">")
-                    fieldOp = FieldOperator::GreaterThan;
-                else if (op == ">=")
-                    fieldOp = FieldOperator::GreaterThanOrEqual;
-
                 Core::Serialization::Ir::Value val = pattern.empty()
                     ? Core::Serialization::Ir::Value(numericValue)
                     : Core::Serialization::Ir::Value(pattern);
 
-                condition = std::make_unique<MetadataFieldCondition>(field, fieldOp, std::move(val));
+                condition = std::make_unique<MetadataFieldCondition>(field, op, std::move(val));
             } else if (type == "protocol") {
                 condition = std::make_unique<ProtocolCondition>(Backend::ProtocolId { static_cast<std::uint8_t>(numericValue) });
             } else if (type == "default" || type == "fallback") {
@@ -128,7 +131,7 @@ struct RouteRuleConfig {
             }
         }
 
-        RouteAction action = (actionType == "reject")
+        RouteAction action = (actionType == RouteActionType::Reject)
             ? RouteAction::reject(rejectReason, rejectErrorCode)
             : RouteAction::forward(target);
 
@@ -170,10 +173,24 @@ struct RouteHandlerConfig : public Core::Config::ConfigSection {
                 rule.script = node.getOr<std::string>("script", "");
                 rule.type = node.getOr<std::string>("type", "contains");
                 rule.field = node.getOr<std::string>("field", "");
-                rule.op = node.getOr<std::string>("op", "==");
+
+                auto opStr = node.getOr<std::string>("op", "==");
+                auto parsedOp = Core::Serialization::toEnum<FieldOperator>(opStr);
+                if (!parsedOp) {
+                    continue; // Skip malformed rule
+                }
+                rule.op = *parsedOp;
+
                 rule.pattern = node.getOr<std::string>("pattern", "");
                 rule.target = node.getOr<std::string>("target", "");
-                rule.actionType = node.getOr<std::string>("action", node.getOr<std::string>("action_type", "forward"));
+
+                auto actionStr = node.getOr<std::string>("action", node.getOr<std::string>("action_type", "forward"));
+                auto parsedAction = Core::Serialization::toEnum<RouteActionType>(actionStr);
+                if (!parsedAction) {
+                    continue; // Skip malformed rule
+                }
+                rule.actionType = *parsedAction;
+
                 rule.rejectReason = node.getOr<std::string>("reason", node.getOr<std::string>("reject_reason", "Message rejected by route rule"));
                 rule.rejectErrorCode = node.getOr<int>("error_code", node.getOr<int>("reject_error_code", 400));
                 rule.numericValue = node.getOr<int>("value", 0);
@@ -197,7 +214,9 @@ struct RouteHandlerConfig : public Core::Config::ConfigSection {
             }
 
             auto prefix = fmt::format("route.rule.{}.", name);
-            rules.push_back(RouteRuleConfig::fromPrefix(name, prefix, config));
+            if (auto maybeRule = RouteRuleConfig::fromPrefix(name, prefix, config)) {
+                rules.push_back(std::move(*maybeRule));
+            }
         }
 
         return true;

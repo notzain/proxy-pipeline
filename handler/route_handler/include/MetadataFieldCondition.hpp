@@ -1,7 +1,9 @@
 #pragma once
 
 #include "IRouteCondition.hpp"
+#include "core/serialization/TypeTraits.hpp"
 #include "core/serialization/ir/Value.hpp"
+#include <array>
 #include <string>
 
 namespace Proxy::Handler {
@@ -17,6 +19,29 @@ enum class FieldOperator {
     GreaterThan,
     GreaterThanOrEqual
 };
+
+} // namespace Proxy::Handler
+
+namespace Core::Serialization {
+
+template <>
+struct EnumTraits<Proxy::Handler::FieldOperator> {
+    static constexpr auto entries()
+    {
+        return std::array {
+            Core::Serialization::enumEntry("==", Proxy::Handler::FieldOperator::Equal),
+            Core::Serialization::enumEntry("!=", Proxy::Handler::FieldOperator::NotEqual),
+            Core::Serialization::enumEntry("<", Proxy::Handler::FieldOperator::LessThan),
+            Core::Serialization::enumEntry("<=", Proxy::Handler::FieldOperator::LessThanOrEqual),
+            Core::Serialization::enumEntry(">", Proxy::Handler::FieldOperator::GreaterThan),
+            Core::Serialization::enumEntry(">=", Proxy::Handler::FieldOperator::GreaterThanOrEqual)
+        };
+    }
+};
+
+} // namespace Core::Serialization
+
+namespace Proxy::Handler {
 
 /**
  * @brief Generic route condition inspecting any protocol metadata field dynamically via MetadataCatalog.

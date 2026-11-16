@@ -32,7 +32,7 @@ bool UdpEgressHandler::onConfigure(const Core::Config::Configuration& config)
     m_udpOut = std::make_unique<Core::Net::UdpOutputChannel>("udp_network_egress", m_config.destHost, static_cast<std::uint16_t>(m_config.destPort));
 
     PROXY_LOG_INFO("Configured on channel '{}' (mode: {}, default target: {}:{})",
-        inputChannel().name(), (m_config.mode == "forward") ? "forward" : "reply_to_origin", m_config.destHost, m_config.destPort);
+        inputChannel().name(), m_config.mode, m_config.destHost, m_config.destPort);
 
     return true;
 }
@@ -45,7 +45,7 @@ Backend::MessageResult UdpEgressHandler::onMessageReceived(std::string_view chan
 
     auto payload = message.payload();
 
-    if (m_config.mode != "forward") {
+    if (m_config.mode != UdpEgressMode::Forward) {
         const auto meta = message.getMetadata<Core::Net::UdpMetadata>();
         if (meta && meta->srcPort != 0) {
             const auto originAddr = (meta->addressFamily == 6)
@@ -84,7 +84,7 @@ void UdpEgressHandler::onBatchReceived(
         return;
     }
 
-    if (m_config.mode == "forward" && m_udpOut) {
+    if (m_config.mode == UdpEgressMode::Forward && m_udpOut) {
         Common::Memory::SmallSpanBuffer<Common::Compat::span<const std::byte>, 64> payloads(count);
         for (std::size_t i = 0; i < count; ++i) {
             payloads[i] = messages[i].payload();
