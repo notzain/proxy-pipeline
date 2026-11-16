@@ -1,6 +1,8 @@
 #pragma once
 
 #include "IRouteCondition.hpp"
+#include "core/serialization/TypeTraits.hpp"
+#include <array>
 #include <cstddef>
 #include <string>
 
@@ -14,6 +16,26 @@ enum class TextMatchMode {
     Prefix,
     Exact
 };
+
+} // namespace Proxy::Handler
+
+namespace Core::Serialization {
+
+template <>
+struct EnumTraits<Proxy::Handler::TextMatchMode> {
+    static constexpr auto entries()
+    {
+        return std::array {
+            Core::Serialization::enumEntry("contains", Proxy::Handler::TextMatchMode::Contains),
+            Core::Serialization::enumEntry("prefix", Proxy::Handler::TextMatchMode::Prefix),
+            Core::Serialization::enumEntry("exact", Proxy::Handler::TextMatchMode::Exact)
+        };
+    }
+};
+
+} // namespace Core::Serialization
+
+namespace Proxy::Handler {
 
 /**
  * @brief Condition inspecting payload text content.

@@ -4,9 +4,38 @@
 #include "backend/message/MessageResult.hpp"
 #include "common/memory/ObserverPtr.hpp"
 #include "common/types/Variant.hpp"
+#include "core/serialization/TypeTraits.hpp"
+#include <array>
 #include <optional>
 #include <string>
 #include <string_view>
+
+namespace Proxy::Handler {
+
+/**
+ * @brief Categorical route action enumeration.
+ */
+enum class RouteActionType {
+    Forward,
+    Reject
+};
+
+} // namespace Proxy::Handler
+
+namespace Core::Serialization {
+
+template <>
+struct EnumTraits<Proxy::Handler::RouteActionType> {
+    static constexpr auto entries()
+    {
+        return std::array {
+            Core::Serialization::enumEntry("forward", Proxy::Handler::RouteActionType::Forward),
+            Core::Serialization::enumEntry("reject", Proxy::Handler::RouteActionType::Reject)
+        };
+    }
+};
+
+} // namespace Core::Serialization
 
 namespace Proxy::Handler {
 

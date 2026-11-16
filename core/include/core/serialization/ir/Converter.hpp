@@ -105,6 +105,11 @@ Value toIntermediate(const T& value)
             obj[k] = toIntermediate(v);
         }
         return Value(std::move(obj));
+    } else if constexpr (ReflectedEnum<CleanT>) {
+        if (auto str = toString(value)) {
+            return Value(std::string(*str));
+        }
+        return Value(static_cast<std::int64_t>(value));
     } else if constexpr (ReflectedType<CleanT>) {
         ObjectType obj;
         constexpr auto fieldTuple = TypeTraits<CleanT>::fields();
@@ -259,6 +264,14 @@ std::optional<T> fromIntermediate(const Value& value)
             return std::nullopt;
         }
         return result;
+    } else if constexpr (ReflectedEnum<CleanT>) {
+        if (auto sv = value.asStringView()) {
+            return toEnum<CleanT>(*sv);
+        }
+        if (auto ival = value.asInt()) {
+            return static_cast<CleanT>(*ival);
+        }
+        return std::nullopt;
     } else {
         static_assert(sizeof(CleanT) == 0, "Type T is not supported for fromIntermediate. Consider specializing Core::Serialization::TypeTraits<T>.");
     }

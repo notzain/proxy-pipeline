@@ -32,7 +32,6 @@ namespace Core::Serialization {
 
 template <>
 struct TypeTraits<Core::Net::UdpMetadata> {
-    static constexpr bool isReflected = true;
     static constexpr auto fields()
     {
         return std::make_tuple(

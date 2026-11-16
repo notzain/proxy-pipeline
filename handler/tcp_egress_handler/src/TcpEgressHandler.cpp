@@ -29,20 +29,16 @@ bool TcpEgressHandler::onConfigure(const Core::Config::Configuration& config)
         return false;
     }
 
-    const auto& framingMode = m_config.framing.value();
-    if (framingMode == "length_prefixed") {
-        auto endianness = (m_config.lengthEndian.value() == "little")
-            ? Core::Net::Framing::Endianness::Little
-            : Core::Net::Framing::Endianness::Big;
-
+    const auto framingMode = m_config.framing.value();
+    if (framingMode == TcpEgressFramingMode::LengthPrefixed) {
         m_encoder = std::make_unique<Core::Net::Framing::LengthFramingEncoder>(Core::Net::Framing::LengthFramingConfig {
             .lengthBytes = static_cast<std::size_t>(m_config.lengthBytes.value()),
-            .endianness = endianness,
+            .endianness = m_config.lengthEndian.value(),
             .lengthIncludesPrefix = m_config.lengthIncludesPrefix.value() });
-    } else if (framingMode == "delimiter") {
+    } else if (framingMode == TcpEgressFramingMode::Delimiter) {
         m_encoder = std::make_unique<Core::Net::Framing::DelimiterFramingEncoder>(Core::Net::Framing::DelimiterFramingConfig {
             .delimiter = m_config.delimiter.value() });
-    } else if (framingMode == "envelope") {
+    } else if (framingMode == TcpEgressFramingMode::Envelope) {
         m_encoder = std::make_unique<Core::Net::Framing::EnvelopeFramingEncoder>();
     } else {
         // "preserve" or "raw": identity encoder for transparent indistinguishable output

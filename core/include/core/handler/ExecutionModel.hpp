@@ -1,11 +1,44 @@
 #pragma once
 
 #include "common/types/Variant.hpp"
+#include "core/serialization/TypeTraits.hpp"
+#include <array>
 #include <cstddef>
 
 namespace Backend {
 class IConfig;
 }
+
+namespace Core::Handler {
+
+/**
+ * @brief Categorical execution model strategy enumeration.
+ */
+enum class ExecutionStrategyType {
+    Dedicated,
+    ThreadPool,
+    Sequential,
+    Simple
+};
+
+} // namespace Core::Handler
+
+namespace Core::Serialization {
+
+template <>
+struct EnumTraits<Core::Handler::ExecutionStrategyType> {
+    static constexpr auto entries()
+    {
+        return std::array {
+            Core::Serialization::enumEntry("dedicated", Core::Handler::ExecutionStrategyType::Dedicated),
+            Core::Serialization::enumEntry("thread_pool", Core::Handler::ExecutionStrategyType::ThreadPool),
+            Core::Serialization::enumEntry("sequential", Core::Handler::ExecutionStrategyType::Sequential),
+            Core::Serialization::enumEntry("simple", Core::Handler::ExecutionStrategyType::Simple)
+        };
+    }
+};
+
+} // namespace Core::Serialization
 
 namespace Core::Handler {
 

@@ -110,6 +110,17 @@ private:
 } // namespace Core::Config
 
 template <typename T>
+struct fmt::formatter<T, char, std::enable_if_t<Core::Serialization::ReflectedEnum<T>>> : fmt::formatter<std::string_view> {
+    auto format(T value, fmt::format_context& ctx) const
+    {
+        if (auto str = Core::Serialization::toString(value)) {
+            return fmt::formatter<std::string_view>::format(*str, ctx);
+        }
+        return fmt::format_to(ctx.out(), "{}", static_cast<std::underlying_type_t<T>>(value));
+    }
+};
+
+template <typename T>
 struct fmt::formatter<Core::Config::ConfigItem<T>> : fmt::formatter<T> {
     auto format(const Core::Config::ConfigItem<T>& item, fmt::format_context& ctx) const
     {

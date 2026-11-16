@@ -33,7 +33,7 @@ public:
     void registerTypeInstance()
     {
         static_assert(Backend::MetadataTraits<T>::isRegistered, "Metadata type T must specialize Backend::MetadataTraits<T>");
-        static_assert(Serialization::TypeTraits<T>::isReflected, "Metadata type T must specialize Core::Serialization::TypeTraits<T>");
+        static_assert(Serialization::ReflectedType<T>, "Metadata type T must specialize Core::Serialization::TypeTraits<T>");
 
         registerFn(Backend::MetadataTraits<T>::protocol, [](Common::Compat::span<const std::byte> bytes) -> std::optional<Serialization::Ir::Value> {
             if (bytes.size() < sizeof(T)) {

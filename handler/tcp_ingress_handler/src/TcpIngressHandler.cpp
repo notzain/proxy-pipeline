@@ -1,4 +1,5 @@
 #include "TcpIngressHandler.hpp"
+#include "TcpIngressConfig.hpp"
 #include "backend/IBackend.hpp"
 #include "backend/channel/IOutputChannel.hpp"
 #include "backend/message/MessageView.hpp"
@@ -17,36 +18,29 @@ namespace Proxy::Handler {
 
 bool TcpIngressHandler::onConfigure(const Core::Config::Configuration& config)
 {
+    TcpIngressConfig cfg;
+    if (!cfg.load(config)) {
+        PROXY_LOG_ERROR("TcpIngressHandler: Configuration loading failed due to invalid parameter types");
+        return false;
+    }
+
     // 1. Output channel is already configured and validated by SourceHandler (1 output channel)
     const auto outputChannelName = outputChannel().name();
 
     // 2. Input channel encapsulates external TCP network socket listening
-    std::string host = config.getOr<std::string>("ingress.host", "0.0.0.0");
-    int port = config.getOr<int>("ingress.port", 9000);
-    int bufferSize = config.getOr<int>("ingress.buffer_size", 8 * 1024 * 1024);
-    std::string framing = config.getOr<std::string>("ingress.framing", "auto");
-
     std::unique_ptr<Core::Net::Framing::IFramingParser> parser;
-    if (framing == "length_prefixed") {
-        int lengthBytes = config.getOr<int>("ingress.length_bytes", 4);
-        std::string endianStr = config.getOr<std::string>("ingress.length_endian", "big");
-        auto endianness = (endianStr == "little") ? Core::Net::Framing::Endianness::Little : Core::Net::Framing::Endianness::Big;
-        bool incPrefix = config.getOr<bool>("ingress.length_includes_prefix", false);
-
+    if (cfg.framing.value() == TcpIngressFramingMode::LengthPrefixed) {
         parser = std::make_unique<Core::Net::Framing::LengthFramingParser>(Core::Net::Framing::LengthFramingConfig {
-            .lengthBytes = static_cast<std::size_t>(lengthBytes),
-            .endianness = endianness,
-            .lengthIncludesPrefix = incPrefix });
-    } else if (framing == "delimiter") {
-        std::string delim = config.getOr<std::string>("ingress.delimiter", "\n");
-        bool strip = config.getOr<bool>("ingress.strip_delimiter", true);
-
+            .lengthBytes = static_cast<std::size_t>(cfg.lengthBytes.value()),
+            .endianness = cfg.lengthEndian.value(),
+            .lengthIncludesPrefix = cfg.lengthIncludesPrefix.value() });
+    } else if (cfg.framing.value() == TcpIngressFramingMode::Delimiter) {
         parser = std::make_unique<Core::Net::Framing::DelimiterFramingParser>(Core::Net::Framing::DelimiterFramingConfig {
-            .delimiter = std::move(delim),
-            .stripDelimiter = strip });
-    } else if (framing == "raw") {
+            .delimiter = cfg.delimiter.value(),
+            .stripDelimiter = cfg.stripDelimiter.value() });
+    } else if (cfg.framing.value() == TcpIngressFramingMode::Raw) {
         parser = std::make_unique<Core::Net::Framing::RawChunkFramingParser>();
-    } else if (framing == "envelope") {
+    } else if (cfg.framing.value() == TcpIngressFramingMode::Envelope) {
         parser = std::make_unique<Core::Net::Framing::EnvelopeFramingParser>();
     } else {
         // Default to auto-sniffing
@@ -54,17 +48,17 @@ bool TcpIngressHandler::onConfigure(const Core::Config::Configuration& config)
     }
 
     PROXY_LOG_INFO("Binding TCP network ingress on {}:{} [framing: '{}'] (egress channel: '{}')...",
-        host, port, framing, outputChannelName);
+        cfg.host.value(), cfg.port.value(), cfg.framing, outputChannelName);
 
     auto tcpChannel = std::make_unique<Core::Net::TcpInputChannel>(
         "tcp_network_ingress",
-        std::move(host),
-        static_cast<std::uint16_t>(port),
+        cfg.host.value(),
+        static_cast<std::uint16_t>(cfg.port.value()),
         std::move(parser),
-        static_cast<std::size_t>(bufferSize));
+        static_cast<std::size_t>(cfg.bufferSize.value()));
 
     if (!tcpChannel->isListening()) {
-        PROXY_LOG_ERROR("Failed to bind TCP network ingress on port {}", port);
+        PROXY_LOG_ERROR("Failed to bind TCP network ingress on port {}", cfg.port.value());
         return false;
     }
 

@@ -76,3 +76,14 @@ This document tracks active issues, friction points, design tensions, and tempor
   - Added clickable SVG topology edges in `/telemetry/` opening the slide-out **Channel Wiretap Drawer** with EnvelopeHeader, formatted JSON/XML, and Hexdump viewers.
   - Documented future roadmap for network backends (transport-level mirror taps and passive BPF packet capture) in `docs/features/infrastructure/015-channel-wiretap-inspection-and-zero-dependency-transports.md`.
 
+---
+
+### 7. Unified Configuration & Runtime Error Propagation (Double Validation)
+- **Problem**:
+  - **Runtime & Configuration Errors Hidden from Users**: When a handler encounters runtime or configuration errors (e.g. malformed configuration options, unknown operators/enums in rules, bind failures, or invalid messages), these errors are typically logged to stdout/stderr via `PROXY_LOG_ERROR` or handled tactically (e.g. skipping malformed route rules). There is currently no unified mechanism to surface these actionable runtime error events back to the user or operator in the Studio UI or CLI runner.
+  - **Divergent Validation Logic**: Validation is often duplicated or asymmetrical across boundaries: the C++ handler parses and validates options during `onConfigure()` (e.g. via `ConfigSection` / `ConfigItem<E>`), while the UI / frontend validates user inputs against `handler.schema.json` via JSON Schema. Discrepancies between the two can allow invalid configs past the UI that fail or degrade at runtime in the C++ binary.
+- **Target Architecture**:
+  - **Unified Single-Source Validation Contract**: Define handler configuration parameters and validation rules in a single authoritative specification (e.g. enhanced `handler.schema.json` or exported C++ reflection metadata) so identical validation rules execute both client-side in the frontend UI forms and in-process within handler binaries.
+  - **Double Validation**: Client-side validation in the Studio UI catches issues immediately before submission, and robust server-side / handler-level validation provides strict defense in depth.
+  - **Live Error Event Channel / Bus**: Introduce a structured diagnostic event channel or telemetry topic where handlers publish configuration and runtime diagnostic notices (severity, rule/field context, human-readable error messages) to be streamed reactively to the Studio UI / CLI for clear operator visibility.
+
