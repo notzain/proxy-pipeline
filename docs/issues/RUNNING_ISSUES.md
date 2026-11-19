@@ -78,12 +78,15 @@ This document tracks active issues, friction points, design tensions, and tempor
 
 ---
 
-### 7. Unified Configuration & Runtime Error Propagation (Double Validation)
+### 7. Unified Configuration & Runtime Error Propagation (Double Validation) (Postponed)
 - **Problem**:
-  - **Runtime & Configuration Errors Hidden from Users**: When a handler encounters runtime or configuration errors (e.g. malformed configuration options, unknown operators/enums in rules, bind failures, or invalid messages), these errors are typically logged to stdout/stderr via `PROXY_LOG_ERROR` or handled tactically (e.g. skipping malformed route rules). There is currently no unified mechanism to surface these actionable runtime error events back to the user or operator in the Studio UI or CLI runner.
-  - **Divergent Validation Logic**: Validation is often duplicated or asymmetrical across boundaries: the C++ handler parses and validates options during `onConfigure()` (e.g. via `ConfigSection` / `ConfigItem<E>`), while the UI / frontend validates user inputs against `handler.schema.json` via JSON Schema. Discrepancies between the two can allow invalid configs past the UI that fail or degrade at runtime in the C++ binary.
-- **Target Architecture**:
-  - **Unified Single-Source Validation Contract**: Define handler configuration parameters and validation rules in a single authoritative specification (e.g. enhanced `handler.schema.json` or exported C++ reflection metadata) so identical validation rules execute both client-side in the frontend UI forms and in-process within handler binaries.
-  - **Double Validation**: Client-side validation in the Studio UI catches issues immediately before submission, and robust server-side / handler-level validation provides strict defense in depth.
-  - **Live Error Event Channel / Bus**: Introduce a structured diagnostic event channel or telemetry topic where handlers publish configuration and runtime diagnostic notices (severity, rule/field context, human-readable error messages) to be streamed reactively to the Studio UI / CLI for clear operator visibility.
+  - **Divergent Validation Logic & Complex Grammars**: Validation is duplicated across boundaries: the C++ handler parses options during `onConfigure()`, while the UI and `proxyctl validate` check parameters against `handler.schema.json`. Declarative JSON Schema cannot inspect complex grammars (such as routing expressions in `ConditionExpressionParser` or embedded Lua scripts in `LuaCondition`), allowing invalid configurations to pass pre-flight checks and fail or degrade only at runtime.
+  - **Runtime & Startup Error Visibility**: Handlers log configuration rejections to stderr/stdout without a structured diagnostic format for Studio UI or CLI pre-flight runners.
+- **Exploration & Prototype State (Branch: `feat/unified-config-validation-lua`)**:
+  - Designed and prototyped `validator.lua` with a declarative `schema.lua` DSL as the single authoritative source of truth for handler configuration constraints, rule sets, and nested script syntax verification.
+  - Added pure abstract `IValidator` and `ValidationResult` in C++ with hermetic compile-time CMake embedding (`createDefaultValidator()`).
+  - Added in-process Lua evaluation in Python via `lupa` for `proxyctl validate` and Studio `/api/validate`.
+- **Status & Decision**:
+  - **Postponed**: To avoid introducing a hard dependency on Lua across the Python toolchain and C++ core before the decoupled repository and plugin lifecycle is finalized, formal adoption is deferred until the handler repository decoupling milestone.
+  - The working prototype and design specifications are preserved in branch `feat/unified-config-validation-lua` and documented in `docs/features/handler/019-unified-config-validation-and-runtime-diagnostics.md`.
 
