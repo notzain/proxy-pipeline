@@ -111,6 +111,67 @@ impl Handler for PerfSinkHandler {
         MessageResult::Consumed
     }
 
+    fn on_batch_received(
+        &self,
+        _channel_name: &str,
+        messages: &[MessageView<'_>],
+        out_results: &mut [MessageResult],
+    ) {
+        let count = messages.len().min(out_results.len());
+        if count == 0 {
+            return;
+        }
+
+        let prev_total = self.total_received.fetch_add(count as u64, Ordering::Relaxed);
+        if prev_total == 0 {
+            let mut start_guard = self.benchmark_start.lock().unwrap();
+            if start_guard.is_none() {
+                *start_guard = Some(Instant::now());
+            }
+        }
+
+        let now_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+
+        let mut batch_bytes: u64 = 0;
+        let mut batch_lat_ns: u64 = 0;
+        let mut batch_lat_samples: u64 = 0;
+
+        for (i, msg) in messages[..count].iter().enumerate() {
+            batch_bytes += msg.len() as u64;
+            let ingress_ts = msg.timestamp_ns();
+            if ingress_ts > 0 && now_ns >= ingress_ts {
+                batch_lat_ns += now_ns - ingress_ts;
+                batch_lat_samples += 1;
+            }
+            out_results[i] = MessageResult::Consumed;
+        }
+
+        self.msg_count_window
+            .fetch_add(count as u64, Ordering::Relaxed);
+        self.bytes_window.fetch_add(batch_bytes, Ordering::Relaxed);
+        self.total_bytes_cumulative
+            .fetch_add(batch_bytes, Ordering::Relaxed);
+
+        if batch_lat_samples > 0 {
+            self.latency_sum_ns_window
+                .fetch_add(batch_lat_ns, Ordering::Relaxed);
+            self.latency_samples_window
+                .fetch_add(batch_lat_samples, Ordering::Relaxed);
+            self.latency_sum_ns_cumulative
+                .fetch_add(batch_lat_ns, Ordering::Relaxed);
+            self.latency_samples_cumulative
+                .fetch_add(batch_lat_samples, Ordering::Relaxed);
+        }
+
+        let new_total = prev_total + count as u64;
+        if self.target_count > 0 && prev_total < self.target_count && new_total >= self.target_count {
+            self.print_final_summary();
+        }
+    }
+
     fn step(&self) {
         let mut last = self.last_window_report.lock().unwrap();
         let elapsed = last.elapsed();

@@ -129,7 +129,8 @@ impl<const BATCH_SIZE: usize> PooledScratch<BATCH_SIZE> {
             self.fallback_bufs = Some(vec![vec![0u8; DEFAULT_SLOT_CAPACITY]; BATCH_SIZE]);
         }
 
-        let mut meta: Vec<(usize, PayloadFormat, Lease)> = Vec::with_capacity(BATCH_SIZE);
+        let mut meta: Vec<(usize, PayloadFormat, Lease, Option<*const u8>)> =
+            Vec::with_capacity(BATCH_SIZE);
         let count = {
             let mut fallback_iter = self.fallback_bufs.as_deref_mut().map(|v| v.iter_mut());
             let mut slots: Vec<BufferSlot<'_>> = pooled_bufs
@@ -149,16 +150,23 @@ impl<const BATCH_SIZE: usize> PooledScratch<BATCH_SIZE> {
             for slot in slots.iter_mut().take(count) {
                 let lease = std::mem::take(&mut slot.lease);
                 let format = slot.format();
+                let leased_ptr = if slot.is_leased() {
+                    Some(slot.filled_bytes().as_ptr())
+                } else {
+                    None
+                };
                 let len = slot.filled_bytes().len();
-                meta.push((len, format, lease));
+                meta.push((len, format, lease, leased_ptr));
             }
             count
         };
 
         // `slots` is dropped here, releasing borrows on `pooled_bufs` and `fallback_bufs`.
         // Unused pre-acquired `PooledBuffer`s beyond `count` are returned to the pool on drop.
-        for (i, (len, format, lease)) in meta.into_iter().enumerate() {
-            if let Some(mut pb) = pooled_bufs[i].take() {
+        for (i, (len, format, lease, leased_ptr)) in meta.into_iter().enumerate() {
+            if let Some(ptr) = leased_ptr {
+                on_item(IngressBuffer::Leased { ptr, len }, format, lease);
+            } else if let Some(mut pb) = pooled_bufs[i].take() {
                 pb.set_len(len);
                 on_item(IngressBuffer::Pooled(pb), format, lease);
             } else if let Some(fb_list) = &self.fallback_bufs {

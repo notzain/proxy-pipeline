@@ -7,8 +7,34 @@ use crate::threading::{
 };
 use std::env;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::thread::{self, JoinHandle};
 use tracing::info;
+
+fn signal_registry() -> &'static Mutex<Vec<Weak<AtomicBool>>> {
+    static REG: OnceLock<Mutex<Vec<Weak<AtomicBool>>>> = OnceLock::new();
+    REG.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn ensure_global_signal_handler() -> Result<(), Box<dyn std::error::Error>> {
+    static INIT: OnceLock<Result<(), String>> = OnceLock::new();
+    let res = INIT.get_or_init(|| {
+        ctrlc::set_handler(move || {
+            info!("Received shutdown signal (SIGINT / SIGTERM)");
+            let mut flags = signal_registry().lock().unwrap();
+            flags.retain(|weak| {
+                if let Some(flag) = weak.upgrade() {
+                    flag.store(false, Ordering::SeqCst);
+                    true
+                } else {
+                    false
+                }
+            });
+        })
+        .map_err(|e| e.to_string())
+    });
+    res.clone().map_err(|e| std::io::Error::other(e).into())
+}
 
 /// Orchestrates configuration loading, channel binding, lifecycle signals, and execution strategies.
 pub struct HandlerRunner {
@@ -80,11 +106,10 @@ impl HandlerRunner {
     }
 
     fn setup_signals(&self) -> Result<(), Box<dyn std::error::Error>> {
-        let r = self.running.clone();
-        ctrlc::set_handler(move || {
-            info!("Received shutdown signal (SIGINT / SIGTERM)");
-            r.store(false, Ordering::SeqCst);
-        })?;
+        ensure_global_signal_handler()?;
+        let mut flags = signal_registry().lock().unwrap();
+        flags.retain(|w| w.strong_count() > 0);
+        flags.push(Arc::downgrade(&self.running));
         Ok(())
     }
 
@@ -127,6 +152,33 @@ impl HandlerRunner {
     /// Sets or overrides the execution strategy.
     pub fn set_strategy(&mut self, strategy: Box<dyn ExecutionStrategy>) {
         self.strategy = strategy;
+    }
+
+    /// Returns a handle to the runner's shutdown flag (`false` triggers exit).
+    pub fn running_flag(&self) -> Arc<AtomicBool> {
+        self.running.clone()
+    }
+
+    /// Signals the runner's execution strategy to stop cleanly.
+    pub fn stop(&self) {
+        self.running.store(false, Ordering::SeqCst);
+    }
+
+    /// Executes the configured strategy asynchronously on a background thread.
+    pub fn start_async(
+        mut self,
+        handler: Arc<dyn Handler>,
+    ) -> JoinHandle<Result<(), String>> {
+        let inputs = std::mem::take(&mut self.input_channels);
+        let dlq = self.reject_channel.take();
+        let strategy = self.strategy;
+        let running = self.running;
+
+        thread::spawn(move || {
+            strategy
+                .execute(inputs, dlq, handler, running)
+                .map_err(|e| e.to_string())
+        })
     }
 
     /// Executes the configured strategy dispatching received messages to the handler.

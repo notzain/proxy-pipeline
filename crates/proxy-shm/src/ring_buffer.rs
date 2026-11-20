@@ -47,32 +47,42 @@ impl ShmRingBuffer {
             let _ = std::fs::create_dir_all(parent);
         }
 
-        let file = OpenOptions::new()
+        let (file, is_new) = match OpenOptions::new()
             .read(true)
             .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)?;
-
-        let metadata = file.metadata()?;
-        let is_new = metadata.len() == 0;
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(f) => (f, true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let f = OpenOptions::new().read(true).write(true).open(&path)?;
+                (f, false)
+            }
+            Err(e) => return Err(ChannelError::Io(e)),
+        };
 
         if is_new {
             file.set_len(file_size as u64)?;
+        } else {
+            // Wait briefly if another process just created the file and is still sizing it.
+            for _ in 0..100 {
+                if file.metadata()?.len() >= HEADER_SIZE as u64 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if file.metadata()?.len() < HEADER_SIZE as u64 {
+                return Err(ChannelError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "SHM file smaller than header",
+                )));
+            }
         }
 
         let mut mmap = unsafe { MmapOptions::new().map_mut(&file)? };
 
-        if is_new {
-            let header = unsafe { &mut *(mmap.as_mut_ptr() as *mut RawShmHeader) };
-            header.magic = SHM_MAGIC;
-            header.version = SHM_VERSION;
-            header.capacity = capacity as u32;
-            header.slot_payload_size = SLOT_PAYLOAD_SIZE as u32;
-            header.write_index.store(0, Ordering::Release);
-            header.read_index.store(0, Ordering::Release);
-
-            // Initialize all slots sequence = index
+        let actual_capacity = if is_new {
+            // Initialize slots and metadata before publishing `magic`.
             for i in 0..capacity {
                 unsafe {
                     let slot_base = mmap.as_mut_ptr().add(HEADER_SIZE + (i * SLOT_SIZE));
@@ -82,15 +92,46 @@ impl ShmRingBuffer {
                     *len_ptr = 0;
                 }
             }
-        }
+            let header = unsafe { &mut *(mmap.as_mut_ptr() as *mut RawShmHeader) };
+            header.version = SHM_VERSION;
+            header.capacity = capacity as u32;
+            header.slot_payload_size = SLOT_PAYLOAD_SIZE as u32;
+            header.write_index.store(0, Ordering::Release);
+            header.read_index.store(0, Ordering::Release);
+            std::sync::atomic::fence(Ordering::Release);
+            header.magic = SHM_MAGIC;
+            capacity
+        } else {
+            let header = unsafe { &*(mmap.as_ptr() as *const RawShmHeader) };
+            if header.magic != SHM_MAGIC {
+                return Err(ChannelError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("Invalid SHM magic: 0x{:08x}", header.magic),
+                )));
+            }
+            if header.version != SHM_VERSION {
+                return Err(ChannelError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("Unsupported SHM version: {}", header.version),
+                )));
+            }
+            let cap = header.capacity as usize;
+            if cap == 0 || !cap.is_power_of_two() || header.slot_payload_size != SLOT_PAYLOAD_SIZE as u32 {
+                return Err(ChannelError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Invalid SHM ring geometry",
+                )));
+            }
+            cap
+        };
 
-        info!(path = %path.display(), capacity, file_size, "Mapped SHM ringbuffer");
+        info!(path = %path.display(), capacity = actual_capacity, file_size, "Mapped SHM ringbuffer");
 
         Ok(Self {
             path,
             _file: file,
             mmap,
-            capacity,
+            capacity: actual_capacity,
         })
     }
 

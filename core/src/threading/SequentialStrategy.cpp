@@ -31,10 +31,10 @@ void SequentialStrategy::start(Handler::IHandler& handler)
     PROXY_LOG_INFO("Starting sequential loop", channelCount);
 
     m_workerThread = Common::Compat::jthread([this, &handler, channelCount, channelTimeout](Common::Compat::stop_token stoken) {
-        // Reuses one L2/L3-hot 16x64KB scratch buffer across all channels because each batch is
+        // Reuses one L2/L3-hot 32x64KB scratch buffer across all channels because each batch is
         // dispatched synchronously before the next receiveBatch() overwrites it.
-        Detail::IngressBatchScratch<16> scratch;
-        Common::Memory::ParallelArray<16, Common::Compat::span<const std::byte>, ::Backend::PayloadFormat, ::Backend::Lease> batch;
+        Detail::IngressBatchScratch<32> scratch;
+        Common::Memory::ParallelArray<32, Common::Compat::span<const std::byte>, ::Backend::PayloadFormat, ::Backend::Lease> batch;
         std::size_t invalidEnvelopeCount = 0;
 
         while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {

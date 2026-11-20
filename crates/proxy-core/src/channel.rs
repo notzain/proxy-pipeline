@@ -17,6 +17,22 @@ pub enum ChannelError {
     BufferTooSmall { capacity: usize, needed: usize },
 }
 
+/// Detailed disposition of a message transmission attempt across an `OutputChannel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelSendStatus {
+    Success,
+    HighWatermarkReached,
+    QueueFull,
+    FatalError,
+}
+
+impl ChannelSendStatus {
+    #[inline]
+    pub const fn is_accepted(self) -> bool {
+        matches!(self, Self::Success | Self::HighWatermarkReached)
+    }
+}
+
 /// Abstract input channel interface for receiving enveloped messages.
 pub trait InputChannel: Send {
     /// Channel logical name.
@@ -60,6 +76,17 @@ pub trait InputChannel: Send {
         let read = self.receive_slot(&mut slots[0], timeout)?;
         Ok(if read > 0 { 1 } else { 0 })
     }
+
+    /// Signals this input channel to pause message ingestion due to downstream backpressure.
+    fn pause_ingress(&mut self) {}
+
+    /// Signals this input channel to resume message ingestion.
+    fn resume_ingress(&mut self) {}
+
+    /// Returns true if this input channel's ingress is currently paused.
+    fn is_ingress_paused(&self) -> bool {
+        false
+    }
 }
 
 /// Abstract output channel interface for transmitting byte sequences.
@@ -69,6 +96,15 @@ pub trait OutputChannel: Send + Sync {
 
     /// Sends a single message buffer containing an envelope frame.
     fn send(&self, data: &[u8]) -> Result<usize, ChannelError>;
+
+    /// Sends a single message buffer with rich status feedback (`ChannelSendStatus`).
+    fn send_with_status(&self, data: &[u8]) -> ChannelSendStatus {
+        match self.send(data) {
+            Ok(_) => ChannelSendStatus::Success,
+            Err(ChannelError::Timeout) => ChannelSendStatus::QueueFull,
+            Err(_) => ChannelSendStatus::FatalError,
+        }
+    }
 
     /// Vectored scatter-gather output:
     /// Transmits multiple disjoint slices (e.g. Header + Payload) as a single contiguous

@@ -18,7 +18,7 @@ pub mod threading;
 pub mod traits;
 
 pub use backend::Backend;
-pub use channel::{ChannelError, InputChannel, OutputChannel};
+pub use channel::{ChannelError, ChannelSendStatus, InputChannel, OutputChannel};
 pub use config::Config;
 pub use diagnostics::should_log_event_count;
 pub use envelope::{EnvelopeError, EnvelopeHeader, EnvelopeView, MessageView, PayloadFormat, MAX_ENVELOPE_FRAME_BYTES};
