@@ -1,0 +1,13 @@
+[package]
+name = "proxy-shm"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+proxy-core = { path = "../proxy-core" }
+memmap2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+zerocopy = "0.8"

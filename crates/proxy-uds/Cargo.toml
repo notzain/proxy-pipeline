@@ -1,0 +1,12 @@
+[package]
+name = "proxy-uds"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+proxy-core = { path = "../proxy-core" }
+tracing.workspace = true
+thiserror.workspace = true
+nix = { version = "0.32.0", features = ["net", "socket", "uio"] }

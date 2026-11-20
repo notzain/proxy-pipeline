@@ -1,0 +1,86 @@
+use proxy_core::channel::{ChannelError, OutputChannel};
+use std::io::IoSlice;
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixDatagram;
+use std::path::{Path, PathBuf};
+use tracing::info;
+
+pub struct UdsOutputChannel {
+    name: String,
+    dest_path: PathBuf,
+    socket: UnixDatagram,
+    connected: bool,
+}
+
+impl UdsOutputChannel {
+    pub fn connect<P: AsRef<Path>>(name: impl Into<String>, dest_path: P) -> Result<Self, ChannelError> {
+        let name = name.into();
+        let dest_path = dest_path.as_ref().to_path_buf();
+
+        let socket = UnixDatagram::unbound()?;
+        let connected = socket.connect(&dest_path).is_ok();
+
+        if connected {
+            info!(channel = %name, dest = %dest_path.display(), "Connected UDS output datagram socket");
+        } else {
+            info!(channel = %name, dest = %dest_path.display(), "Deferred initial connect for UDS output socket");
+        }
+
+        Ok(Self {
+            name,
+            dest_path,
+            socket,
+            connected,
+        })
+    }
+
+    /// Destination path of the connected peer socket.
+    #[inline]
+    pub fn dest_path(&self) -> &Path {
+        &self.dest_path
+    }
+
+    fn ensure_connected(&mut self) -> Result<(), ChannelError> {
+        if self.connected {
+            return Ok(());
+        }
+        if self.socket.connect(&self.dest_path).is_ok() {
+            self.connected = true;
+            return Ok(());
+        }
+        Err(ChannelError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("Destination UDS path '{}' not ready", self.dest_path.display()),
+        )))
+    }
+}
+
+impl OutputChannel for UdsOutputChannel {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn send(&mut self, data: &[u8]) -> Result<usize, ChannelError> {
+        self.ensure_connected()?;
+        match self.socket.send(data) {
+            Ok(bytes) => Ok(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                self.connected = false;
+                Err(ChannelError::Io(e))
+            }
+            Err(e) => Err(ChannelError::Io(e)),
+        }
+    }
+
+    fn send_vectored(&mut self, bufs: &[IoSlice<'_>]) -> Result<usize, ChannelError> {
+        self.ensure_connected()?;
+        nix::sys::socket::sendmsg::<()>(
+            self.socket.as_raw_fd(),
+            bufs,
+            &[],
+            nix::sys::socket::MsgFlags::empty(),
+            None,
+        )
+        .map_err(|errno| ChannelError::Io(std::io::Error::from_raw_os_error(errno as i32)))
+    }
+}

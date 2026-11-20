@@ -1,0 +1,29 @@
+[package]
+name = "xml-verification-handler"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "xml_verification_handler_rs_uds"
+path = "src/bin/xml_verification_handler_uds.rs"
+
+[[bin]]
+name = "xml_verification_handler_rs_shm"
+path = "src/bin/xml_verification_handler_shm.rs"
+
+[dependencies]
+proxy-core = { path = "../../proxy-core" }
+proxy-uds = { path = "../../proxy-uds" }
+proxy-shm = { path = "../../proxy-shm" }
+oxml = "0.0.13"
+xmlschema = "0.0.14"
+rayon.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+zerocopy = "0.8"

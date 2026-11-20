@@ -1,0 +1,23 @@
+[package]
+name = "print-handler"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "print_handler_rs_uds"
+path = "src/bin/print_handler_uds.rs"
+
+[[bin]]
+name = "print_handler_rs_shm"
+path = "src/bin/print_handler_shm.rs"
+
+[dependencies]
+proxy-core = { path = "../../proxy-core" }
+proxy-uds = { path = "../../proxy-uds" }
+proxy-shm = { path = "../../proxy-shm" }
+tracing.workspace = true
