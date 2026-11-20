@@ -1,0 +1,230 @@
+use std::ops::Deref;
+use thiserror::Error;
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, NetworkEndian, U16, U32, U64};
+
+/// Binary envelope magic constant (0x5058 = 'PX').
+pub const ENVELOPE_MAGIC: u16 = 0x5058;
+
+/// Binary envelope protocol version.
+pub const ENVELOPE_VERSION: u8 = 1;
+
+/// Packed binary header size in bytes.
+pub const HEADER_SIZE: usize = std::mem::size_of::<EnvelopeHeader>();
+
+#[derive(Error, Debug, PartialEq, Eq)]
+pub enum EnvelopeError {
+    #[error("Buffer too small: got {actual} bytes, expected at least {HEADER_SIZE}")]
+    BufferTooSmall { actual: usize },
+    #[error("Invalid magic: expected 0x5058 ('PX'), got 0x{actual:04x}")]
+    InvalidMagic { actual: u16 },
+    #[error("Unsupported version: expected {expected}, got {actual}")]
+    UnsupportedVersion { expected: u8, actual: u8 },
+    #[error("Frame truncated: header indicates {expected} total bytes, buffer has {actual}")]
+    FrameTruncated { expected: usize, actual: usize },
+}
+
+/// Fixed 18-byte packed binary envelope header (v1).
+///
+/// Guaranteed valid by construction when created with `new()` or `default()`.
+/// Big-endian fields are safely represented using network-endian zero-cost primitives.
+#[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C, packed)]
+pub struct EnvelopeHeader {
+    magic: U16<NetworkEndian>,
+    version: u8,
+    protocol: u8,
+    metadata_length: U16<NetworkEndian>,
+    payload_length: U32<NetworkEndian>,
+    timestamp_ns: U64<NetworkEndian>,
+}
+
+const _: () = assert!(std::mem::size_of::<EnvelopeHeader>() == 18);
+
+impl Default for EnvelopeHeader {
+    fn default() -> Self {
+        Self {
+            magic: U16::new(ENVELOPE_MAGIC),
+            version: ENVELOPE_VERSION,
+            protocol: 0,
+            metadata_length: U16::new(0),
+            payload_length: U32::new(0),
+            timestamp_ns: U64::new(0),
+        }
+    }
+}
+
+impl EnvelopeHeader {
+    /// Constructs a guaranteed-valid envelope header.
+    #[inline]
+    pub fn new(protocol: u8, metadata_len: u16, payload_len: u32, timestamp_ns: u64) -> Self {
+        Self {
+            magic: U16::new(ENVELOPE_MAGIC),
+            version: ENVELOPE_VERSION,
+            protocol,
+            metadata_length: U16::new(metadata_len),
+            payload_length: U32::new(payload_len),
+            timestamp_ns: U64::new(timestamp_ns),
+        }
+    }
+
+    #[inline]
+    pub fn magic(&self) -> u16 {
+        self.magic.get()
+    }
+
+    #[inline]
+    pub fn version(&self) -> u8 {
+        self.version
+    }
+
+    #[inline]
+    pub fn protocol(&self) -> u8 {
+        self.protocol
+    }
+
+    #[inline]
+    pub fn metadata_length(&self) -> usize {
+        self.metadata_length.get() as usize
+    }
+
+    #[inline]
+    pub fn payload_length(&self) -> usize {
+        self.payload_length.get() as usize
+    }
+
+    #[inline]
+    pub fn timestamp_ns(&self) -> u64 {
+        self.timestamp_ns.get()
+    }
+
+    #[inline]
+    pub fn total_frame_size(&self) -> usize {
+        HEADER_SIZE + self.metadata_length() + self.payload_length()
+    }
+}
+
+/// Zero-copy, non-owning view over a complete, validated envelope frame.
+///
+/// Implements `Deref<Target = [u8]>` to directly access the message payload slice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnvelopeView<'a> {
+    header: &'a EnvelopeHeader,
+    metadata: &'a [u8],
+    payload: &'a [u8],
+}
+
+impl<'a> EnvelopeView<'a> {
+    #[inline]
+    pub fn header(&self) -> &'a EnvelopeHeader {
+        self.header
+    }
+
+    #[inline]
+    pub fn protocol(&self) -> u8 {
+        self.header.protocol()
+    }
+
+    #[inline]
+    pub fn timestamp_ns(&self) -> u64 {
+        self.header.timestamp_ns()
+    }
+
+    #[inline]
+    pub fn metadata(&self) -> &'a [u8] {
+        self.metadata
+    }
+
+    #[inline]
+    pub fn payload(&self) -> &'a [u8] {
+        self.payload
+    }
+}
+
+// "Parse, don't validate": parsing guarantees a fully validated envelope or returns an error.
+impl<'a> TryFrom<&'a [u8]> for EnvelopeView<'a> {
+    type Error = EnvelopeError;
+
+    fn try_from(buf: &'a [u8]) -> Result<Self, Self::Error> {
+        let (header, rest) = EnvelopeHeader::ref_from_prefix(buf)
+            .map_err(|_| EnvelopeError::BufferTooSmall { actual: buf.len() })?;
+
+        let magic = header.magic();
+        if magic != ENVELOPE_MAGIC {
+            return Err(EnvelopeError::InvalidMagic { actual: magic });
+        }
+        if header.version() != ENVELOPE_VERSION {
+            return Err(EnvelopeError::UnsupportedVersion {
+                expected: ENVELOPE_VERSION,
+                actual: header.version(),
+            });
+        }
+
+        let total = header.total_frame_size();
+        if buf.len() < total {
+            return Err(EnvelopeError::FrameTruncated {
+                expected: total,
+                actual: buf.len(),
+            });
+        }
+
+        let meta_len = header.metadata_length();
+        let payload_len = header.payload_length();
+
+        let metadata = &rest[..meta_len];
+        let payload = &rest[meta_len..meta_len + payload_len];
+
+        Ok(Self {
+            header,
+            metadata,
+            payload,
+        })
+    }
+}
+
+impl<'a> Deref for EnvelopeView<'a> {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.payload
+    }
+}
+
+impl<'a> AsRef<[u8]> for EnvelopeView<'a> {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        self.payload
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_valid_envelope_parsing() {
+        let mut raw = vec![0u8; HEADER_SIZE + 4 + 5];
+        let header = EnvelopeHeader::new(10, 4, 5, 999_888_777);
+        header.write_to_prefix(&mut raw).unwrap();
+
+        raw[HEADER_SIZE..HEADER_SIZE + 4].copy_from_slice(b"meta");
+        raw[HEADER_SIZE + 4..].copy_from_slice(b"hello");
+
+        let view = EnvelopeView::try_from(raw.as_slice()).expect("parse failed");
+        assert_eq!(view.protocol(), 10);
+        assert_eq!(view.timestamp_ns(), 999_888_777);
+        assert_eq!(view.metadata(), b"meta");
+        assert_eq!(view.payload(), b"hello");
+        assert_eq!(&*view, b"hello");
+    }
+
+    #[test]
+    fn test_invalid_magic_rejected() {
+        let mut raw = vec![0u8; HEADER_SIZE];
+        raw[0] = 0xFF;
+        assert!(matches!(
+            EnvelopeView::try_from(raw.as_slice()),
+            Err(EnvelopeError::InvalidMagic { .. })
+        ));
+    }
+}

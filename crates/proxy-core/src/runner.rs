@@ -1,0 +1,168 @@
+use crate::backend::Backend;
+use crate::channel::{ChannelError, InputChannel, OutputChannel};
+use crate::config::Config;
+use crate::handler::Handler;
+use crate::threading::{
+    DedicatedThreadStrategy, ExecutionStrategy, SequentialStrategy, ThreadPoolStrategy,
+};
+use std::env;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tracing::info;
+
+/// Orchestrates configuration loading, channel binding, lifecycle signals, and execution strategies.
+pub struct HandlerRunner {
+    config: Config,
+    backend: Arc<dyn Backend>,
+    strategy: Box<dyn ExecutionStrategy>,
+    input_channels: Vec<Box<dyn InputChannel>>,
+    output_channels: Vec<Box<dyn OutputChannel>>,
+    reject_channel: Option<Box<dyn OutputChannel>>,
+    running: Arc<AtomicBool>,
+}
+
+impl HandlerRunner {
+    pub fn new(backend: Arc<dyn Backend>) -> Result<Self, Box<dyn std::error::Error>> {
+        let config_path = env::args().nth(1).unwrap_or_else(|| "proxy.conf".to_string());
+        let config = Config::from_json_file(&config_path).unwrap_or_default();
+        Self::with_config(backend, config)
+    }
+
+    pub fn with_config(
+        backend: Arc<dyn Backend>,
+        config: Config,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let strategy: Box<dyn ExecutionStrategy> = match config
+            .get_or("execution.model", "sequential".to_string())
+            .as_str()
+        {
+            "dedicated" => Box::new(DedicatedThreadStrategy::default()),
+            "thread_pool" | "pool" => {
+                let workers = config.get_or("execution.worker_threads", 0);
+                let cap = config.get_or("execution.queue_capacity", 4096);
+                Box::new(ThreadPoolStrategy::new(workers, cap))
+            }
+            _ => Box::new(SequentialStrategy::default()),
+        };
+
+        info!(
+            strategy = strategy.name(),
+            "Selected execution strategy from configuration"
+        );
+
+        let mut runner = Self {
+            config,
+            backend,
+            strategy,
+            input_channels: Vec::new(),
+            output_channels: Vec::new(),
+            reject_channel: None,
+            running: Arc::new(AtomicBool::new(true)),
+        };
+
+        runner.setup_signals()?;
+        runner.auto_bind_channels()?;
+        Ok(runner)
+    }
+
+    fn setup_signals(&self) -> Result<(), Box<dyn std::error::Error>> {
+        let r = self.running.clone();
+        ctrlc::set_handler(move || {
+            info!("Received shutdown signal (SIGINT / SIGTERM)");
+            r.store(false, Ordering::SeqCst);
+        })?;
+        Ok(())
+    }
+
+    fn auto_bind_channels(&mut self) -> Result<(), ChannelError> {
+        let inputs: Vec<String> = self
+            .config
+            .get::<Vec<String>>("input_channels")
+            .or_else(|| {
+                self.config
+                    .get::<String>("handler.input_channel")
+                    .map(|s| vec![s])
+            })
+            .unwrap_or_default();
+
+        for name in inputs {
+            info!(backend = %self.backend.name(), channel = %name, "Binding input channel");
+            let channel = self.backend.create_input_channel(&name, &self.config)?;
+            self.input_channels.push(channel);
+        }
+
+        let outputs: Vec<String> = self
+            .config
+            .get::<Vec<String>>("output_channels")
+            .or_else(|| {
+                self.config
+                    .get::<String>("handler.output_channel")
+                    .map(|s| vec![s])
+            })
+            .unwrap_or_default();
+
+        for name in outputs {
+            info!(backend = %self.backend.name(), channel = %name, "Binding output channel");
+            let channel = self.backend.create_output_channel(&name, &self.config)?;
+            self.output_channels.push(channel);
+        }
+
+        if let Some(rej_name) = self.config.get::<String>("reject_channel").or_else(|| {
+            self.config.get::<String>("handler.reject_channel")
+        }) {
+            info!(backend = %self.backend.name(), channel = %rej_name, "Binding reject / DLQ channel");
+            let channel = self.backend.create_output_channel(&rej_name, &self.config)?;
+            self.reject_channel = Some(channel);
+        }
+
+        Ok(())
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Sets or overrides the execution strategy.
+    pub fn set_strategy(&mut self, strategy: Box<dyn ExecutionStrategy>) {
+        self.strategy = strategy;
+    }
+
+    /// Executes the configured strategy dispatching received messages to the handler.
+    pub fn run(mut self, handler: Arc<dyn Handler>) -> Result<(), Box<dyn std::error::Error>> {
+        info!(
+            strategy = self.strategy.name(),
+            inputs = self.input_channels.len(),
+            outputs = self.output_channels.len(),
+            has_dlq = self.reject_channel.is_some(),
+            "HandlerRunner event loop starting"
+        );
+
+        let inputs = std::mem::take(&mut self.input_channels);
+        let outputs = std::mem::take(&mut self.output_channels);
+        let dlq = self.reject_channel.take();
+
+        self.strategy
+            .execute(inputs, outputs, dlq, handler, self.running.clone())?;
+
+        info!("HandlerRunner exiting cleanly");
+        Ok(())
+    }
+}
+
+/// Macro generating the standard dedicated main entrypoint for a handler linked to a specific backend.
+#[macro_export]
+macro_rules! run_handler {
+    ($handler_ty:ty, $backend_ty:ty) => {
+        fn main() -> Result<(), Box<dyn std::error::Error>> {
+            $crate::init_default();
+            let backend = std::sync::Arc::new(<$backend_ty>::default());
+            let runner = $crate::HandlerRunner::new(backend)?;
+            let mut handler = <$handler_ty>::default();
+            if let Err(e) = $crate::Handler::on_configure(&mut handler, runner.config()) {
+                return Err(std::io::Error::other(e).into());
+            }
+            runner.run(std::sync::Arc::new(handler))?;
+            Ok(())
+        }
+    };
+}
