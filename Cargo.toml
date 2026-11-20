@@ -1,0 +1,27 @@
+[workspace]
+members = [
+    "crates/proxy-core",
+    "crates/proxy-uds",
+    "crates/proxy-shm",
+    "crates/handlers/print-handler",
+    "crates/handlers/perf-sink-handler",
+    "crates/handlers/xml-verification-handler",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["Proxy Team"]
+license = "Proprietary"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+ctrlc = "3.4"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+memmap2 = "0.9"
+crossbeam-channel = "0.5"
+rayon = "1.10"

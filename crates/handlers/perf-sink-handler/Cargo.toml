@@ -1,0 +1,23 @@
+[package]
+name = "perf-sink-handler"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "perf_sink_handler_uds"
+path = "src/bin/perf_sink_handler_uds.rs"
+
+[[bin]]
+name = "perf_sink_handler_shm"
+path = "src/bin/perf_sink_handler_shm.rs"
+
+[dependencies]
+proxy-core = { path = "../../proxy-core" }
+proxy-uds = { path = "../../proxy-uds" }
+proxy-shm = { path = "../../proxy-shm" }
+tracing.workspace = true

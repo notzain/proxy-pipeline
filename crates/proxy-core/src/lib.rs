@@ -1,0 +1,36 @@
+pub mod diagnostics;
+pub mod lease;
+pub mod pool;
+pub mod scratch;
+pub mod slot;
+pub mod task;
+pub mod telemetry;
+
+pub mod backend;
+pub mod channel;
+pub mod config;
+pub mod envelope;
+pub mod handler;
+pub mod logging;
+pub mod result;
+pub mod runner;
+pub mod threading;
+pub mod traits;
+
+pub use backend::Backend;
+pub use channel::{ChannelError, ChannelSendStatus, InputChannel, OutputChannel};
+pub use config::Config;
+pub use diagnostics::should_log_event_count;
+pub use envelope::{EnvelopeError, EnvelopeHeader, EnvelopeView, MessageView, PayloadFormat, MAX_ENVELOPE_FRAME_BYTES};
+pub use handler::Handler;
+pub use lease::{Lease, LeasedSlice, Settlement, SettlementToken, Settler};
+pub use logging::init_default;
+pub use pool::{BufferPool, PooledBuffer};
+pub use result::MessageResult;
+pub use runner::HandlerRunner;
+pub use scratch::{IngressBuffer, PooledScratch, SyncScratch};
+pub use slot::BufferSlot;
+pub use task::{MessageTask, TaskPayload, TASK_INLINE_CAPACITY};
+pub use telemetry::{Counter, Histogram, MetricsRegistry};
+pub use threading::{DedicatedThreadStrategy, ExecutionStrategy, SequentialStrategy, ThreadPoolStrategy};
+pub use traits::{HandlerProtocol, HandlerRole};

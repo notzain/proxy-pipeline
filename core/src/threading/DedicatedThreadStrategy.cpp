@@ -37,9 +37,9 @@ void DedicatedThreadStrategy::start(Handler::IHandler& handler)
         m_workerThreads.emplace_back([this, &handler, channelName = channel.name(), channelPtr, channelTimeout](Common::Compat::stop_token stoken) {
             PROXY_LOG_DEBUG("Poller thread started for channel '{channel}'", channelName);
 
-            // Thread-private 16-slot scratch buffer; never allocated if this channel provides its own memory.
-            Detail::IngressBatchScratch<16> scratch;
-            Common::Memory::ParallelArray<16, Common::Compat::span<const std::byte>, ::Backend::PayloadFormat, ::Backend::Lease> batch;
+            // Thread-private 32-slot scratch buffer; never allocated if this channel provides its own memory.
+            Detail::IngressBatchScratch<32> scratch;
+            Common::Memory::ParallelArray<32, Common::Compat::span<const std::byte>, ::Backend::PayloadFormat, ::Backend::Lease> batch;
             std::size_t invalidEnvelopeCount = 0;
 
             while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {

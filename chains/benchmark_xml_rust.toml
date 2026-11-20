@@ -1,0 +1,39 @@
+# Benchmark chain: Rust XmlVerificationHandler -> Rust PerfSink
+backend = "uds"
+
+[config]
+log.console = false
+
+[channels.orders_raw]
+path = "/tmp/proxy_bench_raw_rs.sock"
+
+[channels.orders_verified]
+path = "/tmp/proxy_bench_verified_rs.sock"
+
+# Sender producing valid XML orders rapidly (delay_ms = 0 for maximum throughput)
+[[handlers]]
+name = "order_sender"
+type = "dummy_send"
+output_channels = ["orders_raw"]
+[handlers.config]
+"dummy.message" = "<order><customer>DefenseOps</customer><item>TelemetryRadarUnit</item><quantity>42</quantity></order>"
+"dummy.delay_ms" = 0
+"dummy.count" = 10000
+
+# Rust XML Verification Handler checking structure & schema
+[[handlers]]
+name = "xml_validator_rs"
+type = "xml_verification_handler_rs"
+input_channels = ["orders_raw"]
+output_channels = ["orders_verified"]
+[handlers.config]
+"xml.xsd_path" = "chains/order.xsd"
+
+# Rust Performance Sink measuring latency & throughput
+[[handlers]]
+name = "bench_sink"
+type = "perf_sink_handler"
+input_channels = ["orders_verified"]
+[handlers.config]
+"perf.interval_ms" = 500
+"perf.target_count" = 10000

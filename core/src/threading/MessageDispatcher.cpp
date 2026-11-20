@@ -26,7 +26,7 @@ void dispatchReceivedBatch(
     auto& s_droppedCounter = registry.counter(
         "messages_dropped_total", "Total malformed messages dropped");
 
-    Common::Memory::ParallelArray<16, Backend::MessageView, Backend::Lease> validBatch;
+    Common::Memory::ParallelArray<32, Backend::MessageView, Backend::Lease> validBatch;
     const bool hasLeases = !leases.empty();
     std::size_t batchBytes = 0;
 
