@@ -27,6 +27,8 @@ impl UdsInputChannel {
         }
 
         let socket = UnixDatagram::bind(&socket_path)?;
+        // Match C++ UdsInputChannel 8 MB receive buffer for bursty datagram traffic
+        let _ = nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::RcvBuf, &(8 * 1024 * 1024));
         info!(channel = %name, path = %socket_path.display(), "Bound UDS input datagram socket");
 
         Ok(Self {
@@ -109,5 +111,40 @@ impl Drop for UdsInputChannel {
         if self.socket_path.exists() {
             let _ = fs::remove_file(&self.socket_path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::output::UdsOutputChannel;
+    use proxy_core::channel::OutputChannel;
+    use proxy_core::slot::BufferSlot;
+    use std::io::IoSlice;
+
+    #[test]
+    fn test_uds_roundtrip_and_batch() {
+        let path = std::env::temp_dir().join(format!(
+            "proxy_uds_test_{}_{}.sock",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+
+        let mut rx = UdsInputChannel::bind("in", &path).unwrap();
+        let tx = UdsOutputChannel::connect("out", &path).unwrap();
+
+        tx.send(b"dgram1").unwrap();
+        tx.send_vectored(&[IoSlice::new(b"dgram"), IoSlice::new(b"2")]).unwrap();
+
+        let mut b1 = [0u8; 64];
+        let mut b2 = [0u8; 64];
+        let mut slots = [BufferSlot::new(&mut b1), BufferSlot::new(&mut b2)];
+        let cnt = rx.receive_batch(&mut slots, Some(Duration::from_millis(200))).unwrap();
+        assert_eq!(cnt, 2);
+        assert_eq!(slots[0].filled_bytes(), b"dgram1");
+        assert_eq!(slots[1].filled_bytes(), b"dgram2");
     }
 }

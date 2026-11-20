@@ -1,3 +1,4 @@
+use crate::envelope::MessageView;
 use crate::slot::BufferSlot;
 use std::io::IoSlice;
 use std::time::Duration;
@@ -110,6 +111,16 @@ pub trait OutputChannel: Send + Sync {
     /// Transmits multiple disjoint slices (e.g. Header + Payload) as a single contiguous
     /// wire message without requiring an intermediate allocation or memory copy.
     fn send_vectored(&self, bufs: &[IoSlice<'_>]) -> Result<usize, ChannelError>;
+
+    /// Sends a single `MessageView` (forwarding its wire frame if enveloped, or raw bytes).
+    fn send_message(&self, message: &MessageView<'_>) -> Result<usize, ChannelError> {
+        self.send(message.frame())
+    }
+
+    /// Sends a single `MessageView` with rich status feedback (`ChannelSendStatus`).
+    fn send_message_with_status(&self, message: &MessageView<'_>) -> ChannelSendStatus {
+        self.send_with_status(message.frame())
+    }
 
     /// Egress batching:
     /// Transmits multiple independent message frames in one logical dispatch.

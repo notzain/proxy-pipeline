@@ -11,7 +11,7 @@
 
 use crate::channel::{ChannelError, InputChannel};
 use crate::envelope::PayloadFormat;
-use crate::lease::Lease;
+use crate::lease::{Lease, LeasedSlice};
 use crate::pool::{BufferPool, PooledBuffer};
 use crate::slot::BufferSlot;
 use std::time::Duration;
@@ -63,8 +63,8 @@ impl<const BATCH_SIZE: usize> SyncScratch<BATCH_SIZE> {
 
 /// Owned ingress buffer produced by `PooledScratch::receive_batch`.
 pub enum IngressBuffer {
-    /// Zero-copy externally owned memory from an active `Lease`.
-    Leased { ptr: *const u8, len: usize },
+    /// Zero-copy externally owned memory bound to its active `Lease`.
+    Leased(LeasedSlice),
     /// Pre-allocated block from `BufferPool` (zero-copy).
     Pooled(PooledBuffer),
     /// Slice into `PooledScratch`'s fallback buffer (when pool was exhausted).
@@ -74,6 +74,8 @@ pub enum IngressBuffer {
 /// Scratch manager for asynchronous batched pool dispatch (`ThreadPoolStrategy`).
 pub struct PooledScratch<const BATCH_SIZE: usize = 32> {
     fallback_bufs: Option<Vec<Vec<u8>>>,
+    pooled_bufs: Vec<Option<PooledBuffer>>,
+    meta: Vec<(usize, PayloadFormat, Lease, Option<*const u8>)>,
 }
 
 impl<const BATCH_SIZE: usize> Default for PooledScratch<BATCH_SIZE> {
@@ -86,6 +88,8 @@ impl<const BATCH_SIZE: usize> PooledScratch<BATCH_SIZE> {
     pub fn new() -> Self {
         Self {
             fallback_bufs: None,
+            pooled_bufs: Vec::with_capacity(BATCH_SIZE),
+            meta: Vec::with_capacity(BATCH_SIZE),
         }
     }
 
@@ -110,30 +114,29 @@ impl<const BATCH_SIZE: usize> PooledScratch<BATCH_SIZE> {
                 let lease = std::mem::take(&mut slot.lease);
                 let format = slot.format();
                 let bytes = slot.filled_bytes();
-                let buf = IngressBuffer::Leased {
-                    ptr: bytes.as_ptr(),
-                    len: bytes.len(),
-                };
-                on_item(buf, format, lease);
+                let leased = unsafe { LeasedSlice::from_raw_parts(bytes.as_ptr(), bytes.len(), lease) };
+                on_item(IngressBuffer::Leased(leased), format, Lease::empty());
             }
             return Ok(count);
         }
 
         let can_direct_pool = pool.block_size() >= DEFAULT_SLOT_CAPACITY;
-        let mut pooled_bufs: Vec<Option<PooledBuffer>> = (0..BATCH_SIZE)
-            .map(|_| if can_direct_pool { pool.acquire() } else { None })
-            .collect();
+        self.pooled_bufs.clear();
+        for _ in 0..BATCH_SIZE {
+            self.pooled_bufs
+                .push(if can_direct_pool { pool.acquire() } else { None });
+        }
 
-        let needs_fallback = pooled_bufs.iter().any(|p| p.is_none());
+        let needs_fallback = self.pooled_bufs.iter().any(|p| p.is_none());
         if needs_fallback && self.fallback_bufs.is_none() {
             self.fallback_bufs = Some(vec![vec![0u8; DEFAULT_SLOT_CAPACITY]; BATCH_SIZE]);
         }
 
-        let mut meta: Vec<(usize, PayloadFormat, Lease, Option<*const u8>)> =
-            Vec::with_capacity(BATCH_SIZE);
+        self.meta.clear();
         let count = {
             let mut fallback_iter = self.fallback_bufs.as_deref_mut().map(|v| v.iter_mut());
-            let mut slots: Vec<BufferSlot<'_>> = pooled_bufs
+            let mut slots: Vec<BufferSlot<'_>> = self
+                .pooled_bufs
                 .iter_mut()
                 .map(|opt_pb| {
                     if let Some(pb) = opt_pb.as_mut() {
@@ -156,17 +159,18 @@ impl<const BATCH_SIZE: usize> PooledScratch<BATCH_SIZE> {
                     None
                 };
                 let len = slot.filled_bytes().len();
-                meta.push((len, format, lease, leased_ptr));
+                self.meta.push((len, format, lease, leased_ptr));
             }
             count
         };
 
         // `slots` is dropped here, releasing borrows on `pooled_bufs` and `fallback_bufs`.
-        // Unused pre-acquired `PooledBuffer`s beyond `count` are returned to the pool on drop.
-        for (i, (len, format, lease, leased_ptr)) in meta.into_iter().enumerate() {
+        // Unused pre-acquired `PooledBuffer`s beyond `count` are returned to the pool on clear/drop.
+        for (i, (len, format, lease, leased_ptr)) in self.meta.drain(..).enumerate() {
             if let Some(ptr) = leased_ptr {
-                on_item(IngressBuffer::Leased { ptr, len }, format, lease);
-            } else if let Some(mut pb) = pooled_bufs[i].take() {
+                let leased = unsafe { LeasedSlice::from_raw_parts(ptr, len, lease) };
+                on_item(IngressBuffer::Leased(leased), format, Lease::empty());
+            } else if let Some(mut pb) = self.pooled_bufs[i].take() {
                 pb.set_len(len);
                 on_item(IngressBuffer::Pooled(pb), format, lease);
             } else if let Some(fb_list) = &self.fallback_bufs {
@@ -174,6 +178,7 @@ impl<const BATCH_SIZE: usize> PooledScratch<BATCH_SIZE> {
                 on_item(IngressBuffer::Fallback(copy), format, lease);
             }
         }
+        self.pooled_bufs.clear();
 
         Ok(count)
     }

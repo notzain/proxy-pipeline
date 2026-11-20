@@ -266,6 +266,7 @@ dependencies = [
 name = "proxy-shm"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "memmap2",
  "proxy-core",
  "thiserror",

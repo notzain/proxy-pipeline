@@ -309,6 +309,74 @@ impl<'a> MessageView<'a> {
             Self::Raw(_) => None,
         }
     }
+
+    /// Serializes a complete binary envelope (header + metadata + payload) into `dst`.
+    /// Returns the total number of bytes written.
+    pub fn pack_into(
+        dst: &mut [u8],
+        protocol: u8,
+        metadata: &[u8],
+        payload: &[u8],
+        timestamp_ns: u64,
+    ) -> Result<usize, EnvelopeError> {
+        let meta_len = u16::try_from(metadata.len()).map_err(|_| EnvelopeError::FrameTooLarge {
+            actual: HEADER_SIZE + metadata.len() + payload.len(),
+            max: MAX_ENVELOPE_FRAME_BYTES,
+        })?;
+        let payload_len = u32::try_from(payload.len()).map_err(|_| EnvelopeError::FrameTooLarge {
+            actual: HEADER_SIZE + metadata.len() + payload.len(),
+            max: MAX_ENVELOPE_FRAME_BYTES,
+        })?;
+        let total = HEADER_SIZE + metadata.len() + payload.len();
+        if total > MAX_ENVELOPE_FRAME_BYTES {
+            return Err(EnvelopeError::FrameTooLarge {
+                actual: total,
+                max: MAX_ENVELOPE_FRAME_BYTES,
+            });
+        }
+        if dst.len() < total {
+            return Err(EnvelopeError::BufferTooSmall { actual: dst.len() });
+        }
+
+        let header = EnvelopeHeader::new(protocol, meta_len, payload_len, timestamp_ns);
+        header
+            .write_to_prefix(dst)
+            .map_err(|_| EnvelopeError::BufferTooSmall { actual: dst.len() })?;
+
+        let meta_end = HEADER_SIZE + metadata.len();
+        if !metadata.is_empty() {
+            dst[HEADER_SIZE..meta_end].copy_from_slice(metadata);
+        }
+        if !payload.is_empty() {
+            dst[meta_end..total].copy_from_slice(payload);
+        }
+
+        Ok(total)
+    }
+
+    /// Allocates and serializes a complete binary envelope (header + metadata + payload).
+    pub fn pack(
+        protocol: u8,
+        metadata: &[u8],
+        payload: &[u8],
+        timestamp_ns: u64,
+    ) -> Result<Vec<u8>, EnvelopeError> {
+        let total = HEADER_SIZE + metadata.len() + payload.len();
+        if total > MAX_ENVELOPE_FRAME_BYTES {
+            return Err(EnvelopeError::FrameTooLarge {
+                actual: total,
+                max: MAX_ENVELOPE_FRAME_BYTES,
+            });
+        }
+        let mut buf = vec![0u8; total];
+        Self::pack_into(&mut buf, protocol, metadata, payload, timestamp_ns)?;
+        Ok(buf)
+    }
+
+    /// Allocates and serializes a raw-protocol envelope (protocol = 0, empty metadata).
+    pub fn pack_raw(payload: &[u8], timestamp_ns: u64) -> Result<Vec<u8>, EnvelopeError> {
+        Self::pack(0, &[], payload, timestamp_ns)
+    }
 }
 
 impl<'a> From<EnvelopeView<'a>> for MessageView<'a> {
@@ -380,5 +448,22 @@ mod tests {
         let raw_view = MessageView::parse(b"raw payload", PayloadFormat::Raw).unwrap();
         assert!(!raw_view.is_enveloped());
         assert_eq!(raw_view.payload(), b"raw payload");
+    }
+
+    #[test]
+    fn test_pack_and_pack_into_roundtrip() {
+        let frame = MessageView::pack(7, b"meta", b"payload", 123456).unwrap();
+        let parsed = MessageView::parse(&frame, PayloadFormat::Enveloped).unwrap();
+        assert!(parsed.is_enveloped());
+        assert_eq!(parsed.protocol(), 7);
+        assert_eq!(parsed.metadata(), b"meta");
+        assert_eq!(parsed.payload(), b"payload");
+        assert_eq!(parsed.timestamp_ns(), 123456);
+
+        let raw_frame = MessageView::pack_raw(b"abc", 99).unwrap();
+        let raw_parsed = EnvelopeView::try_from(raw_frame.as_slice()).unwrap();
+        assert_eq!(raw_parsed.protocol(), 0);
+        assert_eq!(raw_parsed.metadata(), b"");
+        assert_eq!(raw_parsed.payload(), b"abc");
     }
 }

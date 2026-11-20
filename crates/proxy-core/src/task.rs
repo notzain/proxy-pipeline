@@ -9,8 +9,9 @@
 //! Completely eliminates heap allocations on the hot multi-threaded dispatch path.
 
 use crate::envelope::PayloadFormat;
-use crate::lease::Lease;
+use crate::lease::{Lease, LeasedSlice};
 use crate::pool::PooledBuffer;
+use std::sync::Arc;
 
 pub const TASK_INLINE_CAPACITY: usize = 256;
 
@@ -22,24 +23,17 @@ pub enum TaskPayload {
         bytes: [u8; TASK_INLINE_CAPACITY],
         len: usize,
     },
-    /// Zero-copy externally owned memory from an active Lease (SHM, Vendor SDK).
-    Leased {
-        ptr: *const u8,
-        len: usize,
-    },
+    /// Zero-copy externally owned memory bound to its `Lease` (SHM, Vendor SDK).
+    Leased(LeasedSlice),
     /// Pooled memory from a stationary pre-allocated `BufferPool`.
     Pooled(PooledBuffer),
     /// Heap fallback for rare edge cases when pool is temporarily exhausted.
     Heap(Vec<u8>),
 }
 
-// Safety: Leased pointer is guaranteed valid and pinned by the active Lease until settled.
-unsafe impl Send for TaskPayload {}
-unsafe impl Sync for TaskPayload {}
-
 /// Self-contained message task queued to worker threads.
 pub struct MessageTask {
-    channel_name: String,
+    channel_name: Arc<str>,
     payload: TaskPayload,
     pub lease: Lease,
 }
@@ -47,32 +41,32 @@ pub struct MessageTask {
 impl MessageTask {
     /// Constructs an SBO inline task if payload <= 256 bytes.
     #[inline]
-    pub fn new_inline(channel_name: String, src: &[u8]) -> Self {
+    pub fn new_inline(channel_name: impl Into<Arc<str>>, src: &[u8]) -> Self {
         let mut bytes = [0u8; TASK_INLINE_CAPACITY];
         let len = src.len().min(TASK_INLINE_CAPACITY);
         bytes[..len].copy_from_slice(&src[..len]);
         Self {
-            channel_name,
+            channel_name: channel_name.into(),
             payload: TaskPayload::Inline { bytes, len },
             lease: Lease::empty(),
         }
     }
 
-    /// Constructs a zero-copy leased task wrapping externally owned memory and its Lease.
+    /// Constructs a zero-copy leased task wrapping a `LeasedSlice`.
     #[inline]
-    pub fn new_leased(channel_name: String, ptr: *const u8, len: usize, lease: Lease) -> Self {
+    pub fn new_leased(channel_name: impl Into<Arc<str>>, slice: LeasedSlice) -> Self {
         Self {
-            channel_name,
-            payload: TaskPayload::Leased { ptr, len },
-            lease,
+            channel_name: channel_name.into(),
+            payload: TaskPayload::Leased(slice),
+            lease: Lease::empty(),
         }
     }
 
     /// Constructs a pooled task using a borrowed slice from `BufferPool`.
     #[inline]
-    pub fn new_pooled(channel_name: String, buffer: PooledBuffer) -> Self {
+    pub fn new_pooled(channel_name: impl Into<Arc<str>>, buffer: PooledBuffer) -> Self {
         Self {
-            channel_name,
+            channel_name: channel_name.into(),
             payload: TaskPayload::Pooled(buffer),
             lease: Lease::empty(),
         }
@@ -80,9 +74,9 @@ impl MessageTask {
 
     /// Constructs a heap fallback task.
     #[inline]
-    pub fn new_heap(channel_name: String, data: Vec<u8>) -> Self {
+    pub fn new_heap(channel_name: impl Into<Arc<str>>, data: Vec<u8>) -> Self {
         Self {
-            channel_name,
+            channel_name: channel_name.into(),
             payload: TaskPayload::Heap(data),
             lease: Lease::empty(),
         }
@@ -100,11 +94,20 @@ impl MessageTask {
         &self.channel_name
     }
 
+    /// Extracts the ownership lease for settlement at dispatch time.
+    #[inline]
+    pub fn take_lease(&mut self) -> Lease {
+        match &mut self.payload {
+            TaskPayload::Leased(slice) => std::mem::take(&mut slice.lease),
+            _ => std::mem::take(&mut self.lease),
+        }
+    }
+
     /// Returns how `payload_slice()` must be interpreted (`Raw` for leased views, `Enveloped` otherwise).
     #[inline]
     pub fn format(&self) -> PayloadFormat {
         match &self.payload {
-            TaskPayload::Leased { .. } => PayloadFormat::Raw,
+            TaskPayload::Leased(_) => PayloadFormat::Raw,
             TaskPayload::Inline { .. } | TaskPayload::Pooled(_) | TaskPayload::Heap(_) => {
                 PayloadFormat::Enveloped
             }
@@ -115,9 +118,7 @@ impl MessageTask {
     pub fn payload_slice(&self) -> &[u8] {
         match &self.payload {
             TaskPayload::Inline { bytes, len } => &bytes[..*len],
-            TaskPayload::Leased { ptr, len } => unsafe {
-                std::slice::from_raw_parts(*ptr, *len)
-            },
+            TaskPayload::Leased(slice) => slice.as_slice(),
             TaskPayload::Pooled(buf) => buf.as_slice(),
             TaskPayload::Heap(vec) => vec.as_slice(),
         }
@@ -130,7 +131,7 @@ mod tests {
 
     #[test]
     fn test_task_inline_sbo() {
-        let task = MessageTask::new_inline("test_ch".to_string(), b"small payload");
+        let task = MessageTask::new_inline("test_ch", b"small payload");
         assert_eq!(task.channel_name(), "test_ch");
         assert_eq!(task.payload_slice(), b"small payload");
     }

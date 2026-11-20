@@ -115,39 +115,69 @@ impl ThreadPoolStrategy {
         invalid_envelope_count: &mut u64,
         handler_mutex: Option<&Mutex<()>>,
     ) {
+        const STACK_BATCH: usize = 32;
         let total = tasks.len();
         let mut batch_start = 0;
 
         // Group consecutive tasks from the same input channel so on_batch_received() runs vectorized.
         while batch_start < total {
-            let ch_name = tasks[batch_start].channel_name().to_string();
             let mut batch_end = batch_start + 1;
-            while batch_end < total && tasks[batch_end].channel_name() == ch_name {
-                batch_end += 1;
+            {
+                let ch_name = tasks[batch_start].channel_name();
+                while batch_end < total && tasks[batch_end].channel_name() == ch_name {
+                    batch_end += 1;
+                }
             }
 
             let span_count = batch_end - batch_start;
-            let mut leases: Vec<Lease> = Vec::with_capacity(span_count);
-            let mut formats: Vec<PayloadFormat> = Vec::with_capacity(span_count);
-            for t in &mut tasks[batch_start..batch_end] {
-                formats.push(t.format());
-                leases.push(std::mem::take(&mut t.lease));
-            }
-            let raw_messages: Vec<&[u8]> = tasks[batch_start..batch_end]
-                .iter()
-                .map(|t| t.payload_slice())
-                .collect();
+            if span_count <= STACK_BATCH {
+                let mut leases: [Lease; STACK_BATCH] = std::array::from_fn(|_| Lease::empty());
+                let mut formats = [PayloadFormat::Enveloped; STACK_BATCH];
+                let mut raw_messages: [&[u8]; STACK_BATCH] = [&[]; STACK_BATCH];
 
-            dispatch_received_batch(
-                handler,
-                &ch_name,
-                &raw_messages,
-                &formats,
-                &mut leases,
-                reject_channel,
-                invalid_envelope_count,
-                handler_mutex,
-            );
+                for (i, t) in tasks[batch_start..batch_end].iter_mut().enumerate() {
+                    formats[i] = t.format();
+                    leases[i] = t.take_lease();
+                }
+                for (i, t) in tasks[batch_start..batch_end].iter().enumerate() {
+                    raw_messages[i] = t.payload_slice();
+                }
+
+                let ch_name = tasks[batch_start].channel_name();
+                dispatch_received_batch(
+                    handler,
+                    ch_name,
+                    &raw_messages[..span_count],
+                    &formats[..span_count],
+                    &mut leases[..span_count],
+                    reject_channel,
+                    invalid_envelope_count,
+                    handler_mutex,
+                );
+            } else {
+                let mut leases: Vec<Lease> = Vec::with_capacity(span_count);
+                let mut formats: Vec<PayloadFormat> = Vec::with_capacity(span_count);
+                for t in &mut tasks[batch_start..batch_end] {
+                    formats.push(t.format());
+                    leases.push(t.take_lease());
+                }
+                let raw_messages: Vec<&[u8]> = tasks[batch_start..batch_end]
+                    .iter()
+                    .map(|t| t.payload_slice())
+                    .collect();
+
+                let ch_name = tasks[batch_start].channel_name();
+                dispatch_received_batch(
+                    handler,
+                    ch_name,
+                    &raw_messages,
+                    &formats,
+                    &mut leases,
+                    reject_channel,
+                    invalid_envelope_count,
+                    handler_mutex,
+                );
+            }
 
             batch_start = batch_end;
         }
@@ -220,9 +250,9 @@ impl ExecutionStrategy for ThreadPoolStrategy {
             ingress_handles.push(thread::spawn(move || {
                 let poll_timeout = Some(Duration::from_millis(10));
                 let mut scratch = PooledScratch::<BATCH_SIZE>::new();
+                let ch_name: Arc<str> = Arc::from(channel.name());
 
                 while r.load(Ordering::Relaxed) {
-                    let ch_name = channel.name().to_string();
                     let recv_res = scratch.receive_batch(
                         channel.as_mut(),
                         &bpool,
@@ -230,9 +260,7 @@ impl ExecutionStrategy for ThreadPoolStrategy {
                         |buf, format, lease| {
                             let target_worker = if strict_fifo {
                                 let raw_slice = match &buf {
-                                    IngressBuffer::Leased { ptr, len } => unsafe {
-                                        std::slice::from_raw_parts(*ptr, *len)
-                                    },
+                                    IngressBuffer::Leased(slice) => slice.as_slice(),
                                     IngressBuffer::Pooled(pb) => pb.as_slice(),
                                     IngressBuffer::Fallback(vec) => vec.as_slice(),
                                 };
@@ -247,24 +275,24 @@ impl ExecutionStrategy for ThreadPoolStrategy {
                             };
 
                             let task = match buf {
-                                IngressBuffer::Leased { ptr, len } => {
-                                    MessageTask::new_leased(ch_name.clone(), ptr, len, lease)
+                                IngressBuffer::Leased(slice) => {
+                                    MessageTask::new_leased(Arc::clone(&ch_name), slice)
                                 }
                                 IngressBuffer::Pooled(pb) => {
                                     if pb.len() <= TASK_INLINE_CAPACITY {
-                                        MessageTask::new_inline(ch_name.clone(), pb.as_slice())
+                                        MessageTask::new_inline(Arc::clone(&ch_name), pb.as_slice())
                                             .with_lease(lease)
                                     } else {
-                                        MessageTask::new_pooled(ch_name.clone(), pb)
+                                        MessageTask::new_pooled(Arc::clone(&ch_name), pb)
                                             .with_lease(lease)
                                     }
                                 }
                                 IngressBuffer::Fallback(vec) => {
                                     if vec.len() <= TASK_INLINE_CAPACITY {
-                                        MessageTask::new_inline(ch_name.clone(), &vec)
+                                        MessageTask::new_inline(Arc::clone(&ch_name), &vec)
                                             .with_lease(lease)
                                     } else {
-                                        MessageTask::new_heap(ch_name.clone(), vec)
+                                        MessageTask::new_heap(Arc::clone(&ch_name), vec)
                                             .with_lease(lease)
                                     }
                                 }
