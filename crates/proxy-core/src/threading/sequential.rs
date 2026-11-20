@@ -95,25 +95,25 @@ impl SequentialStrategy {
             }
         };
 
-        let mut leases: Vec<Lease> = Vec::with_capacity(batch_count);
-        let mut formats: Vec<PayloadFormat> = Vec::with_capacity(batch_count);
-        for slot in slots.iter_mut().take(batch_count) {
-            leases.push(std::mem::take(&mut slot.lease));
-            formats.push(slot.format());
-        }
+        let mut leases: [Lease; 32] = std::array::from_fn(|_| Lease::empty());
+        let mut formats = [PayloadFormat::Enveloped; 32];
+        let mut raw_messages: [&[u8]; 32] = [&[]; 32];
 
-        let raw_messages: Vec<&[u8]> = slots
-            .iter()
-            .take(batch_count)
-            .map(|slot| slot.filled_bytes())
-            .collect();
+        let count = batch_count.min(32);
+        for i in 0..count {
+            leases[i] = std::mem::take(&mut slots[i].lease);
+            formats[i] = slots[i].format();
+        }
+        for i in 0..count {
+            raw_messages[i] = slots[i].filled_bytes();
+        }
 
         dispatch_received_batch(
             handler,
             channel.name(),
-            &raw_messages,
-            &formats,
-            &mut leases,
+            &raw_messages[..count],
+            &formats[..count],
+            &mut leases[..count],
             reject_channel,
             invalid_envelope_count,
             None,

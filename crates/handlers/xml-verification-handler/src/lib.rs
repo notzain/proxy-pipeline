@@ -5,8 +5,10 @@ use proxy_core::envelope::MessageView;
 use proxy_core::handler::Handler;
 use proxy_core::result::{DropError, MessageResult};
 use proxy_core::traits::{HandlerProtocol, HandlerRole};
+use proxy_core::should_log_event_count;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tracing::{debug, info, warn};
 use xmlschema::{parse_schema, validate, Schema};
@@ -23,6 +25,8 @@ pub struct XmlVerificationHandler {
     xsd_path: Option<PathBuf>,
     schema: Option<Schema>,
     output_channel: Option<Box<dyn OutputChannel>>,
+    worker_pool: Option<rayon::ThreadPool>,
+    rejected_count: AtomicU64,
 }
 
 impl XmlVerificationHandler {
@@ -119,6 +123,19 @@ impl Handler for XmlVerificationHandler {
             .map_err(|e| format!("Failed to create output channel '{}': {}", out_name, e))?;
         self.output_channel = Some(channel);
 
+        let hw = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let default_workers = hw.min(4).max(1);
+        let worker_threads = config.get_or("xml.worker_threads", default_workers);
+        if worker_threads > 1 {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(worker_threads)
+                .build()
+                .map_err(|e| format!("Failed to create XML worker pool: {}", e))?;
+            self.worker_pool = Some(pool);
+        }
+
         Ok(())
     }
 
@@ -135,7 +152,10 @@ impl Handler for XmlVerificationHandler {
                 MessageResult::forwarded()
             }
             Err(reason) => {
-                warn!(channel = %channel_name, reason = %reason, "XSD validation rejected message");
+                let cnt = self.rejected_count.fetch_add(1, Ordering::Relaxed) + 1;
+                if should_log_event_count(cnt) {
+                    warn!(channel = %channel_name, reason = %reason, count = cnt, "XSD validation rejected message");
+                }
                 MessageResult::Dropped(DropError::dynamic(400, reason))
             }
         }
@@ -162,35 +182,67 @@ impl Handler for XmlVerificationHandler {
                 out_results[i] = match self.validate_payload(&messages[i]) {
                     Ok(()) => MessageResult::forwarded(),
                     Err(reason) => {
-                        warn!(channel = %channel_name, reason = %reason, "XSD validation rejected message");
+                        let cnt = self.rejected_count.fetch_add(1, Ordering::Relaxed) + 1;
+                        if should_log_event_count(cnt) {
+                            warn!(channel = %channel_name, reason = %reason, count = cnt, "XSD validation rejected message");
+                        }
                         MessageResult::Dropped(DropError::dynamic(400, reason))
                     }
                 };
             }
         } else {
-            // Rayon parallel iterator: concurrently validates XML documents without data races
-            messages[..count]
-                .par_iter()
-                .zip(out_results[..count].par_iter_mut())
-                .for_each(|(msg, res)| {
-                    *res = match self.validate_payload(msg) {
-                        Ok(()) => MessageResult::forwarded(),
-                        Err(reason) => MessageResult::Dropped(DropError::dynamic(400, reason)),
-                    };
-                });
+            let mut validate_parallel = || {
+                messages[..count]
+                    .par_iter()
+                    .zip(out_results[..count].par_iter_mut())
+                    .for_each(|(msg, res)| {
+                        *res = match self.validate_payload(msg) {
+                            Ok(()) => MessageResult::forwarded(),
+                            Err(reason) => {
+                                let cnt = self.rejected_count.fetch_add(1, Ordering::Relaxed) + 1;
+                                if should_log_event_count(cnt) {
+                                    warn!(channel = %channel_name, reason = %reason, count = cnt, "XSD validation rejected message");
+                                }
+                                MessageResult::Dropped(DropError::dynamic(400, reason))
+                            }
+                        };
+                    });
+            };
+
+            if let Some(pool) = &self.worker_pool {
+                pool.install(validate_parallel);
+            } else {
+                validate_parallel();
+            }
         }
 
-        // Vectorized egress batching matching C++ XmlVerificationHandler
+        // Vectorized egress batching matching C++ XmlVerificationHandler (stack-allocated for <= 64)
         if let Some(out) = &self.output_channel {
-            let mut valid_frames = Vec::with_capacity(count);
-            for i in 0..count {
-                if out_results[i].is_forwarded() {
-                    valid_frames.push(messages[i].frame());
+            if count <= 64 {
+                let mut stack_frames: [&[u8]; 64] = [&[]; 64];
+                let mut valid_count = 0;
+                for i in 0..count {
+                    if out_results[i].is_forwarded() {
+                        stack_frames[valid_count] = messages[i].frame();
+                        valid_count += 1;
+                    }
                 }
-            }
-            if !valid_frames.is_empty() {
-                if let Err(e) = out.send_batch(&valid_frames) {
-                    warn!(channel = %out.name(), error = %e, count = valid_frames.len(), "Failed to forward validated batch");
+                if valid_count > 0 {
+                    if let Err(e) = out.send_batch(&stack_frames[..valid_count]) {
+                        warn!(channel = %out.name(), error = %e, count = valid_count, "Failed to forward validated batch");
+                    }
+                }
+            } else {
+                let mut valid_frames = Vec::with_capacity(count);
+                for i in 0..count {
+                    if out_results[i].is_forwarded() {
+                        valid_frames.push(messages[i].frame());
+                    }
+                }
+                if !valid_frames.is_empty() {
+                    if let Err(e) = out.send_batch(&valid_frames) {
+                        warn!(channel = %out.name(), error = %e, count = valid_frames.len(), "Failed to forward validated batch");
+                    }
                 }
             }
         }
@@ -221,6 +273,8 @@ mod tests {
             xsd_path: None,
             schema: Some(schema),
             output_channel: None,
+            worker_pool: None,
+            rejected_count: AtomicU64::new(0),
         };
 
         let valid_xml = b"<order><customer>DefenseOps</customer><item>Radar</item><quantity>5</quantity></order>";
@@ -256,6 +310,8 @@ mod tests {
             xsd_path: None,
             schema: Some(schema),
             output_channel: None,
+            worker_pool: None,
+            rejected_count: AtomicU64::new(0),
         };
 
         let valid_xml: &[u8] = b"<order><customer>Alpha</customer><item>Radar</item><quantity>10</quantity></order>";

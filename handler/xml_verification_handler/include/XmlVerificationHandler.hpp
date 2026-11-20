@@ -2,6 +2,7 @@
 
 #include "common/compat/Span.hpp"
 #include "core/handler/PipelineHandler.hpp"
+#include <atomic>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -74,7 +75,10 @@ protected:
     bool onConfigure(const Core::Config::Configuration& config) override;
 
 private:
+    struct BatchPool;
     std::unique_ptr<XmlSchemaValidator> m_validator;
+    std::unique_ptr<BatchPool> m_batchPool;
+    mutable std::atomic<std::size_t> m_rejectedCount { 0 };
 };
 
 } // namespace Proxy::Handler

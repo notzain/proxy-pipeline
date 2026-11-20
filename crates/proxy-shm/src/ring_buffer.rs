@@ -145,6 +145,127 @@ impl ShmRingBuffer {
         }
     }
 
+    pub fn push_vectored(&self, bufs: &[IoSlice<'_>]) -> Result<usize, ChannelError> {
+        let total_len: usize = bufs.iter().map(|b| b.len()).sum();
+        if total_len > SLOT_PAYLOAD_SIZE {
+            return Err(ChannelError::BufferTooSmall {
+                capacity: SLOT_PAYLOAD_SIZE,
+                needed: total_len,
+            });
+        }
+
+        let mask = (self.capacity - 1) as u64;
+        let header = self.header();
+        let mut pos = header.write_index.load(Ordering::Relaxed);
+
+        loop {
+            let slot_idx = (pos & mask) as usize;
+            let slot_base = self.slot_ptr(slot_idx);
+            let seq = unsafe { (*(slot_base as *const AtomicU64)).load(Ordering::Acquire) };
+            let diff = (seq as i64) - (pos as i64);
+
+            if diff == 0 {
+                if header
+                    .write_index
+                    .compare_exchange_weak(pos, pos + 1, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    unsafe {
+                        let len_ptr = slot_base.add(8) as *mut u32;
+                        *len_ptr = total_len as u32;
+                        let mut dst = slot_base.add(12);
+                        for b in bufs {
+                            let n = b.len();
+                            if n > 0 {
+                                std::ptr::copy_nonoverlapping(b.as_ptr(), dst, n);
+                                dst = dst.add(n);
+                            }
+                        }
+                        (*(slot_base as *const AtomicU64)).store(pos + 1, Ordering::Release);
+                    }
+                    return Ok(total_len);
+                }
+            } else if diff < 0 {
+                return Err(ChannelError::Timeout);
+            } else {
+                pos = header.write_index.load(Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn push_batch(&self, frames: &[&[u8]]) -> Result<usize, ChannelError> {
+        if frames.is_empty() {
+            return Ok(0);
+        }
+
+        let mask = (self.capacity - 1) as u64;
+        let header = self.header();
+        let mut pos = header.write_index.load(Ordering::Relaxed);
+
+        loop {
+            let mut avail = 0usize;
+            for (k, frame) in frames.iter().enumerate() {
+                if frame.len() > SLOT_PAYLOAD_SIZE {
+                    if avail > 0 {
+                        break;
+                    }
+                    return Err(ChannelError::BufferTooSmall {
+                        capacity: SLOT_PAYLOAD_SIZE,
+                        needed: frame.len(),
+                    });
+                }
+                let p = pos + k as u64;
+                let slot_idx = (p & mask) as usize;
+                let slot_base = self.slot_ptr(slot_idx);
+                let seq = unsafe { (*(slot_base as *const AtomicU64)).load(Ordering::Acquire) };
+                let diff = (seq as i64) - (p as i64);
+                if diff == 0 {
+                    avail += 1;
+                } else {
+                    break;
+                }
+            }
+
+            if avail == 0 {
+                let slot_idx = (pos & mask) as usize;
+                let slot_base = self.slot_ptr(slot_idx);
+                let seq = unsafe { (*(slot_base as *const AtomicU64)).load(Ordering::Acquire) };
+                let diff = (seq as i64) - (pos as i64);
+                if diff < 0 {
+                    return Err(ChannelError::Timeout);
+                }
+                pos = header.write_index.load(Ordering::Relaxed);
+                continue;
+            }
+
+            if header
+                .write_index
+                .compare_exchange_weak(
+                    pos,
+                    pos + avail as u64,
+                    Ordering::AcqRel,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                for (k, frame) in frames[..avail].iter().enumerate() {
+                    let p = pos + k as u64;
+                    let slot_idx = (p & mask) as usize;
+                    let slot_base = self.slot_ptr(slot_idx);
+                    unsafe {
+                        let len_ptr = slot_base.add(8) as *mut u32;
+                        *len_ptr = frame.len() as u32;
+                        let payload_ptr = slot_base.add(12);
+                        std::ptr::copy_nonoverlapping(frame.as_ptr(), payload_ptr, frame.len());
+                        (*(slot_base as *const AtomicU64)).store(p + 1, Ordering::Release);
+                    }
+                }
+                return Ok(avail);
+            }
+            pos = header.write_index.load(Ordering::Relaxed);
+        }
+    }
+
     pub fn pop(&mut self, buffer: &mut [u8]) -> Result<Option<usize>, ChannelError> {
         let mask = (self.capacity - 1) as u64;
         let header = self.header();
@@ -291,11 +412,19 @@ impl OutputChannel for ShmOutputChannel {
     }
 
     fn send_vectored(&self, bufs: &[IoSlice<'_>]) -> Result<usize, ChannelError> {
-        let total_len: usize = bufs.iter().map(|b| b.len()).sum();
-        let mut tmp = Vec::with_capacity(total_len);
-        for b in bufs {
-            tmp.extend_from_slice(b);
+        self.ring.push_vectored(bufs)
+    }
+
+    fn send_batch(&self, frames: &[&[u8]]) -> Result<usize, ChannelError> {
+        let mut sent = 0;
+        while sent < frames.len() {
+            match self.ring.push_batch(&frames[sent..]) {
+                Ok(0) => break,
+                Ok(n) => sent += n,
+                Err(ChannelError::Timeout) => std::thread::yield_now(),
+                Err(e) => return Err(e),
+            }
         }
-        self.send(&tmp)
+        Ok(sent)
     }
 }

@@ -4,10 +4,20 @@ use crate::config::Config;
 use crate::envelope::MessageView;
 use crate::lease::{Lease, Settlement};
 use crate::result::MessageResult;
-use crate::telemetry::{now_epoch_ns, MetricsRegistry};
+use crate::telemetry::{now_epoch_ns, Counter, Histogram, MetricsRegistry};
 use crate::traits::{HandlerProtocol, HandlerRole};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tracing::{debug, warn};
+
+fn latency_histogram() -> &'static Arc<Histogram> {
+    static HIST: OnceLock<Arc<Histogram>> = OnceLock::new();
+    HIST.get_or_init(|| MetricsRegistry::global().latency_histogram("message_processing_duration_us"))
+}
+
+fn dlq_overflow_counter() -> &'static Arc<Counter> {
+    static CNT: OnceLock<Arc<Counter>> = OnceLock::new();
+    CNT.get_or_init(|| MetricsRegistry::global().counter("dlq_overflow_dropped_total"))
+}
 
 /// Core handler trait matching `Core::Handler::IHandler`.
 ///
@@ -64,8 +74,7 @@ pub trait Handler: Send + Sync {
             return;
         }
 
-        let metrics = MetricsRegistry::global();
-        let latency_hist = metrics.latency_histogram("message_processing_duration_us");
+        let latency_hist = latency_histogram();
         let now_ns = now_epoch_ns();
         for msg in messages {
             let ts_ns = msg.timestamp_ns();
@@ -75,8 +84,17 @@ pub trait Handler: Send + Sync {
             }
         }
 
-        let mut results = vec![MessageResult::Consumed; messages.len()];
-        self.on_batch_received(channel_name, messages, &mut results);
+        const INIT_RESULT: MessageResult = MessageResult::Consumed;
+        let mut stack_results = [INIT_RESULT; 64];
+        let mut heap_results = Vec::new();
+        let results: &mut [MessageResult] = if messages.len() <= 64 {
+            &mut stack_results[..messages.len()]
+        } else {
+            heap_results.resize(messages.len(), MessageResult::Consumed);
+            &mut heap_results
+        };
+
+        self.on_batch_received(channel_name, messages, results);
 
         let settle_count = leases.len().min(messages.len());
         for i in 0..messages.len() {
@@ -89,7 +107,7 @@ pub trait Handler: Send + Sync {
                 MessageResult::Dropped(err) => {
                     if let Some(dlq) = reject_channel {
                         if let Err(e) = dlq.send(messages[i].frame()) {
-                            metrics.counter("dlq_overflow_dropped_total").increment();
+                            dlq_overflow_counter().increment();
                             warn!(
                                 reject_channel = %dlq.name(),
                                 error = %e,

@@ -3,9 +3,25 @@ use crate::diagnostics::should_log_event_count;
 use crate::envelope::{MessageView, PayloadFormat};
 use crate::handler::Handler;
 use crate::lease::Lease;
-use crate::telemetry::MetricsRegistry;
-use std::sync::Mutex;
+use crate::telemetry::{Counter, MetricsRegistry};
+use std::sync::{Arc, Mutex, OnceLock};
 use tracing::warn;
+
+fn ingress_counters() -> (
+    &'static Arc<Counter>,
+    &'static Arc<Counter>,
+    &'static Arc<Counter>,
+) {
+    static MSG_INGRESS: OnceLock<Arc<Counter>> = OnceLock::new();
+    static BYTES_INGRESS: OnceLock<Arc<Counter>> = OnceLock::new();
+    static MSG_DROPPED: OnceLock<Arc<Counter>> = OnceLock::new();
+    let reg = MetricsRegistry::global();
+    (
+        MSG_INGRESS.get_or_init(|| reg.counter("messages_ingress_total")),
+        BYTES_INGRESS.get_or_init(|| reg.counter("bytes_ingress_total")),
+        MSG_DROPPED.get_or_init(|| reg.counter("messages_dropped_total")),
+    )
+}
 
 /// Validates envelopes (or wraps raw payloads according to `formats`), records ingress telemetry,
 /// dispatches the valid batch to `handler.process_batch()`, and settles all leases.
@@ -25,14 +41,65 @@ pub fn dispatch_received_batch(
         return;
     }
 
-    let metrics = MetricsRegistry::global();
-    let msg_ingress = metrics.counter("messages_ingress_total");
-    let bytes_ingress = metrics.counter("bytes_ingress_total");
-    let msg_dropped = metrics.counter("messages_dropped_total");
+    let (msg_ingress, bytes_ingress, msg_dropped) = ingress_counters();
+    let mut batch_bytes: usize = 0;
+
+    if raw_messages.len() <= 64 {
+        let mut stack_views = [MessageView::Raw(&[]); 64];
+        let mut stack_leases: [Lease; 64] = std::array::from_fn(|_| Lease::empty());
+        let mut valid_count = 0usize;
+        let mut lease_count = 0usize;
+
+        for (i, &raw) in raw_messages.iter().enumerate() {
+            let format = formats.get(i).copied().unwrap_or(PayloadFormat::Enveloped);
+            match MessageView::parse(raw, format) {
+                Ok(view) => {
+                    batch_bytes += raw.len();
+                    stack_views[valid_count] = view;
+                    valid_count += 1;
+                    if i < leases.len() {
+                        stack_leases[lease_count] = std::mem::take(&mut leases[i]);
+                        lease_count += 1;
+                    }
+                }
+                Err(e) => {
+                    if i < leases.len() {
+                        leases[i].reject();
+                    }
+                    *invalid_envelope_count += 1;
+                    msg_dropped.increment();
+                    if should_log_event_count(*invalid_envelope_count) {
+                        warn!(
+                            channel = %channel_name,
+                            error = %e,
+                            count = *invalid_envelope_count,
+                            "Discarding malformed envelope"
+                        );
+                    }
+                }
+            }
+        }
+
+        if valid_count == 0 {
+            return;
+        }
+
+        msg_ingress.add(valid_count as u64);
+        bytes_ingress.add(batch_bytes as u64);
+
+        let views_slice = &stack_views[..valid_count];
+        let leases_slice = &mut stack_leases[..lease_count];
+        if let Some(mtx) = handler_mutex {
+            let _guard = mtx.lock().unwrap();
+            handler.process_batch(channel_name, views_slice, leases_slice, reject_channel);
+        } else {
+            handler.process_batch(channel_name, views_slice, leases_slice, reject_channel);
+        }
+        return;
+    }
 
     let mut valid_views = Vec::with_capacity(raw_messages.len());
     let mut valid_leases = Vec::with_capacity(leases.len());
-    let mut batch_bytes: usize = 0;
 
     for (i, &raw) in raw_messages.iter().enumerate() {
         let format = formats.get(i).copied().unwrap_or(PayloadFormat::Enveloped);
