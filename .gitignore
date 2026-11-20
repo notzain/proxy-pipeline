@@ -30,3 +30,4 @@ compile_commands.json
 # Logs and runtime artifacts
 *.log
 watch/
+/target/
