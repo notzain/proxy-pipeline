@@ -63,22 +63,22 @@ pub trait InputChannel: Send {
 }
 
 /// Abstract output channel interface for transmitting byte sequences.
-pub trait OutputChannel: Send {
+pub trait OutputChannel: Send + Sync {
     /// Channel logical name.
     fn name(&self) -> &str;
 
     /// Sends a single message buffer containing an envelope frame.
-    fn send(&mut self, data: &[u8]) -> Result<usize, ChannelError>;
+    fn send(&self, data: &[u8]) -> Result<usize, ChannelError>;
 
     /// Vectored scatter-gather output:
     /// Transmits multiple disjoint slices (e.g. Header + Payload) as a single contiguous
     /// wire message without requiring an intermediate allocation or memory copy.
-    fn send_vectored(&mut self, bufs: &[IoSlice<'_>]) -> Result<usize, ChannelError>;
+    fn send_vectored(&self, bufs: &[IoSlice<'_>]) -> Result<usize, ChannelError>;
 
     /// Egress batching:
     /// Transmits multiple independent message frames in one logical dispatch.
     /// Returns the number of frames successfully dispatched.
-    fn send_batch(&mut self, frames: &[&[u8]]) -> Result<usize, ChannelError> {
+    fn send_batch(&self, frames: &[&[u8]]) -> Result<usize, ChannelError> {
         let mut count = 0;
         for frame in frames {
             self.send(frame)?;

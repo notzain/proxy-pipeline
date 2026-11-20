@@ -83,7 +83,6 @@ impl ExecutionStrategy for ThreadPoolStrategy {
     fn execute(
         &self,
         input_channels: Vec<Box<dyn InputChannel>>,
-        output_channels: Vec<Box<dyn OutputChannel>>,
         reject_channel: Option<Box<dyn OutputChannel>>,
         handler: Arc<dyn Handler>,
         running: Arc<AtomicBool>,
@@ -110,7 +109,6 @@ impl ExecutionStrategy for ThreadPoolStrategy {
             receivers.push(rx);
         }
 
-        let shared_output = Arc::new(Mutex::new(output_channels));
         let shared_reject = Arc::new(Mutex::new(reject_channel));
         let mut ingress_handles = Vec::with_capacity(input_channels.len());
         let senders_arc = Arc::new(senders);
@@ -176,7 +174,6 @@ impl ExecutionStrategy for ThreadPoolStrategy {
                         }
                     };
 
-                    // Construct zero-allocation MessageTask using clean IngressTarget:
                     let ch_name = channel.name().to_string();
                     let task = match target {
                         IngressTarget::OwnMemory => {
@@ -208,7 +205,6 @@ impl ExecutionStrategy for ThreadPoolStrategy {
 
         let r = running.clone();
         let h = handler.clone();
-        let out_ref = shared_output.clone();
         let rej_ref = shared_reject.clone();
         let step_interval = self.step_interval;
 
@@ -216,7 +212,6 @@ impl ExecutionStrategy for ThreadPoolStrategy {
             for (worker_id, rx) in receivers.into_iter().enumerate() {
                 let r_worker = r.clone();
                 let h_worker = h.clone();
-                let out_worker = out_ref.clone();
                 let rej_worker = rej_ref.clone();
 
                 s.spawn(move |_| {
@@ -233,7 +228,7 @@ impl ExecutionStrategy for ThreadPoolStrategy {
                             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
                         };
 
-                        Self::dispatch_task(&mut task, h_worker.as_ref(), &out_worker, &rej_worker);
+                        Self::dispatch_task(&mut task, h_worker.as_ref(), &rej_worker);
                     }
                 });
             }
@@ -251,7 +246,6 @@ impl ThreadPoolStrategy {
     fn dispatch_task(
         task: &mut MessageTask,
         handler: &dyn Handler,
-        shared_output: &Arc<Mutex<Vec<Box<dyn OutputChannel>>>>,
         shared_reject: &Arc<Mutex<Option<Box<dyn OutputChannel>>>>,
     ) {
         let raw_bytes = task.payload_slice();
@@ -263,20 +257,7 @@ impl ThreadPoolStrategy {
 
         let result = handler.on_message_received(task.channel_name(), &view);
         match result {
-            MessageResult::Forwarded { channel: target } => {
-                let mut outs = shared_output.lock().unwrap();
-                if let Some(target_name) = target.as_deref() {
-                    if let Some(out) = outs.iter_mut().find(|ch| ch.name() == target_name) {
-                        let _ = out.send(raw_bytes);
-                    }
-                } else {
-                    for out in outs.iter_mut() {
-                        let _ = out.send(raw_bytes);
-                    }
-                }
-                task.lease.settle(Settlement::Ack);
-            }
-            MessageResult::Consumed => {
+            MessageResult::Forwarded { .. } | MessageResult::Consumed => {
                 task.lease.settle(Settlement::Ack);
             }
             MessageResult::Dropped(err) => {

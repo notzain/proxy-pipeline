@@ -108,12 +108,19 @@ impl EnvelopeHeader {
 /// Implements `Deref<Target = [u8]>` to directly access the message payload slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnvelopeView<'a> {
+    frame: &'a [u8],
     header: &'a EnvelopeHeader,
     metadata: &'a [u8],
     payload: &'a [u8],
 }
 
 impl<'a> EnvelopeView<'a> {
+    /// Returns the complete wire frame (Header + Metadata + Payload).
+    #[inline]
+    pub fn frame(&self) -> &'a [u8] {
+        self.frame
+    }
+
     #[inline]
     pub fn header(&self) -> &'a EnvelopeHeader {
         self.header
@@ -174,6 +181,7 @@ impl<'a> TryFrom<&'a [u8]> for EnvelopeView<'a> {
         let payload = &rest[meta_len..meta_len + payload_len];
 
         Ok(Self {
+            frame: &buf[..total],
             header,
             metadata,
             payload,

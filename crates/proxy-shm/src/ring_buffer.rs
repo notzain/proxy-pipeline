@@ -104,7 +104,7 @@ impl ShmRingBuffer {
         unsafe { self.mmap.as_ptr().add(HEADER_SIZE + (slot_idx * SLOT_SIZE)) as *mut u8 }
     }
 
-    pub fn push(&mut self, data: &[u8]) -> Result<usize, ChannelError> {
+    pub fn push(&self, data: &[u8]) -> Result<usize, ChannelError> {
         if data.len() > SLOT_PAYLOAD_SIZE {
             return Err(ChannelError::BufferTooSmall {
                 capacity: SLOT_PAYLOAD_SIZE,
@@ -286,11 +286,11 @@ impl OutputChannel for ShmOutputChannel {
         &self.name
     }
 
-    fn send(&mut self, data: &[u8]) -> Result<usize, ChannelError> {
+    fn send(&self, data: &[u8]) -> Result<usize, ChannelError> {
         self.ring.push(data)
     }
 
-    fn send_vectored(&mut self, bufs: &[IoSlice<'_>]) -> Result<usize, ChannelError> {
+    fn send_vectored(&self, bufs: &[IoSlice<'_>]) -> Result<usize, ChannelError> {
         let total_len: usize = bufs.iter().map(|b| b.len()).sum();
         let mut tmp = Vec::with_capacity(total_len);
         for b in bufs {

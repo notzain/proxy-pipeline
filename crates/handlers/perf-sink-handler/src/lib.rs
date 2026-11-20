@@ -1,10 +1,11 @@
+use proxy_core::backend::Backend;
 use proxy_core::config::Config;
 use proxy_core::envelope::EnvelopeView;
 use proxy_core::handler::Handler;
 use proxy_core::result::MessageResult;
 use proxy_core::traits::{HandlerProtocol, HandlerRole};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tracing::info;
 
@@ -58,7 +59,7 @@ impl Handler for PerfSinkHandler {
         HandlerProtocol::NONE
     }
 
-    fn on_configure(&mut self, config: &Config) -> Result<(), String> {
+    fn on_configure(&mut self, config: &Config, _backend: &Arc<dyn Backend>) -> Result<(), String> {
         self.report_interval_ms = config.get_or("perf.interval_ms", 1000);
         self.target_count = config.get_or("perf.target_count", 0);
         *self.last_window_report.lock().unwrap() = Instant::now();

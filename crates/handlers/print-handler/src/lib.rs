@@ -1,7 +1,9 @@
+use proxy_core::backend::Backend;
 use proxy_core::config::Config;
 use proxy_core::envelope::EnvelopeView;
 use proxy_core::handler::Handler;
 use proxy_core::result::MessageResult;
+use std::sync::Arc;
 use tracing::info;
 
 fn format_payload_fast(bytes: &[u8]) -> String {
@@ -36,7 +38,7 @@ impl PrintHandler {
 }
 
 impl Handler for PrintHandler {
-    fn on_configure(&mut self, config: &Config) -> Result<(), String> {
+    fn on_configure(&mut self, config: &Config, _backend: &Arc<dyn Backend>) -> Result<(), String> {
         self.print_payload = config.get_or("handler.print_payload", true);
         info!(print_payload = self.print_payload, "Configured PrintHandler");
         Ok(())
@@ -55,7 +57,6 @@ impl Handler for PrintHandler {
             );
         }
 
-        // Granular Forwarded (broadcasts across all bound channels, or can target a channel via MessageResult::forward_to("chan"))
-        MessageResult::forwarded()
+        MessageResult::Consumed
     }
 }

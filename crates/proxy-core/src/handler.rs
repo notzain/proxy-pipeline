@@ -1,14 +1,17 @@
+use crate::backend::Backend;
 use crate::config::Config;
 use crate::envelope::EnvelopeView;
 use crate::result::MessageResult;
 use crate::traits::{HandlerProtocol, HandlerRole};
+use std::sync::Arc;
 
 /// Core handler trait matching `Core::Handler::IHandler`.
 ///
 /// Handlers must be `Send + Sync` to support concurrent dispatching across execution strategies.
 pub trait Handler: Send + Sync {
-    /// Configure hook called during initialization.
-    fn on_configure(&mut self, _config: &Config) -> Result<(), String> {
+    /// Configure hook called during initialization with full backend access.
+    /// Matches `IHandler::configure()`. Handlers bind their own output channels here.
+    fn on_configure(&mut self, _config: &Config, _backend: &Arc<dyn Backend>) -> Result<(), String> {
         Ok(())
     }
 

@@ -35,12 +35,10 @@ impl ExecutionStrategy for DedicatedThreadStrategy {
     fn execute(
         &self,
         input_channels: Vec<Box<dyn InputChannel>>,
-        output_channels: Vec<Box<dyn OutputChannel>>,
         reject_channel: Option<Box<dyn OutputChannel>>,
         handler: Arc<dyn Handler>,
         running: Arc<AtomicBool>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let shared_output = Arc::new(Mutex::new(output_channels));
         let shared_reject = Arc::new(Mutex::new(reject_channel));
         let mut join_handles = Vec::with_capacity(input_channels.len());
         let step_interval = self.step_interval;
@@ -48,7 +46,6 @@ impl ExecutionStrategy for DedicatedThreadStrategy {
         for mut channel in input_channels {
             let r = running.clone();
             let h = handler.clone();
-            let out_ref = shared_output.clone();
             let reject_ref = shared_reject.clone();
 
             join_handles.push(thread::spawn(move || {
@@ -63,7 +60,6 @@ impl ExecutionStrategy for DedicatedThreadStrategy {
                         Self::poll_and_dispatch(
                             channel.as_mut(),
                             &mut slots[0],
-                            &out_ref,
                             &reject_ref,
                             h.as_ref(),
                             &mut invalid_envelope_count,
@@ -91,7 +87,6 @@ impl DedicatedThreadStrategy {
     fn poll_and_dispatch(
         channel: &mut dyn InputChannel,
         slot: &mut BufferSlot<'_>,
-        shared_output: &Arc<Mutex<Vec<Box<dyn OutputChannel>>>>,
         shared_reject: &Arc<Mutex<Option<Box<dyn OutputChannel>>>>,
         handler: &dyn Handler,
         invalid_envelope_count: &mut u64,
@@ -139,20 +134,7 @@ impl DedicatedThreadStrategy {
         let result = handler.on_message_received(channel.name(), &view);
 
         match result {
-            MessageResult::Forwarded { channel: target } => {
-                let mut outs = shared_output.lock().unwrap();
-                if let Some(target_name) = target.as_deref() {
-                    if let Some(out) = outs.iter_mut().find(|ch| ch.name() == target_name) {
-                        let _ = out.send(raw_slice);
-                    }
-                } else {
-                    for out in outs.iter_mut() {
-                        let _ = out.send(raw_slice);
-                    }
-                }
-                slot.lease.settle(Settlement::Ack);
-            }
-            MessageResult::Consumed => {
+            MessageResult::Forwarded { .. } | MessageResult::Consumed => {
                 slot.lease.settle(Settlement::Ack);
             }
             MessageResult::Dropped(err) => {

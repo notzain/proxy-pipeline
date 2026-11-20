@@ -16,7 +16,6 @@ pub struct HandlerRunner {
     backend: Arc<dyn Backend>,
     strategy: Box<dyn ExecutionStrategy>,
     input_channels: Vec<Box<dyn InputChannel>>,
-    output_channels: Vec<Box<dyn OutputChannel>>,
     reject_channel: Option<Box<dyn OutputChannel>>,
     running: Arc<AtomicBool>,
 }
@@ -55,7 +54,6 @@ impl HandlerRunner {
             backend,
             strategy,
             input_channels: Vec::new(),
-            output_channels: Vec::new(),
             reject_channel: None,
             running: Arc::new(AtomicBool::new(true)),
         };
@@ -91,22 +89,6 @@ impl HandlerRunner {
             self.input_channels.push(channel);
         }
 
-        let outputs: Vec<String> = self
-            .config
-            .get::<Vec<String>>("output_channels")
-            .or_else(|| {
-                self.config
-                    .get::<String>("handler.output_channel")
-                    .map(|s| vec![s])
-            })
-            .unwrap_or_default();
-
-        for name in outputs {
-            info!(backend = %self.backend.name(), channel = %name, "Binding output channel");
-            let channel = self.backend.create_output_channel(&name, &self.config)?;
-            self.output_channels.push(channel);
-        }
-
         if let Some(rej_name) = self.config.get::<String>("reject_channel").or_else(|| {
             self.config.get::<String>("handler.reject_channel")
         }) {
@@ -122,6 +104,10 @@ impl HandlerRunner {
         &self.config
     }
 
+    pub fn backend(&self) -> &Arc<dyn Backend> {
+        &self.backend
+    }
+
     /// Sets or overrides the execution strategy.
     pub fn set_strategy(&mut self, strategy: Box<dyn ExecutionStrategy>) {
         self.strategy = strategy;
@@ -132,17 +118,15 @@ impl HandlerRunner {
         info!(
             strategy = self.strategy.name(),
             inputs = self.input_channels.len(),
-            outputs = self.output_channels.len(),
             has_dlq = self.reject_channel.is_some(),
             "HandlerRunner event loop starting"
         );
 
         let inputs = std::mem::take(&mut self.input_channels);
-        let outputs = std::mem::take(&mut self.output_channels);
         let dlq = self.reject_channel.take();
 
         self.strategy
-            .execute(inputs, outputs, dlq, handler, self.running.clone())?;
+            .execute(inputs, dlq, handler, self.running.clone())?;
 
         info!("HandlerRunner exiting cleanly");
         Ok(())
@@ -155,10 +139,11 @@ macro_rules! run_handler {
     ($handler_ty:ty, $backend_ty:ty) => {
         fn main() -> Result<(), Box<dyn std::error::Error>> {
             $crate::init_default();
-            let backend = std::sync::Arc::new(<$backend_ty>::default());
-            let runner = $crate::HandlerRunner::new(backend)?;
+            let backend: std::sync::Arc<dyn $crate::backend::Backend> =
+                std::sync::Arc::new(<$backend_ty>::default());
+            let runner = $crate::HandlerRunner::new(backend.clone())?;
             let mut handler = <$handler_ty>::default();
-            if let Err(e) = $crate::Handler::on_configure(&mut handler, runner.config()) {
+            if let Err(e) = $crate::Handler::on_configure(&mut handler, runner.config(), &backend) {
                 return Err(std::io::Error::other(e).into());
             }
             runner.run(std::sync::Arc::new(handler))?;

@@ -36,7 +36,6 @@ impl ExecutionStrategy for SequentialStrategy {
     fn execute(
         &self,
         mut input_channels: Vec<Box<dyn InputChannel>>,
-        mut output_channels: Vec<Box<dyn OutputChannel>>,
         mut reject_channel: Option<Box<dyn OutputChannel>>,
         handler: Arc<dyn Handler>,
         running: Arc<AtomicBool>,
@@ -51,7 +50,6 @@ impl ExecutionStrategy for SequentialStrategy {
         while running.load(Ordering::Relaxed) {
             for channel in &mut input_channels {
                 let own_memory = channel.provides_own_memory();
-                let outs = &mut output_channels;
                 let dlq = reject_channel.as_deref_mut();
                 let h = handler.as_ref();
                 let res = &mut out_results;
@@ -62,7 +60,6 @@ impl ExecutionStrategy for SequentialStrategy {
                     Self::poll_batch_and_dispatch(
                         channel.as_mut(),
                         slots,
-                        outs,
                         dlq,
                         h,
                         res,
@@ -87,7 +84,6 @@ impl SequentialStrategy {
     fn poll_batch_and_dispatch(
         channel: &mut dyn InputChannel,
         slots: &mut [BufferSlot<'_>],
-        output_channels: &mut [Box<dyn OutputChannel>],
         mut reject_channel: Option<&mut (dyn OutputChannel + 'static)>,
         handler: &dyn Handler,
         out_results: &mut [MessageResult],
@@ -151,32 +147,20 @@ impl SequentialStrategy {
         msg_ingress.add(processed as u64);
         bytes_ingress.add(batch_bytes as u64);
 
+        // Dispatches to handler; the handler itself performs any egress forwarding
         handler.on_batch_received(channel.name(), &views, &mut out_results[..processed]);
 
         for i in 0..processed {
             let slot_idx = valid_indices[i];
             let slot = &mut slots[slot_idx];
-            let raw_bytes = slot.filled_bytes();
 
             match &out_results[i] {
-                MessageResult::Forwarded { channel: target } => {
-                    let mut retries = 0;
-                    while retries < 10 {
-                        match Self::dispatch_forwarded(raw_bytes, target.as_deref(), output_channels) {
-                            true => break,
-                            false => {
-                                retries += 1;
-                                std::thread::yield_now();
-                            }
-                        }
-                    }
-                    slot.lease.settle(Settlement::Ack);
-                }
-                MessageResult::Consumed => {
+                MessageResult::Forwarded { .. } | MessageResult::Consumed => {
                     slot.lease.settle(Settlement::Ack);
                 }
                 MessageResult::Dropped(err) => {
                     if let Some(dlq) = reject_channel.as_deref_mut() {
+                        let raw_bytes = slot.filled_bytes();
                         if let Err(e) = dlq.send(raw_bytes) {
                             metrics.counter("dlq_overflow_dropped_total").increment();
                             warn!(
@@ -194,42 +178,6 @@ impl SequentialStrategy {
                     );
                 }
             }
-        }
-    }
-
-    fn dispatch_forwarded(
-        frame: &[u8],
-        target_channel: Option<&str>,
-        output_channels: &mut [Box<dyn OutputChannel>],
-    ) -> bool {
-        if output_channels.is_empty() {
-            warn!("Handler forwarded message but no output channels are bound");
-            return true;
-        }
-
-        if let Some(target) = target_channel {
-            let found = output_channels.iter_mut().find(|ch| ch.name() == target);
-            if let Some(out) = found {
-                match out.send(frame) {
-                    Ok(_) => true,
-                    Err(e) => {
-                        error!(channel = %out.name(), error = %e, "Targeted send failed");
-                        false
-                    }
-                }
-            } else {
-                warn!(target, "Target output channel not found in bound channels");
-                true
-            }
-        } else {
-            let mut all_ok = true;
-            for out in output_channels.iter_mut() {
-                if let Err(e) = out.send(frame) {
-                    error!(channel = %out.name(), error = %e, "Broadcast send failed");
-                    all_ok = false;
-                }
-            }
-            all_ok
         }
     }
 }

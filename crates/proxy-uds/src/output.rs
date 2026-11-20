@@ -3,13 +3,14 @@ use std::io::IoSlice;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::info;
 
 pub struct UdsOutputChannel {
     name: String,
     dest_path: PathBuf,
     socket: UnixDatagram,
-    connected: bool,
+    connected: AtomicBool,
 }
 
 impl UdsOutputChannel {
@@ -30,7 +31,7 @@ impl UdsOutputChannel {
             name,
             dest_path,
             socket,
-            connected,
+            connected: AtomicBool::new(connected),
         })
     }
 
@@ -40,12 +41,12 @@ impl UdsOutputChannel {
         &self.dest_path
     }
 
-    fn ensure_connected(&mut self) -> Result<(), ChannelError> {
-        if self.connected {
+    fn ensure_connected(&self) -> Result<(), ChannelError> {
+        if self.connected.load(Ordering::Relaxed) {
             return Ok(());
         }
         if self.socket.connect(&self.dest_path).is_ok() {
-            self.connected = true;
+            self.connected.store(true, Ordering::Relaxed);
             return Ok(());
         }
         Err(ChannelError::Io(std::io::Error::new(
@@ -60,19 +61,19 @@ impl OutputChannel for UdsOutputChannel {
         &self.name
     }
 
-    fn send(&mut self, data: &[u8]) -> Result<usize, ChannelError> {
+    fn send(&self, data: &[u8]) -> Result<usize, ChannelError> {
         self.ensure_connected()?;
         match self.socket.send(data) {
             Ok(bytes) => Ok(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.kind() == std::io::ErrorKind::ConnectionRefused => {
-                self.connected = false;
+                self.connected.store(false, Ordering::Relaxed);
                 Err(ChannelError::Io(e))
             }
             Err(e) => Err(ChannelError::Io(e)),
         }
     }
 
-    fn send_vectored(&mut self, bufs: &[IoSlice<'_>]) -> Result<usize, ChannelError> {
+    fn send_vectored(&self, bufs: &[IoSlice<'_>]) -> Result<usize, ChannelError> {
         self.ensure_connected()?;
         nix::sys::socket::sendmsg::<()>(
             self.socket.as_raw_fd(),

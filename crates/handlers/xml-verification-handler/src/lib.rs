@@ -1,3 +1,5 @@
+use proxy_core::backend::Backend;
+use proxy_core::channel::OutputChannel;
 use proxy_core::config::Config;
 use proxy_core::envelope::EnvelopeView;
 use proxy_core::handler::Handler;
@@ -5,6 +7,7 @@ use proxy_core::result::{DropError, MessageResult};
 use proxy_core::traits::{HandlerProtocol, HandlerRole};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tracing::{debug, info, warn};
 use xmlschema::{parse_schema, validate, Schema};
 
@@ -13,16 +16,22 @@ use xmlschema::{parse_schema, validate, Schema};
 /// Matches C++ `XmlVerificationHandler` / `XmlSchemaValidator` semantics 1:1:
 /// - Reads any arbitrary XSD schema from disk (`xml.xsd_path`) or embedded string.
 /// - Validates any arbitrary XML payload without knowing message structure in advance.
+/// - Binds and owns its output channel, transmitting validated payloads directly (including vectorized `send_batch`).
 /// - Fully thread-safe (`Send + Sync`) with zero unsafe code.
 #[derive(Default)]
 pub struct XmlVerificationHandler {
     xsd_path: Option<PathBuf>,
     schema: Option<Schema>,
+    output_channel: Option<Box<dyn OutputChannel>>,
 }
 
 impl XmlVerificationHandler {
     pub fn is_schema_loaded(&self) -> bool {
         self.schema.is_some()
+    }
+
+    pub fn set_output_channel(&mut self, channel: Box<dyn OutputChannel>) {
+        self.output_channel = Some(channel);
     }
 
     /// Generic validation of XML data against the pre-compiled XSD Schema.
@@ -65,7 +74,7 @@ impl Handler for XmlVerificationHandler {
         HandlerProtocol::NONE
     }
 
-    fn on_configure(&mut self, config: &Config) -> Result<(), String> {
+    fn on_configure(&mut self, config: &Config, backend: &Arc<dyn Backend>) -> Result<(), String> {
         let xsd_path_str = config
             .get::<String>("xml.xsd_path")
             .ok_or_else(|| "Missing mandatory configuration: 'xml.xsd_path'".to_string())?;
@@ -85,14 +94,41 @@ impl Handler for XmlVerificationHandler {
         self.xsd_path = Some(p);
         self.schema = Some(schema);
 
+        // Bind output channel matching C++ PipelineHandler
+        let out_channels: Vec<String> = config
+            .get::<Vec<String>>("output_channels")
+            .or_else(|| {
+                config
+                    .get::<String>("handler.output_channel")
+                    .map(|s| vec![s])
+            })
+            .unwrap_or_default();
+
+        if let Some(out_name) = out_channels.first() {
+            info!(backend = %backend.name(), channel = %out_name, "Binding output channel for XmlVerificationHandler");
+            let channel = backend
+                .create_output_channel(out_name, config)
+                .map_err(|e| format!("Failed to create output channel '{}': {}", out_name, e))?;
+            self.output_channel = Some(channel);
+        }
+
         Ok(())
     }
 
     fn on_message_received(&self, channel_name: &str, message: &EnvelopeView) -> MessageResult {
         match self.validate_payload(message) {
             Ok(()) => {
+                let out_name = if let Some(out) = &self.output_channel {
+                    if let Err(e) = out.send(message.frame()) {
+                        warn!(channel = %out.name(), error = %e, "Failed to forward validated message");
+                    }
+                    out.name().to_string()
+                } else {
+                    "default".to_string()
+                };
+
                 debug!(channel = %channel_name, len = message.len(), "XML verified against generic XSD");
-                MessageResult::forwarded()
+                MessageResult::forward_to(out_name)
             }
             Err(reason) => {
                 warn!(channel = %channel_name, reason = %reason, "XSD validation rejected message");
@@ -129,10 +165,28 @@ impl Handler for XmlVerificationHandler {
             .zip(out_results[..count].par_iter_mut())
             .for_each(|(msg, res)| {
                 *res = match self.validate_payload(msg) {
-                    Ok(()) => MessageResult::forwarded(),
+                    Ok(()) => {
+                        let out_name = self.output_channel.as_ref().map(|out| out.name().to_string()).unwrap_or_else(|| "default".to_string());
+                        MessageResult::forward_to(out_name)
+                    }
                     Err(reason) => MessageResult::Dropped(DropError::dynamic(400, reason)),
                 };
             });
+
+        // Vectorized egress batching matching C++ XmlVerificationHandler
+        if let Some(out) = &self.output_channel {
+            let mut valid_frames = Vec::with_capacity(count);
+            for i in 0..count {
+                if out_results[i].is_forwarded() {
+                    valid_frames.push(messages[i].frame());
+                }
+            }
+            if !valid_frames.is_empty() {
+                if let Err(e) = out.send_batch(&valid_frames) {
+                    warn!(channel = %out.name(), error = %e, count = valid_frames.len(), "Failed to forward validated batch");
+                }
+            }
+        }
     }
 }
 
@@ -159,6 +213,7 @@ mod tests {
         let handler = XmlVerificationHandler {
             xsd_path: None,
             schema: Some(schema),
+            output_channel: None,
         };
 
         let valid_xml = b"<order><customer>DefenseOps</customer><item>Radar</item><quantity>5</quantity></order>";
@@ -193,6 +248,7 @@ mod tests {
         let handler = XmlVerificationHandler {
             xsd_path: None,
             schema: Some(schema),
+            output_channel: None,
         };
 
         let valid_xml: &[u8] = b"<order><customer>Alpha</customer><item>Radar</item><quantity>10</quantity></order>";

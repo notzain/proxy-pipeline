@@ -20,7 +20,6 @@ pub trait ExecutionStrategy: Send + Sync {
     fn execute(
         &self,
         input_channels: Vec<Box<dyn InputChannel>>,
-        output_channels: Vec<Box<dyn OutputChannel>>,
         reject_channel: Option<Box<dyn OutputChannel>>,
         handler: Arc<dyn Handler>,
         running: Arc<AtomicBool>,
