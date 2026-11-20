@@ -1,4 +1,5 @@
 pub mod dedicated;
+pub mod dispatch;
 pub mod pool;
 pub mod sequential;
 

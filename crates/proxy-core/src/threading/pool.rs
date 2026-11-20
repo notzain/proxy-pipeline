@@ -1,28 +1,27 @@
+use super::dispatch::dispatch_received_batch;
 use super::ExecutionStrategy;
 use crate::channel::{ChannelError, InputChannel, OutputChannel};
-use crate::diagnostics::should_log_event_count;
-use crate::envelope::EnvelopeView;
+use crate::envelope::{EnvelopeView, PayloadFormat};
 use crate::handler::Handler;
-use crate::lease::Settlement;
+use crate::lease::Lease;
 use crate::pool::BufferPool;
-use crate::result::MessageResult;
-use crate::scratch::{IngressTarget, PooledScratch};
+use crate::scratch::{IngressBuffer, PooledScratch};
 use crate::task::{MessageTask, TASK_INLINE_CAPACITY};
-use crate::telemetry::{now_epoch_ns, MetricsRegistry};
-use crossbeam_channel::{bounded, Receiver, Sender};
-use rayon::ThreadPoolBuilder;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use crossbeam_channel::{bounded, Receiver, SendTimeoutError, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use tracing::{debug, error, info, warn};
+use tracing::{error, info};
 
-/// Work-stealing thread pool strategy powered by **Crossbeam** lock-free channels,
-/// **Rayon** worker thread pool, **FNV-1a** per-flow FIFO affinity hashing, and
-/// **zero-allocation** small buffer optimization (SBO) with stationary `BufferPool`.
+/// Thread pool strategy powered by **Crossbeam** lock-free bounded channels,
+/// **FNV-1a** per-flow FIFO affinity hashing (when `strict_fifo` is enabled) or shared MPMC
+/// work-stealing, and **zero-allocation** small buffer optimization (SBO) with stationary `BufferPool`.
 pub struct ThreadPoolStrategy {
     worker_threads: usize,
     queue_capacity: usize,
+    strict_fifo: bool,
+    serialize_handler_access: bool,
     step_interval: Duration,
     buffer_pool: BufferPool,
 }
@@ -32,6 +31,8 @@ impl Default for ThreadPoolStrategy {
         Self {
             worker_threads: 0,
             queue_capacity: 4096,
+            strict_fifo: true,
+            serialize_handler_access: false,
             step_interval: Duration::from_millis(50),
             buffer_pool: BufferPool::default(),
         }
@@ -43,8 +44,22 @@ impl ThreadPoolStrategy {
         Self {
             worker_threads,
             queue_capacity,
-            step_interval: Duration::from_millis(50),
-            buffer_pool: BufferPool::default(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_options(
+        worker_threads: usize,
+        queue_capacity: usize,
+        strict_fifo: bool,
+        serialize_handler_access: bool,
+    ) -> Self {
+        Self {
+            worker_threads,
+            queue_capacity,
+            strict_fifo,
+            serialize_handler_access,
+            ..Self::default()
         }
     }
 
@@ -53,25 +68,89 @@ impl ThreadPoolStrategy {
     pub fn compute_flow_worker_index(
         channel_idx: usize,
         raw_packet: &[u8],
+        format: PayloadFormat,
         num_workers: usize,
     ) -> usize {
         if num_workers <= 1 {
             return 0;
         }
 
-        if let Ok(view) = EnvelopeView::try_from(raw_packet) {
-            let meta = view.metadata();
-            if !meta.is_empty() {
-                let mut hash: u64 = 14695981039346656037_u64 ^ (channel_idx as u64);
-                hash = (hash ^ (view.protocol() as u64)).wrapping_mul(1099511628211_u64);
-                for &b in meta {
-                    hash = (hash ^ (b as u64)).wrapping_mul(1099511628211_u64);
+        if format == PayloadFormat::Enveloped {
+            if let Ok(view) = EnvelopeView::try_from(raw_packet) {
+                let meta = view.metadata();
+                if !meta.is_empty() {
+                    let mut hash: u64 = 14695981039346656037_u64 ^ (channel_idx as u64);
+                    hash = (hash ^ (view.protocol() as u64)).wrapping_mul(1099511628211_u64);
+                    for &b in meta {
+                        hash = (hash ^ (b as u64)).wrapping_mul(1099511628211_u64);
+                    }
+                    return (hash as usize) % num_workers;
                 }
-                return (hash as usize) % num_workers;
             }
         }
 
         channel_idx % num_workers
+    }
+
+    fn enqueue_with_backpressure(
+        tx: &Sender<MessageTask>,
+        mut task: MessageTask,
+        running: &AtomicBool,
+    ) {
+        while running.load(Ordering::Relaxed) {
+            match tx.send_timeout(task, Duration::from_millis(10)) {
+                Ok(()) => return,
+                Err(SendTimeoutError::Timeout(returned)) => {
+                    task = returned;
+                }
+                Err(SendTimeoutError::Disconnected(_)) => return,
+            }
+        }
+    }
+
+    fn drain_and_dispatch(
+        tasks: &mut [MessageTask],
+        handler: &dyn Handler,
+        reject_channel: Option<&dyn OutputChannel>,
+        invalid_envelope_count: &mut u64,
+        handler_mutex: Option<&Mutex<()>>,
+    ) {
+        let total = tasks.len();
+        let mut batch_start = 0;
+
+        // Group consecutive tasks from the same input channel so on_batch_received() runs vectorized.
+        while batch_start < total {
+            let ch_name = tasks[batch_start].channel_name().to_string();
+            let mut batch_end = batch_start + 1;
+            while batch_end < total && tasks[batch_end].channel_name() == ch_name {
+                batch_end += 1;
+            }
+
+            let span_count = batch_end - batch_start;
+            let mut leases: Vec<Lease> = Vec::with_capacity(span_count);
+            let mut formats: Vec<PayloadFormat> = Vec::with_capacity(span_count);
+            for t in &mut tasks[batch_start..batch_end] {
+                formats.push(t.format());
+                leases.push(std::mem::take(&mut t.lease));
+            }
+            let raw_messages: Vec<&[u8]> = tasks[batch_start..batch_end]
+                .iter()
+                .map(|t| t.payload_slice())
+                .collect();
+
+            dispatch_received_batch(
+                handler,
+                &ch_name,
+                &raw_messages,
+                &formats,
+                &mut leases,
+                reject_channel,
+                invalid_envelope_count,
+                handler_mutex,
+            );
+
+            batch_start = batch_end;
+        }
     }
 }
 
@@ -87,193 +166,186 @@ impl ExecutionStrategy for ThreadPoolStrategy {
         handler: Arc<dyn Handler>,
         running: Arc<AtomicBool>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut builder = ThreadPoolBuilder::new();
-        if self.worker_threads > 0 {
-            builder = builder.num_threads(self.worker_threads);
-        }
-        let pool = builder.build()?;
-        let num_workers = pool.current_num_threads();
+        const BATCH_SIZE: usize = 32;
+
+        let num_workers = if self.worker_threads > 0 {
+            self.worker_threads
+        } else {
+            thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+        };
 
         info!(
             threads = num_workers,
             capacity = self.queue_capacity,
-            "Initialized Rayon thread pool with zero-allocation task queues"
+            strict_fifo = self.strict_fifo,
+            serialize_handler_access = self.serialize_handler_access,
+            "Initialized thread pool strategy with zero-allocation task queues"
         );
 
-        let mut senders = Vec::with_capacity(num_workers);
-        let mut receivers = Vec::with_capacity(num_workers);
-        for _ in 0..num_workers {
-            let (tx, rx): (Sender<MessageTask>, Receiver<MessageTask>) =
-                bounded(self.queue_capacity);
-            senders.push(tx);
-            receivers.push(rx);
+        let mut senders: Vec<Sender<MessageTask>> = Vec::with_capacity(num_workers);
+        let mut receivers: Vec<Receiver<MessageTask>> = Vec::with_capacity(num_workers);
+
+        if self.strict_fifo {
+            for _ in 0..num_workers {
+                let (tx, rx) = bounded(self.queue_capacity);
+                senders.push(tx);
+                receivers.push(rx);
+            }
+        } else {
+            let (tx, rx) = bounded(self.queue_capacity);
+            for _ in 0..num_workers {
+                senders.push(tx.clone());
+                receivers.push(rx.clone());
+            }
         }
 
-        let shared_reject = Arc::new(Mutex::new(reject_channel));
-        let mut ingress_handles = Vec::with_capacity(input_channels.len());
+        let shared_reject: Arc<Option<Box<dyn OutputChannel>>> = Arc::new(reject_channel);
+        let handler_mutex: Option<Arc<Mutex<()>>> = if self.serialize_handler_access {
+            Some(Arc::new(Mutex::new(())))
+        } else {
+            None
+        };
         let senders_arc = Arc::new(senders);
         let pool_ref = self.buffer_pool.clone();
 
+        let mut ingress_handles = Vec::with_capacity(input_channels.len());
         for (channel_idx, mut channel) in input_channels.into_iter().enumerate() {
             let r = running.clone();
             let txs = senders_arc.clone();
-            let invalid_counter = Arc::new(AtomicU64::new(0));
             let bpool = pool_ref.clone();
+            let strict_fifo = self.strict_fifo;
 
             ingress_handles.push(thread::spawn(move || {
                 let poll_timeout = Some(Duration::from_millis(10));
-                let mut scratch = PooledScratch::new();
-                let own_memory = channel.provides_own_memory();
+                let mut scratch = PooledScratch::<BATCH_SIZE>::new();
 
                 while r.load(Ordering::Relaxed) {
-                    let ((recv_res, raw_ptr, mut lease), target) =
-                        scratch.with_slot(own_memory, &bpool, |slot| {
-                            let res = channel.receive_slot(slot, poll_timeout);
-                            let ptr = slot.filled_bytes().as_ptr();
-                            let lease = std::mem::take(&mut slot.lease);
-                            (res, ptr, lease)
-                        });
+                    let ch_name = channel.name().to_string();
+                    let recv_res = scratch.receive_batch(
+                        channel.as_mut(),
+                        &bpool,
+                        poll_timeout,
+                        |buf, format, lease| {
+                            let target_worker = if strict_fifo {
+                                let raw_slice = match &buf {
+                                    IngressBuffer::Leased { ptr, len } => unsafe {
+                                        std::slice::from_raw_parts(*ptr, *len)
+                                    },
+                                    IngressBuffer::Pooled(pb) => pb.as_slice(),
+                                    IngressBuffer::Fallback(vec) => vec.as_slice(),
+                                };
+                                Self::compute_flow_worker_index(
+                                    channel_idx,
+                                    raw_slice,
+                                    format,
+                                    num_workers,
+                                )
+                            } else {
+                                0
+                            };
 
-                    let read = match recv_res {
-                        Ok(n) if n > 0 => n,
-                        Ok(_) | Err(ChannelError::Timeout) => continue,
+                            let task = match buf {
+                                IngressBuffer::Leased { ptr, len } => {
+                                    MessageTask::new_leased(ch_name.clone(), ptr, len, lease)
+                                }
+                                IngressBuffer::Pooled(pb) => {
+                                    if pb.len() <= TASK_INLINE_CAPACITY {
+                                        MessageTask::new_inline(ch_name.clone(), pb.as_slice())
+                                            .with_lease(lease)
+                                    } else {
+                                        MessageTask::new_pooled(ch_name.clone(), pb)
+                                            .with_lease(lease)
+                                    }
+                                }
+                                IngressBuffer::Fallback(vec) => {
+                                    if vec.len() <= TASK_INLINE_CAPACITY {
+                                        MessageTask::new_inline(ch_name.clone(), &vec)
+                                            .with_lease(lease)
+                                    } else {
+                                        MessageTask::new_heap(ch_name.clone(), vec)
+                                            .with_lease(lease)
+                                    }
+                                }
+                            };
+
+                            Self::enqueue_with_backpressure(&txs[target_worker], task, &r);
+                        },
+                    );
+
+                    match recv_res {
+                        Ok(_) | Err(ChannelError::Timeout) => {}
                         Err(e) => {
                             error!(channel = %channel.name(), error = %e, "Ingress poller error");
                             break;
                         }
-                    };
-
-                    let raw_slice = unsafe { std::slice::from_raw_parts(raw_ptr, read) };
-                    let metrics = MetricsRegistry::global();
-
-                    let target_worker = match EnvelopeView::try_from(raw_slice) {
-                        Ok(v) => {
-                            let now_ns = now_epoch_ns();
-                            let ts_ns = v.timestamp_ns();
-                            if ts_ns > 0 && now_ns >= ts_ns {
-                                metrics.latency_histogram("message_processing_duration_us")
-                                    .observe((now_ns - ts_ns) as f64 / 1000.0);
-                            }
-                            metrics.counter("messages_ingress_total").increment();
-                            metrics.counter("bytes_ingress_total").add(read as u64);
-                            Self::compute_flow_worker_index(channel_idx, raw_slice, num_workers)
-                        }
-                        Err(e) => {
-                            lease.reject();
-                            let cnt = invalid_counter.fetch_add(1, Ordering::Relaxed) + 1;
-                            metrics.counter("messages_dropped_total").increment();
-                            if should_log_event_count(cnt) {
-                                warn!(
-                                    channel = %channel.name(),
-                                    error = %e,
-                                    count = cnt,
-                                    "Discarding malformed envelope"
-                                );
-                            }
-                            continue;
-                        }
-                    };
-
-                    let ch_name = channel.name().to_string();
-                    let task = match target {
-                        IngressTarget::OwnMemory => {
-                            MessageTask::new_leased(ch_name, raw_ptr, read, lease)
-                        }
-                        IngressTarget::Pooled(mut pooled) => {
-                            pooled.set_len(read);
-                            if read <= TASK_INLINE_CAPACITY {
-                                let t = MessageTask::new_inline(ch_name, pooled.as_slice());
-                                drop(pooled);
-                                t
-                            } else {
-                                MessageTask::new_pooled(ch_name, pooled)
-                            }
-                        }
-                        IngressTarget::Fallback => {
-                            if read <= TASK_INLINE_CAPACITY {
-                                MessageTask::new_inline(ch_name, raw_slice)
-                            } else {
-                                MessageTask::new_heap(ch_name, raw_slice.to_vec())
-                            }
-                        }
-                    };
-
-                    let _ = txs[target_worker].send_timeout(task, Duration::from_millis(50));
+                    }
                 }
             }));
         }
 
-        let r = running.clone();
-        let h = handler.clone();
-        let rej_ref = shared_reject.clone();
+        // Drop our extra sender references so receivers observe disconnect when ingress threads exit.
+        drop(senders_arc);
+
+        let mut worker_handles = Vec::with_capacity(num_workers);
         let step_interval = self.step_interval;
 
-        pool.scope(|s| {
-            for (worker_id, rx) in receivers.into_iter().enumerate() {
-                let r_worker = r.clone();
-                let h_worker = h.clone();
-                let rej_worker = rej_ref.clone();
+        for (worker_id, rx) in receivers.into_iter().enumerate() {
+            let r_worker = running.clone();
+            let h_worker = handler.clone();
+            let rej_worker = shared_reject.clone();
+            let mtx_worker = handler_mutex.clone();
 
-                s.spawn(move |_| {
-                    let mut last_step = Instant::now();
-                    while r_worker.load(Ordering::Relaxed) {
-                        if worker_id == 0 && last_step.elapsed() >= step_interval {
+            worker_handles.push(thread::spawn(move || {
+                let mut last_step = Instant::now();
+                let mut invalid_envelope_count: u64 = 0;
+                let mut batch: Vec<MessageTask> = Vec::with_capacity(BATCH_SIZE);
+
+                while r_worker.load(Ordering::Relaxed) {
+                    if worker_id == 0 && last_step.elapsed() >= step_interval {
+                        if let Some(m) = mtx_worker.as_deref() {
+                            let _guard = m.lock().unwrap();
                             h_worker.step();
-                            last_step = Instant::now();
+                        } else {
+                            h_worker.step();
                         }
-
-                        let mut task = match rx.recv_timeout(Duration::from_millis(10)) {
-                            Ok(t) => t,
-                            Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
-                            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
-                        };
-
-                        Self::dispatch_task(&mut task, h_worker.as_ref(), &rej_worker);
+                        last_step = Instant::now();
                     }
-                });
-            }
-        });
+
+                    let first = match rx.recv_timeout(Duration::from_millis(10)) {
+                        Ok(t) => t,
+                        Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+                        Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                    };
+
+                    batch.clear();
+                    batch.push(first);
+                    while batch.len() < BATCH_SIZE {
+                        match rx.try_recv() {
+                            Ok(t) => batch.push(t),
+                            Err(_) => break,
+                        }
+                    }
+
+                    Self::drain_and_dispatch(
+                        &mut batch,
+                        h_worker.as_ref(),
+                        rej_worker.as_deref(),
+                        &mut invalid_envelope_count,
+                        mtx_worker.as_deref(),
+                    );
+                }
+            }));
+        }
 
         for handle in ingress_handles {
             let _ = handle.join();
         }
+        for handle in worker_handles {
+            let _ = handle.join();
+        }
 
         Ok(())
-    }
-}
-
-impl ThreadPoolStrategy {
-    fn dispatch_task(
-        task: &mut MessageTask,
-        handler: &dyn Handler,
-        shared_reject: &Arc<Mutex<Option<Box<dyn OutputChannel>>>>,
-    ) {
-        let raw_bytes = task.payload_slice();
-
-        let Ok(view) = EnvelopeView::try_from(raw_bytes) else {
-            task.lease.reject();
-            return;
-        };
-
-        let result = handler.on_message_received(task.channel_name(), &view);
-        match result {
-            MessageResult::Forwarded { .. } | MessageResult::Consumed => {
-                task.lease.settle(Settlement::Ack);
-            }
-            MessageResult::Dropped(err) => {
-                if let Some(dlq) = shared_reject.lock().unwrap().as_mut() {
-                    if let Err(e) = dlq.send(raw_bytes) {
-                        MetricsRegistry::global().counter("dlq_overflow_dropped_total").increment();
-                        warn!(
-                            reject_channel = %dlq.name(),
-                            error = %e,
-                            "Reject channel full or write failed"
-                        );
-                    }
-                }
-                task.lease.settle(Settlement::Reject);
-                debug!(channel = %task.channel_name(), error = %err, "Message dropped");
-            }
-        }
     }
 }

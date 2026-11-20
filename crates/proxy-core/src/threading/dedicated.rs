@@ -1,28 +1,37 @@
+use super::dispatch::dispatch_received_batch;
 use super::ExecutionStrategy;
 use crate::channel::{ChannelError, InputChannel, OutputChannel};
-use crate::diagnostics::should_log_event_count;
-use crate::envelope::EnvelopeView;
+use crate::envelope::PayloadFormat;
 use crate::handler::Handler;
-use crate::lease::Settlement;
-use crate::result::MessageResult;
+use crate::lease::Lease;
 use crate::scratch::SyncScratch;
 use crate::slot::BufferSlot;
-use crate::telemetry::{now_epoch_ns, MetricsRegistry};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use tracing::{debug, error, warn};
+use tracing::error;
 
 /// Dedicated thread strategy: spawns one dedicated worker thread per input channel.
 pub struct DedicatedThreadStrategy {
     step_interval: Duration,
+    serialize_handler_access: bool,
 }
 
 impl Default for DedicatedThreadStrategy {
     fn default() -> Self {
         Self {
             step_interval: Duration::from_millis(50),
+            serialize_handler_access: false,
+        }
+    }
+}
+
+impl DedicatedThreadStrategy {
+    pub fn new(serialize_handler_access: bool) -> Self {
+        Self {
+            step_interval: Duration::from_millis(50),
+            serialize_handler_access,
         }
     }
 }
@@ -39,36 +48,64 @@ impl ExecutionStrategy for DedicatedThreadStrategy {
         handler: Arc<dyn Handler>,
         running: Arc<AtomicBool>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let shared_reject = Arc::new(Mutex::new(reject_channel));
+        const BATCH_SIZE: usize = 32;
+
+        if input_channels.is_empty() {
+            let mut last_step = Instant::now();
+            while running.load(Ordering::Relaxed) {
+                if last_step.elapsed() >= self.step_interval {
+                    handler.step();
+                    last_step = Instant::now();
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            return Ok(());
+        }
+
+        let shared_reject: Arc<Option<Box<dyn OutputChannel>>> = Arc::new(reject_channel);
+        let handler_mutex: Option<Arc<Mutex<()>>> = if self.serialize_handler_access {
+            Some(Arc::new(Mutex::new(())))
+        } else {
+            None
+        };
         let mut join_handles = Vec::with_capacity(input_channels.len());
         let step_interval = self.step_interval;
 
-        for mut channel in input_channels {
+        for (channel_idx, mut channel) in input_channels.into_iter().enumerate() {
             let r = running.clone();
             let h = handler.clone();
             let reject_ref = shared_reject.clone();
+            let mtx_ref = handler_mutex.clone();
 
             join_handles.push(thread::spawn(move || {
-                let mut scratch = SyncScratch::<1>::new();
+                let mut scratch = SyncScratch::<BATCH_SIZE>::new();
                 let poll_timeout = Some(Duration::from_millis(10));
                 let mut last_step = Instant::now();
                 let mut invalid_envelope_count: u64 = 0;
                 let own_memory = channel.provides_own_memory();
 
                 while r.load(Ordering::Relaxed) {
+                    let dlq = reject_ref.as_deref();
+                    let mtx = mtx_ref.as_deref();
                     scratch.with_slots(own_memory, |slots| {
-                        Self::poll_and_dispatch(
+                        Self::poll_batch_and_dispatch(
                             channel.as_mut(),
-                            &mut slots[0],
-                            &reject_ref,
+                            slots,
+                            dlq,
                             h.as_ref(),
                             &mut invalid_envelope_count,
                             poll_timeout,
+                            mtx,
                         );
                     });
 
-                    if last_step.elapsed() >= step_interval {
-                        h.step();
+                    if channel_idx == 0 && last_step.elapsed() >= step_interval {
+                        if let Some(m) = mtx {
+                            let _guard = m.lock().unwrap();
+                            h.step();
+                        } else {
+                            h.step();
+                        }
                         last_step = Instant::now();
                     }
                 }
@@ -84,15 +121,16 @@ impl ExecutionStrategy for DedicatedThreadStrategy {
 }
 
 impl DedicatedThreadStrategy {
-    fn poll_and_dispatch(
+    fn poll_batch_and_dispatch(
         channel: &mut dyn InputChannel,
-        slot: &mut BufferSlot<'_>,
-        shared_reject: &Arc<Mutex<Option<Box<dyn OutputChannel>>>>,
+        slots: &mut [BufferSlot<'_>],
+        reject_channel: Option<&dyn OutputChannel>,
         handler: &dyn Handler,
         invalid_envelope_count: &mut u64,
         timeout: Option<Duration>,
+        handler_mutex: Option<&Mutex<()>>,
     ) {
-        let read = match channel.receive_slot(slot, timeout) {
+        let batch_count = match channel.receive_batch(slots, timeout) {
             Ok(n) if n > 0 => n,
             Ok(_) | Err(ChannelError::Timeout) => return,
             Err(e) => {
@@ -101,56 +139,28 @@ impl DedicatedThreadStrategy {
             }
         };
 
-        let metrics = MetricsRegistry::global();
-        let raw_slice = slot.filled_bytes();
-        let view = match EnvelopeView::try_from(raw_slice) {
-            Ok(v) => v,
-            Err(e) => {
-                slot.lease.reject();
-                *invalid_envelope_count += 1;
-                metrics.counter("messages_dropped_total").increment();
-                if should_log_event_count(*invalid_envelope_count) {
-                    warn!(
-                        channel = %channel.name(),
-                        error = %e,
-                        count = *invalid_envelope_count,
-                        "Discarding malformed envelope"
-                    );
-                }
-                return;
-            }
-        };
-
-        let now_ns = now_epoch_ns();
-        let ts_ns = view.timestamp_ns();
-        if ts_ns > 0 && now_ns >= ts_ns {
-            metrics.latency_histogram("message_processing_duration_us")
-                .observe((now_ns - ts_ns) as f64 / 1000.0);
+        let mut leases: Vec<Lease> = Vec::with_capacity(batch_count);
+        let mut formats: Vec<PayloadFormat> = Vec::with_capacity(batch_count);
+        for slot in slots.iter_mut().take(batch_count) {
+            leases.push(std::mem::take(&mut slot.lease));
+            formats.push(slot.format());
         }
 
-        metrics.counter("messages_ingress_total").increment();
-        metrics.counter("bytes_ingress_total").add(read as u64);
+        let raw_messages: Vec<&[u8]> = slots
+            .iter()
+            .take(batch_count)
+            .map(|slot| slot.filled_bytes())
+            .collect();
 
-        let result = handler.on_message_received(channel.name(), &view);
-
-        match result {
-            MessageResult::Forwarded { .. } | MessageResult::Consumed => {
-                slot.lease.settle(Settlement::Ack);
-            }
-            MessageResult::Dropped(err) => {
-                if let Some(dlq) = shared_reject.lock().unwrap().as_mut() {
-                    if let Err(e) = dlq.send(raw_slice) {
-                        metrics.counter("dlq_overflow_dropped_total").increment();
-                        warn!(
-                            reject_channel = %dlq.name(),
-                            error = %e,
-                            "Reject channel full or write failed"
-                        );
-                    }
-                }
-                slot.lease.settle(Settlement::Reject);
-                debug!(channel = %channel.name(), error = %err, "Message dropped by handler");
-            }
-        }
+        dispatch_received_batch(
+            handler,
+            channel.name(),
+            &raw_messages,
+            &formats,
+            &mut leases,
+            reject_channel,
+            invalid_envelope_count,
+            handler_mutex,
+        );
     }
 }

@@ -5,12 +5,16 @@
 //! Encapsulates scratch buffer allocation and buffer pool slice acquisition:
 //! - If `provides_own_memory == true` (SHM / Vendor): zero scratch memory is allocated.
 //! - For synchronous execution (`SequentialStrategy`, `DedicatedThreadStrategy`):
-//!   re-uses a cache-hot thread-local scratch buffer (`with_sync_slots`).
+//!   re-uses a cache-hot thread-local scratch buffer (`SyncScratch`).
 //! - For asynchronous dispatch (`ThreadPoolStrategy`):
 //!   pre-acquires slices directly from `BufferPool` so sockets receive directly into pool memory.
 
+use crate::channel::{ChannelError, InputChannel};
+use crate::envelope::PayloadFormat;
+use crate::lease::Lease;
 use crate::pool::{BufferPool, PooledBuffer};
 use crate::slot::BufferSlot;
+use std::time::Duration;
 
 pub const DEFAULT_SLOT_CAPACITY: usize = 65536;
 
@@ -39,13 +43,14 @@ impl<const BATCH_SIZE: usize> SyncScratch<BATCH_SIZE> {
         F: FnOnce(&mut [BufferSlot<'_>]) -> R,
     {
         if provides_own_memory {
-            let mut empty_slots: [BufferSlot<'_>; BATCH_SIZE] = std::array::from_fn(|_| BufferSlot::empty());
+            let mut empty_slots: [BufferSlot<'_>; BATCH_SIZE] =
+                std::array::from_fn(|_| BufferSlot::empty());
             return action(&mut empty_slots);
         }
 
-        let storage = self.storage.get_or_insert_with(|| {
-            vec![vec![0u8; DEFAULT_SLOT_CAPACITY]; BATCH_SIZE]
-        });
+        let storage = self
+            .storage
+            .get_or_insert_with(|| vec![vec![0u8; DEFAULT_SLOT_CAPACITY]; BATCH_SIZE]);
 
         let mut slots: Vec<BufferSlot<'_>> = storage
             .iter_mut()
@@ -56,57 +61,112 @@ impl<const BATCH_SIZE: usize> SyncScratch<BATCH_SIZE> {
     }
 }
 
-/// Ingress slot preparation result for asynchronous worker handoff (`ThreadPoolStrategy`).
-pub enum IngressTarget {
-    OwnMemory,
+/// Owned ingress buffer produced by `PooledScratch::receive_batch`.
+pub enum IngressBuffer {
+    /// Zero-copy externally owned memory from an active `Lease`.
+    Leased { ptr: *const u8, len: usize },
+    /// Pre-allocated block from `BufferPool` (zero-copy).
     Pooled(PooledBuffer),
-    Fallback,
+    /// Slice into `PooledScratch`'s fallback buffer (when pool was exhausted).
+    Fallback(Vec<u8>),
 }
 
-/// Scratch manager for asynchronous pool dispatch.
-pub struct PooledScratch {
-    fallback_buf: Vec<u8>,
+/// Scratch manager for asynchronous batched pool dispatch (`ThreadPoolStrategy`).
+pub struct PooledScratch<const BATCH_SIZE: usize = 32> {
+    fallback_bufs: Option<Vec<Vec<u8>>>,
 }
 
-impl Default for PooledScratch {
+impl<const BATCH_SIZE: usize> Default for PooledScratch<BATCH_SIZE> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl PooledScratch {
+impl<const BATCH_SIZE: usize> PooledScratch<BATCH_SIZE> {
     pub fn new() -> Self {
         Self {
-            fallback_buf: vec![0u8; DEFAULT_SLOT_CAPACITY],
+            fallback_bufs: None,
         }
     }
 
-    /// Prepares a single slot for receiving, writing directly into `pool` if possible.
-    pub fn with_slot<R, F>(
+    /// Receives a batch of messages directly into `BufferPool` blocks (or empty slots if
+    /// `channel.provides_own_memory()`), falling back to scratch buffers only if the pool is exhausted.
+    pub fn receive_batch<F>(
         &mut self,
-        provides_own_memory: bool,
+        channel: &mut dyn InputChannel,
         pool: &BufferPool,
-        action: F,
-    ) -> (R, IngressTarget)
+        timeout: Option<Duration>,
+        mut on_item: F,
+    ) -> Result<usize, ChannelError>
     where
-        F: FnOnce(&mut BufferSlot<'_>) -> R,
+        F: FnMut(IngressBuffer, PayloadFormat, Lease),
     {
-        if provides_own_memory {
-            let mut slot = BufferSlot::empty();
-            let res = action(&mut slot);
-            (res, IngressTarget::OwnMemory)
-        } else if let Some(mut pooled) = pool.acquire() {
-            let res = {
-                let mut slot = BufferSlot::new(pooled.as_mut_slice());
-                action(&mut slot)
-            };
-            (res, IngressTarget::Pooled(pooled))
-        } else {
-            let res = {
-                let mut slot = BufferSlot::new(&mut self.fallback_buf[..]);
-                action(&mut slot)
-            };
-            (res, IngressTarget::Fallback)
+        let own_memory = channel.provides_own_memory();
+        if own_memory {
+            let mut slots: [BufferSlot<'_>; BATCH_SIZE] =
+                std::array::from_fn(|_| BufferSlot::empty());
+            let count = channel.receive_batch(&mut slots, timeout)?;
+            for slot in slots.iter_mut().take(count) {
+                let lease = std::mem::take(&mut slot.lease);
+                let format = slot.format();
+                let bytes = slot.filled_bytes();
+                let buf = IngressBuffer::Leased {
+                    ptr: bytes.as_ptr(),
+                    len: bytes.len(),
+                };
+                on_item(buf, format, lease);
+            }
+            return Ok(count);
         }
+
+        let can_direct_pool = pool.block_size() >= DEFAULT_SLOT_CAPACITY;
+        let mut pooled_bufs: Vec<Option<PooledBuffer>> = (0..BATCH_SIZE)
+            .map(|_| if can_direct_pool { pool.acquire() } else { None })
+            .collect();
+
+        let needs_fallback = pooled_bufs.iter().any(|p| p.is_none());
+        if needs_fallback && self.fallback_bufs.is_none() {
+            self.fallback_bufs = Some(vec![vec![0u8; DEFAULT_SLOT_CAPACITY]; BATCH_SIZE]);
+        }
+
+        let mut meta: Vec<(usize, PayloadFormat, Lease)> = Vec::with_capacity(BATCH_SIZE);
+        let count = {
+            let mut fallback_iter = self.fallback_bufs.as_deref_mut().map(|v| v.iter_mut());
+            let mut slots: Vec<BufferSlot<'_>> = pooled_bufs
+                .iter_mut()
+                .map(|opt_pb| {
+                    if let Some(pb) = opt_pb.as_mut() {
+                        BufferSlot::new(pb.as_mut_slice())
+                    } else if let Some(fb) = fallback_iter.as_mut().and_then(|it| it.next()) {
+                        BufferSlot::new(fb.as_mut_slice())
+                    } else {
+                        BufferSlot::empty()
+                    }
+                })
+                .collect();
+
+            let count = channel.receive_batch(&mut slots, timeout)?;
+            for slot in slots.iter_mut().take(count) {
+                let lease = std::mem::take(&mut slot.lease);
+                let format = slot.format();
+                let len = slot.filled_bytes().len();
+                meta.push((len, format, lease));
+            }
+            count
+        };
+
+        // `slots` is dropped here, releasing borrows on `pooled_bufs` and `fallback_bufs`.
+        // Unused pre-acquired `PooledBuffer`s beyond `count` are returned to the pool on drop.
+        for (i, (len, format, lease)) in meta.into_iter().enumerate() {
+            if let Some(mut pb) = pooled_bufs[i].take() {
+                pb.set_len(len);
+                on_item(IngressBuffer::Pooled(pb), format, lease);
+            } else if let Some(fb_list) = &self.fallback_bufs {
+                let copy = fb_list[i][..len].to_vec();
+                on_item(IngressBuffer::Fallback(copy), format, lease);
+            }
+        }
+
+        Ok(count)
     }
 }

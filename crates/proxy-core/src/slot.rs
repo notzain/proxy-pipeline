@@ -6,6 +6,7 @@
 //! - **Written**: the transport copies a frame into `buffer`; `size` tracks the received bytes.
 //! - **Leased**: the transport loans zero-copy external memory whose lifetime is tied to `lease`.
 
+use crate::envelope::PayloadFormat;
 use crate::lease::Lease;
 
 /// Cohesive target buffer, received byte counter and ownership lease for vectorized batch ingress.
@@ -61,22 +62,24 @@ impl<'a> BufferSlot<'a> {
         self.leased_view.is_some()
     }
 
-    /// Returns a slice over the populated bytes tied to lifetime `'a` rather than `&self`.
-    ///
-    /// In C++, `slot.buffer` and `slot.lease` are independent members. In Rust, borrowing
-    /// `&self` to obtain the buffer slice locks `slot.lease` from mutable methods like `.settle()`.
-    /// Returning `&'a [u8]` decouples the byte slice from the slot container borrowing.
+    /// Returns how the populated bytes must be interpreted (`Raw` when leased, `Enveloped` otherwise).
     #[inline]
-    pub fn filled_bytes(&self) -> &'a [u8] {
+    pub fn format(&self) -> PayloadFormat {
+        if self.leased_view.is_some() {
+            PayloadFormat::Raw
+        } else {
+            PayloadFormat::Enveloped
+        }
+    }
+
+    /// Returns a slice over the populated bytes.
+    #[inline]
+    pub fn filled_bytes(&self) -> &[u8] {
         if let Some(view) = self.leased_view {
             view
         } else {
-            // Safety: Reborrowing `buffer` as an immutable slice for `'a`.
-            // The slot owns `&'a mut [u8]`, which lives for `'a`.
-            unsafe {
-                let ptr = self.buffer.as_ptr();
-                std::slice::from_raw_parts(ptr, self.size)
-            }
+            let len = self.size.min(self.buffer.len());
+            &self.buffer[..len]
         }
     }
 }

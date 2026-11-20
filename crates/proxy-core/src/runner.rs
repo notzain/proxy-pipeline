@@ -22,8 +22,11 @@ pub struct HandlerRunner {
 
 impl HandlerRunner {
     pub fn new(backend: Arc<dyn Backend>) -> Result<Self, Box<dyn std::error::Error>> {
-        let config_path = env::args().nth(1).unwrap_or_else(|| "proxy.conf".to_string());
-        let config = Config::from_json_file(&config_path).unwrap_or_default();
+        let config = if let Some(config_path) = env::args().nth(1) {
+            Config::from_json_file(&config_path)?
+        } else {
+            Config::from_json_file("proxy.conf").unwrap_or_default()
+        };
         Self::with_config(backend, config)
     }
 
@@ -31,17 +34,30 @@ impl HandlerRunner {
         backend: Arc<dyn Backend>,
         config: Config,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let strategy: Box<dyn ExecutionStrategy> = match config
-            .get_or("execution.model", "sequential".to_string())
-            .as_str()
-        {
-            "dedicated" => Box::new(DedicatedThreadStrategy::default()),
+        let serialize_handler_access = config.get_or("execution.serialize_handler_access", false);
+        let model_name = config
+            .get::<String>("execution.model")
+            .or_else(|| config.get::<String>("execution_model"))
+            .unwrap_or_else(|| "dedicated".to_string());
+
+        let strategy: Box<dyn ExecutionStrategy> = match model_name.as_str() {
+            "sequential" => Box::new(SequentialStrategy::default()),
             "thread_pool" | "pool" => {
-                let workers = config.get_or("execution.worker_threads", 0);
+                let workers = config
+                    .get::<usize>("execution.pool_size")
+                    .or_else(|| config.get::<usize>("execution.threads"))
+                    .or_else(|| config.get::<usize>("execution.worker_threads"))
+                    .unwrap_or(0);
                 let cap = config.get_or("execution.queue_capacity", 4096);
-                Box::new(ThreadPoolStrategy::new(workers, cap))
+                let strict_fifo = config.get_or("execution.strict_fifo", true);
+                Box::new(ThreadPoolStrategy::with_options(
+                    workers,
+                    cap,
+                    strict_fifo,
+                    serialize_handler_access,
+                ))
             }
-            _ => Box::new(SequentialStrategy::default()),
+            _ => Box::new(DedicatedThreadStrategy::new(serialize_handler_access)),
         };
 
         info!(

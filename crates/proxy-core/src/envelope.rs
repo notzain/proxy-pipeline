@@ -8,19 +8,35 @@ pub const ENVELOPE_MAGIC: u16 = 0x5058;
 /// Binary envelope protocol version.
 pub const ENVELOPE_VERSION: u8 = 1;
 
+/// Maximum total size of an enveloped frame accepted by ingress buffers.
+pub const MAX_ENVELOPE_FRAME_BYTES: usize = 65535;
+
 /// Packed binary header size in bytes.
 pub const HEADER_SIZE: usize = std::mem::size_of::<EnvelopeHeader>();
+
+/// Declares how the bytes of a received slot / task must be interpreted by the dispatcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayloadFormat {
+    /// Bytes are a native Proxy wire envelope and must be parsed via `EnvelopeView::try_from()`.
+    Enveloped,
+    /// Bytes are the bare application payload (no envelope header), e.g. leased zero-copy memory.
+    Raw,
+}
 
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum EnvelopeError {
     #[error("Buffer too small: got {actual} bytes, expected at least {HEADER_SIZE}")]
     BufferTooSmall { actual: usize },
+    #[error("Frame too large: got {actual} bytes, max is {max}")]
+    FrameTooLarge { actual: usize, max: usize },
     #[error("Invalid magic: expected 0x5058 ('PX'), got 0x{actual:04x}")]
     InvalidMagic { actual: u16 },
     #[error("Unsupported version: expected {expected}, got {actual}")]
     UnsupportedVersion { expected: u8, actual: u8 },
     #[error("Frame truncated: header indicates {expected} total bytes, buffer has {actual}")]
     FrameTruncated { expected: usize, actual: usize },
+    #[error("Frame length mismatch: header indicates {expected} total bytes, buffer has {actual}")]
+    TrailingBytes { expected: usize, actual: usize },
 }
 
 /// Fixed 18-byte packed binary envelope header (v1).
@@ -167,8 +183,20 @@ impl<'a> TryFrom<&'a [u8]> for EnvelopeView<'a> {
         }
 
         let total = header.total_frame_size();
+        if total > MAX_ENVELOPE_FRAME_BYTES {
+            return Err(EnvelopeError::FrameTooLarge {
+                actual: total,
+                max: MAX_ENVELOPE_FRAME_BYTES,
+            });
+        }
         if buf.len() < total {
             return Err(EnvelopeError::FrameTruncated {
+                expected: total,
+                actual: buf.len(),
+            });
+        }
+        if buf.len() > total {
+            return Err(EnvelopeError::TrailingBytes {
                 expected: total,
                 actual: buf.len(),
             });
@@ -205,6 +233,107 @@ impl<'a> AsRef<[u8]> for EnvelopeView<'a> {
     }
 }
 
+/// Uniform zero-copy view over an in-flight message, whether enveloped or raw.
+///
+/// Matches C++ `Backend::MessageView`:
+/// - `Enveloped`: validated 18-byte `EnvelopeHeader` + metadata + payload.
+/// - `Raw`: bare application payload without a wire header (e.g. leased zero-copy memory).
+///
+/// Implements `Deref<Target = [u8]>` to access the application payload directly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageView<'a> {
+    Enveloped(EnvelopeView<'a>),
+    Raw(&'a [u8]),
+}
+
+impl<'a> MessageView<'a> {
+    /// Parses a wire frame according to `format`.
+    #[inline]
+    pub fn parse(buf: &'a [u8], format: PayloadFormat) -> Result<Self, EnvelopeError> {
+        match format {
+            PayloadFormat::Enveloped => EnvelopeView::try_from(buf).map(Self::Enveloped),
+            PayloadFormat::Raw => Ok(Self::Raw(buf)),
+        }
+    }
+
+    #[inline]
+    pub fn payload(&self) -> &'a [u8] {
+        match self {
+            Self::Enveloped(v) => v.payload(),
+            Self::Raw(bytes) => bytes,
+        }
+    }
+
+    /// Returns the complete wire frame if enveloped, or the raw payload bytes otherwise.
+    #[inline]
+    pub fn frame(&self) -> &'a [u8] {
+        match self {
+            Self::Enveloped(v) => v.frame(),
+            Self::Raw(bytes) => bytes,
+        }
+    }
+
+    #[inline]
+    pub fn metadata(&self) -> &'a [u8] {
+        match self {
+            Self::Enveloped(v) => v.metadata(),
+            Self::Raw(_) => &[],
+        }
+    }
+
+    #[inline]
+    pub fn protocol(&self) -> u8 {
+        match self {
+            Self::Enveloped(v) => v.protocol(),
+            Self::Raw(_) => 0,
+        }
+    }
+
+    #[inline]
+    pub fn timestamp_ns(&self) -> u64 {
+        match self {
+            Self::Enveloped(v) => v.timestamp_ns(),
+            Self::Raw(_) => 0,
+        }
+    }
+
+    #[inline]
+    pub fn is_enveloped(&self) -> bool {
+        matches!(self, Self::Enveloped(_))
+    }
+
+    #[inline]
+    pub fn as_envelope(&self) -> Option<&EnvelopeView<'a>> {
+        match self {
+            Self::Enveloped(v) => Some(v),
+            Self::Raw(_) => None,
+        }
+    }
+}
+
+impl<'a> From<EnvelopeView<'a>> for MessageView<'a> {
+    #[inline]
+    fn from(v: EnvelopeView<'a>) -> Self {
+        Self::Enveloped(v)
+    }
+}
+
+impl<'a> Deref for MessageView<'a> {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.payload()
+    }
+}
+
+impl<'a> AsRef<[u8]> for MessageView<'a> {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        self.payload()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,5 +363,22 @@ mod tests {
             EnvelopeView::try_from(raw.as_slice()),
             Err(EnvelopeError::InvalidMagic { .. })
         ));
+    }
+
+    #[test]
+    fn test_trailing_bytes_and_raw_message_view() {
+        let mut raw = vec![0u8; HEADER_SIZE + 5 + 2];
+        let header = EnvelopeHeader::new(1, 0, 5, 42);
+        header.write_to_prefix(&mut raw).unwrap();
+        raw[HEADER_SIZE..HEADER_SIZE + 5].copy_from_slice(b"hello");
+
+        assert!(matches!(
+            EnvelopeView::try_from(raw.as_slice()),
+            Err(EnvelopeError::TrailingBytes { expected: 23, actual: 25 })
+        ));
+
+        let raw_view = MessageView::parse(b"raw payload", PayloadFormat::Raw).unwrap();
+        assert!(!raw_view.is_enveloped());
+        assert_eq!(raw_view.payload(), b"raw payload");
     }
 }

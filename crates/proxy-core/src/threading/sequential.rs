@@ -1,17 +1,15 @@
+use super::dispatch::dispatch_received_batch;
 use super::ExecutionStrategy;
 use crate::channel::{ChannelError, InputChannel, OutputChannel};
-use crate::diagnostics::should_log_event_count;
-use crate::envelope::EnvelopeView;
+use crate::envelope::PayloadFormat;
 use crate::handler::Handler;
-use crate::lease::Settlement;
-use crate::result::MessageResult;
+use crate::lease::Lease;
 use crate::scratch::SyncScratch;
 use crate::slot::BufferSlot;
-use crate::telemetry::{now_epoch_ns, MetricsRegistry};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tracing::{debug, error, warn};
+use tracing::error;
 
 /// Single-threaded sequential execution strategy.
 pub struct SequentialStrategy {
@@ -36,23 +34,24 @@ impl ExecutionStrategy for SequentialStrategy {
     fn execute(
         &self,
         mut input_channels: Vec<Box<dyn InputChannel>>,
-        mut reject_channel: Option<Box<dyn OutputChannel>>,
+        reject_channel: Option<Box<dyn OutputChannel>>,
         handler: Arc<dyn Handler>,
         running: Arc<AtomicBool>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         const BATCH_SIZE: usize = 32;
 
         let mut scratch = SyncScratch::<BATCH_SIZE>::new();
-        let mut out_results = vec![MessageResult::forwarded(); BATCH_SIZE];
         let mut last_step = Instant::now();
         let mut invalid_envelope_count: u64 = 0;
+        let dlq = reject_channel.as_deref();
 
         while running.load(Ordering::Relaxed) {
             for channel in &mut input_channels {
+                if !running.load(Ordering::Relaxed) {
+                    break;
+                }
                 let own_memory = channel.provides_own_memory();
-                let dlq = reject_channel.as_deref_mut();
                 let h = handler.as_ref();
-                let res = &mut out_results;
                 let inv = &mut invalid_envelope_count;
                 let timeout = self.poll_timeout;
 
@@ -62,7 +61,6 @@ impl ExecutionStrategy for SequentialStrategy {
                         slots,
                         dlq,
                         h,
-                        res,
                         inv,
                         timeout,
                     );
@@ -80,13 +78,11 @@ impl ExecutionStrategy for SequentialStrategy {
 }
 
 impl SequentialStrategy {
-    #[allow(clippy::too_many_arguments)]
     fn poll_batch_and_dispatch(
         channel: &mut dyn InputChannel,
         slots: &mut [BufferSlot<'_>],
-        mut reject_channel: Option<&mut (dyn OutputChannel + 'static)>,
+        reject_channel: Option<&dyn OutputChannel>,
         handler: &dyn Handler,
-        out_results: &mut [MessageResult],
         invalid_envelope_count: &mut u64,
         timeout: Duration,
     ) {
@@ -99,85 +95,28 @@ impl SequentialStrategy {
             }
         };
 
-        let metrics = MetricsRegistry::global();
-        let msg_ingress = metrics.counter("messages_ingress_total");
-        let bytes_ingress = metrics.counter("bytes_ingress_total");
-        let msg_dropped = metrics.counter("messages_dropped_total");
-        let latency_hist = metrics.latency_histogram("message_processing_duration_us");
-
-        let mut views = Vec::with_capacity(batch_count);
-        let mut valid_indices = Vec::with_capacity(batch_count);
-        let mut batch_bytes = 0;
-        let now_ns = now_epoch_ns();
-
-        for (idx, slot) in slots.iter_mut().enumerate().take(batch_count) {
-            let bytes = slot.filled_bytes();
-            match EnvelopeView::try_from(bytes) {
-                Ok(v) => {
-                    let ts_ns = v.timestamp_ns();
-                    if ts_ns > 0 && now_ns >= ts_ns {
-                        let duration_us = (now_ns - ts_ns) as f64 / 1000.0;
-                        latency_hist.observe(duration_us);
-                    }
-                    batch_bytes += bytes.len();
-                    views.push(v);
-                    valid_indices.push(idx);
-                }
-                Err(e) => {
-                    slot.lease.reject();
-                    *invalid_envelope_count += 1;
-                    msg_dropped.increment();
-                    if should_log_event_count(*invalid_envelope_count) {
-                        warn!(
-                            channel = %channel.name(),
-                            error = %e,
-                            count = *invalid_envelope_count,
-                            "Discarding malformed envelope"
-                        );
-                    }
-                }
-            }
+        let mut leases: Vec<Lease> = Vec::with_capacity(batch_count);
+        let mut formats: Vec<PayloadFormat> = Vec::with_capacity(batch_count);
+        for slot in slots.iter_mut().take(batch_count) {
+            leases.push(std::mem::take(&mut slot.lease));
+            formats.push(slot.format());
         }
 
-        if views.is_empty() {
-            return;
-        }
+        let raw_messages: Vec<&[u8]> = slots
+            .iter()
+            .take(batch_count)
+            .map(|slot| slot.filled_bytes())
+            .collect();
 
-        let processed = views.len();
-        msg_ingress.add(processed as u64);
-        bytes_ingress.add(batch_bytes as u64);
-
-        // Dispatches to handler; the handler itself performs any egress forwarding
-        handler.on_batch_received(channel.name(), &views, &mut out_results[..processed]);
-
-        for i in 0..processed {
-            let slot_idx = valid_indices[i];
-            let slot = &mut slots[slot_idx];
-
-            match &out_results[i] {
-                MessageResult::Forwarded { .. } | MessageResult::Consumed => {
-                    slot.lease.settle(Settlement::Ack);
-                }
-                MessageResult::Dropped(err) => {
-                    if let Some(dlq) = reject_channel.as_deref_mut() {
-                        let raw_bytes = slot.filled_bytes();
-                        if let Err(e) = dlq.send(raw_bytes) {
-                            metrics.counter("dlq_overflow_dropped_total").increment();
-                            warn!(
-                                reject_channel = %dlq.name(),
-                                error = %e,
-                                "Reject channel full or write failed; dropped message discarded"
-                            );
-                        }
-                    }
-                    slot.lease.settle(Settlement::Reject);
-                    debug!(
-                        channel = %channel.name(),
-                        error = %err,
-                        "Message dropped by handler"
-                    );
-                }
-            }
-        }
+        dispatch_received_batch(
+            handler,
+            channel.name(),
+            &raw_messages,
+            &formats,
+            &mut leases,
+            reject_channel,
+            invalid_envelope_count,
+            None,
+        );
     }
 }

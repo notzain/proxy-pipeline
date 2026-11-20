@@ -1,6 +1,6 @@
 use proxy_core::backend::Backend;
 use proxy_core::config::Config;
-use proxy_core::envelope::EnvelopeView;
+use proxy_core::envelope::MessageView;
 use proxy_core::handler::Handler;
 use proxy_core::result::MessageResult;
 use std::sync::Arc;
@@ -44,7 +44,7 @@ impl Handler for PrintHandler {
         Ok(())
     }
 
-    fn on_message_received(&self, channel_name: &str, message: &EnvelopeView) -> MessageResult {
+    fn on_message_received(&self, channel_name: &str, message: &MessageView<'_>) -> MessageResult {
         if self.print_payload {
             let formatted = format_payload_fast(message);
             info!(

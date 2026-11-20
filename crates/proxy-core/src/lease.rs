@@ -8,6 +8,7 @@
 //! transport buffers or silently drop messages.
 
 use std::ffi::c_void;
+use std::ops::Deref;
 
 /// Final disposition of an in-flight message owned by a lease.
 #[repr(C)]
@@ -134,12 +135,29 @@ impl Drop for SettlementToken {
     }
 }
 
+/// Safe Rust trait for transport-specific settlement callbacks (avoids `void*` / `unsafe` in pure Rust).
+pub trait Settler: Send + Sync {
+    fn settle(&self, outcome: Settlement);
+}
+
+enum LeaseInner {
+    Empty,
+    Token(SettlementToken),
+    Boxed(Option<Box<dyn Settler>>),
+}
+
 /// Out-of-band ownership of one transport-owned in-flight message.
 ///
-/// Wraps a `SettlementToken`. Non-copyable, RAII-safe.
-#[derive(Default)]
+/// Non-copyable, RAII-safe. Automatically settles with `Settlement::Release` if dropped while active.
 pub struct Lease {
-    token: SettlementToken,
+    inner: LeaseInner,
+}
+
+impl Default for Lease {
+    #[inline]
+    fn default() -> Self {
+        Self::empty()
+    }
 }
 
 impl Lease {
@@ -147,56 +165,148 @@ impl Lease {
     #[inline]
     pub fn empty() -> Self {
         Self {
-            token: SettlementToken::default(),
+            inner: LeaseInner::Empty,
         }
     }
 
-    /// Creates an active lease wrapping a settlement token.
+    /// Creates an active lease wrapping a C-ABI `SettlementToken`.
     #[inline]
     pub fn from_token(token: SettlementToken) -> Self {
-        Self { token }
+        Self {
+            inner: LeaseInner::Token(token),
+        }
+    }
+
+    /// Creates an active lease from a safe Rust `Settler` implementation.
+    #[inline]
+    pub fn from_settler<S: Settler + 'static>(settler: S) -> Self {
+        Self {
+            inner: LeaseInner::Boxed(Some(Box::new(settler))),
+        }
     }
 
     /// Settles the lease with `outcome`.
     #[inline]
     pub fn settle(&mut self, outcome: Settlement) {
-        self.token.settle(outcome);
+        match &mut self.inner {
+            LeaseInner::Empty => {}
+            LeaseInner::Token(token) => token.settle(outcome),
+            LeaseInner::Boxed(opt) => {
+                if let Some(settler) = opt.take() {
+                    settler.settle(outcome);
+                }
+            }
+        }
     }
 
     /// Settles with `Settlement::Ack`.
     #[inline]
     pub fn ack(&mut self) {
-        self.token.ack();
+        self.settle(Settlement::Ack);
     }
 
     /// Settles with `Settlement::Reject`.
     #[inline]
     pub fn reject(&mut self) {
-        self.token.reject();
+        self.settle(Settlement::Reject);
     }
 
     /// Settles with `Settlement::Release`.
     #[inline]
     pub fn release(&mut self) {
-        self.token.release();
+        self.settle(Settlement::Release);
     }
 
     /// Disarms the lease without settling.
     #[inline]
     pub fn disarm(&mut self) {
-        self.token.disarm();
+        match &mut self.inner {
+            LeaseInner::Empty => {}
+            LeaseInner::Token(token) => token.disarm(),
+            LeaseInner::Boxed(opt) => {
+                let _ = opt.take();
+            }
+        }
     }
 
     /// Returns true if the lease still owns an unsettled message.
     #[inline]
     pub fn is_active(&self) -> bool {
-        self.token.is_active()
+        match &self.inner {
+            LeaseInner::Empty => false,
+            LeaseInner::Token(token) => token.is_active(),
+            LeaseInner::Boxed(opt) => opt.is_some(),
+        }
     }
 
-    /// Provides access to the underlying token.
+    /// Provides access to the underlying token if this lease wraps a `SettlementToken`.
     #[inline]
-    pub fn token_mut(&mut self) -> &mut SettlementToken {
-        &mut self.token
+    pub fn token_mut(&mut self) -> Option<&mut SettlementToken> {
+        match &mut self.inner {
+            LeaseInner::Token(token) => Some(token),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for Lease {
+    #[inline]
+    fn drop(&mut self) {
+        if let LeaseInner::Boxed(opt) = &mut self.inner {
+            if let Some(settler) = opt.take() {
+                settler.settle(Settlement::Release);
+            }
+        }
+        // `LeaseInner::Token` handles auto-release in `SettlementToken::drop`.
+    }
+}
+
+/// Externally owned read-only byte slice bound to its `Lease` owner.
+///
+/// Guarantees by construction that the slice cannot outlive or be detached from its `Lease`.
+pub struct LeasedSlice {
+    ptr: *const u8,
+    len: usize,
+    pub lease: Lease,
+}
+
+// Safety: The leased memory is valid and pinned for the lifetime of `lease`, which is `Send + Sync`.
+unsafe impl Send for LeasedSlice {}
+unsafe impl Sync for LeasedSlice {}
+
+impl LeasedSlice {
+    /// Creates a `LeasedSlice` from a raw byte slice and its owning `Lease`.
+    ///
+    /// # Safety
+    /// The memory backing `slice` must remain valid until `lease` is settled or dropped.
+    #[inline]
+    pub unsafe fn from_raw_parts(ptr: *const u8, len: usize, lease: Lease) -> Self {
+        Self { ptr, len, lease }
+    }
+
+    #[inline]
+    pub fn as_slice(&self) -> &[u8] {
+        if self.len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        }
+    }
+}
+
+impl Deref for LeasedSlice {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl AsRef<[u8]> for LeasedSlice {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
     }
 }
 
@@ -270,5 +380,35 @@ mod tests {
         // Auto settled as Release
         assert_eq!(ctx.settled_outcome.load(Ordering::SeqCst), 3);
         assert!(ctx.deleted.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn test_safe_settler_trait() {
+        use std::sync::Arc;
+
+        struct AtomicSettler(Arc<AtomicU32>);
+        impl Settler for AtomicSettler {
+            fn settle(&self, outcome: Settlement) {
+                let v = match outcome {
+                    Settlement::Ack => 1,
+                    Settlement::Reject => 2,
+                    Settlement::Release => 3,
+                };
+                self.0.store(v, Ordering::SeqCst);
+            }
+        }
+
+        let state = Arc::new(AtomicU32::new(0));
+        let mut lease = Lease::from_settler(AtomicSettler(state.clone()));
+        assert!(lease.is_active());
+        lease.ack();
+        assert!(!lease.is_active());
+        assert_eq!(state.load(Ordering::SeqCst), 1);
+
+        let state2 = Arc::new(AtomicU32::new(0));
+        {
+            let _lease2 = Lease::from_settler(AtomicSettler(state2.clone()));
+        }
+        assert_eq!(state2.load(Ordering::SeqCst), 3);
     }
 }

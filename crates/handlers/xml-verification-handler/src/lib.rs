@@ -1,7 +1,7 @@
 use proxy_core::backend::Backend;
 use proxy_core::channel::OutputChannel;
 use proxy_core::config::Config;
-use proxy_core::envelope::EnvelopeView;
+use proxy_core::envelope::MessageView;
 use proxy_core::handler::Handler;
 use proxy_core::result::{DropError, MessageResult};
 use proxy_core::traits::{HandlerProtocol, HandlerRole};
@@ -40,8 +40,10 @@ impl XmlVerificationHandler {
             return Err("No XSD schema loaded".to_string());
         };
 
-        // Fast-path framing check matching C++: ensures basic '<' and '>' tag framing
-        if xml_bytes.len() < 3 || xml_bytes[0] != b'<' || xml_bytes[xml_bytes.len() - 1] != b'>' {
+        // Fast-path framing check matching C++ XmlSchemaValidator:
+        // allows leading/trailing whitespace while ensuring '<...>' tag framing.
+        let trimmed = xml_bytes.trim_ascii();
+        if trimmed.len() < 3 || trimmed[0] != b'<' || trimmed[trimmed.len() - 1] != b'>' {
             return Err("Malformed XML framing".to_string());
         }
 
@@ -75,23 +77,26 @@ impl Handler for XmlVerificationHandler {
     }
 
     fn on_configure(&mut self, config: &Config, backend: &Arc<dyn Backend>) -> Result<(), String> {
-        let xsd_path_str = config
-            .get::<String>("xml.xsd_path")
-            .ok_or_else(|| "Missing mandatory configuration: 'xml.xsd_path'".to_string())?;
-
-        let p = PathBuf::from(&xsd_path_str);
-        if !p.exists() {
-            return Err(format!("XSD file does not exist: {}", p.display()));
-        }
-
-        let schema_content = fs::read_to_string(&p)
-            .map_err(|e| format!("Failed to read XSD file '{}': {}", p.display(), e))?;
+        let schema_content = if let Some(inline) = config.get::<String>("xml.xsd_content") {
+            info!("Compiling inline XSD schema from 'xml.xsd_content'");
+            self.xsd_path = None;
+            inline
+        } else if let Some(xsd_path_str) = config.get::<String>("xml.xsd_path") {
+            let p = PathBuf::from(&xsd_path_str);
+            if !p.exists() {
+                return Err(format!("XSD file does not exist: {}", p.display()));
+            }
+            let content = fs::read_to_string(&p)
+                .map_err(|e| format!("Failed to read XSD file '{}': {}", p.display(), e))?;
+            info!(xsd = %p.display(), "Compiling generic XSD schema");
+            self.xsd_path = Some(p);
+            content
+        } else {
+            return Err("Missing mandatory configuration: 'xml.xsd_content' or 'xml.xsd_path'".to_string());
+        };
 
         let schema = parse_schema(&schema_content)
-            .map_err(|e| format!("Failed to parse generic XSD schema '{}': {}", p.display(), e))?;
-
-        info!(xsd = %p.display(), "Compiled generic XSD schema");
-        self.xsd_path = Some(p);
+            .map_err(|e| format!("Failed to parse generic XSD schema: {}", e))?;
         self.schema = Some(schema);
 
         // Bind output channel matching C++ PipelineHandler
@@ -104,31 +109,30 @@ impl Handler for XmlVerificationHandler {
             })
             .unwrap_or_default();
 
-        if let Some(out_name) = out_channels.first() {
-            info!(backend = %backend.name(), channel = %out_name, "Binding output channel for XmlVerificationHandler");
-            let channel = backend
-                .create_output_channel(out_name, config)
-                .map_err(|e| format!("Failed to create output channel '{}': {}", out_name, e))?;
-            self.output_channel = Some(channel);
-        }
+        let out_name = out_channels
+            .first()
+            .ok_or_else(|| "XmlVerificationHandler requires 1 output channel".to_string())?;
+
+        info!(backend = %backend.name(), channel = %out_name, "Binding output channel for XmlVerificationHandler");
+        let channel = backend
+            .create_output_channel(out_name, config)
+            .map_err(|e| format!("Failed to create output channel '{}': {}", out_name, e))?;
+        self.output_channel = Some(channel);
 
         Ok(())
     }
 
-    fn on_message_received(&self, channel_name: &str, message: &EnvelopeView) -> MessageResult {
+    fn on_message_received(&self, channel_name: &str, message: &MessageView<'_>) -> MessageResult {
         match self.validate_payload(message) {
             Ok(()) => {
-                let out_name = if let Some(out) = &self.output_channel {
+                if let Some(out) = &self.output_channel {
                     if let Err(e) = out.send(message.frame()) {
                         warn!(channel = %out.name(), error = %e, "Failed to forward validated message");
                     }
-                    out.name().to_string()
-                } else {
-                    "default".to_string()
-                };
+                }
 
                 debug!(channel = %channel_name, len = message.len(), "XML verified against generic XSD");
-                MessageResult::forward_to(out_name)
+                MessageResult::forwarded()
             }
             Err(reason) => {
                 warn!(channel = %channel_name, reason = %reason, "XSD validation rejected message");
@@ -141,7 +145,7 @@ impl Handler for XmlVerificationHandler {
     fn on_batch_received(
         &self,
         channel_name: &str,
-        messages: &[EnvelopeView],
+        messages: &[MessageView<'_>],
         out_results: &mut [MessageResult],
     ) {
         use rayon::prelude::*;
@@ -151,27 +155,30 @@ impl Handler for XmlVerificationHandler {
             return;
         }
 
-        // Small batch fast-path: avoid thread dispatch overhead for tiny batches (< 8)
+        // Small batch fast-path: validate sequentially to avoid thread dispatch overhead,
+        // while still using vectorized send_batch() below.
         if count < 8 {
             for i in 0..count {
-                out_results[i] = self.on_message_received(channel_name, &messages[i]);
-            }
-            return;
-        }
-
-        // Rayon parallel iterator: concurrently validates XML documents without data races
-        messages[..count]
-            .par_iter()
-            .zip(out_results[..count].par_iter_mut())
-            .for_each(|(msg, res)| {
-                *res = match self.validate_payload(msg) {
-                    Ok(()) => {
-                        let out_name = self.output_channel.as_ref().map(|out| out.name().to_string()).unwrap_or_else(|| "default".to_string());
-                        MessageResult::forward_to(out_name)
+                out_results[i] = match self.validate_payload(&messages[i]) {
+                    Ok(()) => MessageResult::forwarded(),
+                    Err(reason) => {
+                        warn!(channel = %channel_name, reason = %reason, "XSD validation rejected message");
+                        MessageResult::Dropped(DropError::dynamic(400, reason))
                     }
-                    Err(reason) => MessageResult::Dropped(DropError::dynamic(400, reason)),
                 };
-            });
+            }
+        } else {
+            // Rayon parallel iterator: concurrently validates XML documents without data races
+            messages[..count]
+                .par_iter()
+                .zip(out_results[..count].par_iter_mut())
+                .for_each(|(msg, res)| {
+                    *res = match self.validate_payload(msg) {
+                        Ok(()) => MessageResult::forwarded(),
+                        Err(reason) => MessageResult::Dropped(DropError::dynamic(400, reason)),
+                    };
+                });
+        }
 
         // Vectorized egress batching matching C++ XmlVerificationHandler
         if let Some(out) = &self.output_channel {
@@ -228,7 +235,7 @@ mod tests {
 
     #[test]
     fn test_batch_validation_with_rayon() {
-        use proxy_core::envelope::EnvelopeHeader;
+        use proxy_core::envelope::{EnvelopeHeader, EnvelopeView};
         use zerocopy::IntoBytes;
 
         let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -264,9 +271,9 @@ mod tests {
             raw_buffers.push(buf);
         }
 
-        let views: Vec<EnvelopeView> = raw_buffers
+        let views: Vec<MessageView<'_>> = raw_buffers
             .iter()
-            .map(|b| EnvelopeView::try_from(b.as_slice()).unwrap())
+            .map(|b| MessageView::Enveloped(EnvelopeView::try_from(b.as_slice()).unwrap()))
             .collect();
 
         let mut results = vec![MessageResult::forwarded(); 16];

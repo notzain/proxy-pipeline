@@ -507,3 +507,31 @@ spec:
 
 - **Why It Should Change**: Deploying multi-process shared-memory chains on Kubernetes requires intricate, verbose Pod configurations with manual volume mappings and shared IPC flags.
 - **Benefit**: Declarative GitOps deployments, native cloud orchestration, automatic self-healing, and easy cluster scalability.
+
+---
+
+## 6. C++ Safety, Concurrency & Type-System Improvements (Insights from Rust Port)
+
+Porting `core` and `backend/interface` to Rust highlighted several areas where the C++ codebase relies on runtime conventions that can be enforced at compile time.
+
+### 6.1 `const`-Correctness for Concurrent Handler & Egress Paths
+
+#### What Should Change
+1. **Mark `IHandler` ingress/periodic callbacks `const`**:
+   In Rust, `Handler::on_configure(&mut self, ...)` transitions to `Arc<dyn Handler>` where `on_message_received(&self, ...)`, `on_batch_received(&self, ...)`, and `step(&self)` take `&self`, forcing any post-configuration mutable state to use `std::atomic` or `Mutex` at compile time. In C++, `IHandler::onMessageReceived`, `onBatchReceived`, and `step` are non-`const`, so unsynchronized member mutations compile silently and rely on `execution.serialize_handler_access` as a runtime safety net.
+2. **Mark `IOutputChannel::send`, `sendWithStatus`, and `sendBatch` `const`**:
+   Multiple worker threads invoke `IOutputChannel::send()` concurrently (e.g. `ThreadPoolStrategy`). Making these methods `const` in `backend/interface/include/backend/channel/IOutputChannel.hpp` makes thread-safe internal synchronization explicit in the interface contract.
+
+### 6.2 Exclusive Poller Ownership of `IInputChannel`
+
+#### What Should Change
+- Currently, `IBackend` owns `ChannelRegistry`, which stores `std::unique_ptr<IInputChannel>` and hands out non-owning `Borrow<IInputChannel>` / `ObserverPtr` references to strategies.
+- In Rust, `HandlerRunner` moves each `Box<dyn InputChannel>` by value into its dedicated poller thread, guaranteeing single-thread ingress ownership at compile time with zero locking.
+- **Proposal**: Transfer ownership (or unique move handles) of `IInputChannel` instances directly to the active `IExecutionStrategy` during `start()`, keeping `ChannelRegistry` focused on backpressure/topology wiring rather than retaining shared lifetimes.
+
+### 6.3 Endian-Safe Wire Types & "Parse, Don't Validate" in `EnvelopeHeader` / `MessageView`
+
+#### What Should Change
+- `Backend::EnvelopeHeader` (`backend/interface/include/backend/message/EnvelopeHeader.hpp`) currently stores raw `std::uint16_t` / `std::uint32_t` / `std::uint64_t` fields under `#pragma pack(push, 1)`, relying on manual `ntoh*`/`hton*` conversions inside `MessageView::from()` and `writeEnvelopeHeader()`.
+- `Backend::MessageView` exposes public constructors that allow constructing an unvalidated view from arbitrary spans.
+- **Proposal**: Wrap big-endian wire fields in small `be_u16` / `be_u32` / `be_u64` value types (analogous to Rust's `zerocopy::U16<NetworkEndian>`) and restrict `MessageView` construction to `MessageView::from()` (enveloped) and an explicit `MessageView::fromRaw()` factory (raw leased payloads).

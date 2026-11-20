@@ -8,6 +8,7 @@
 //!
 //! Completely eliminates heap allocations on the hot multi-threaded dispatch path.
 
+use crate::envelope::PayloadFormat;
 use crate::lease::Lease;
 use crate::pool::PooledBuffer;
 
@@ -87,9 +88,27 @@ impl MessageTask {
         }
     }
 
+    /// Attaches an ownership lease to this task (chainable builder).
+    #[inline]
+    pub fn with_lease(mut self, lease: Lease) -> Self {
+        self.lease = lease;
+        self
+    }
+
     #[inline]
     pub fn channel_name(&self) -> &str {
         &self.channel_name
+    }
+
+    /// Returns how `payload_slice()` must be interpreted (`Raw` for leased views, `Enveloped` otherwise).
+    #[inline]
+    pub fn format(&self) -> PayloadFormat {
+        match &self.payload {
+            TaskPayload::Leased { .. } => PayloadFormat::Raw,
+            TaskPayload::Inline { .. } | TaskPayload::Pooled(_) | TaskPayload::Heap(_) => {
+                PayloadFormat::Enveloped
+            }
+        }
     }
 
     #[inline]

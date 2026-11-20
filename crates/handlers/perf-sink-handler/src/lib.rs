@@ -1,6 +1,6 @@
 use proxy_core::backend::Backend;
 use proxy_core::config::Config;
-use proxy_core::envelope::EnvelopeView;
+use proxy_core::envelope::MessageView;
 use proxy_core::handler::Handler;
 use proxy_core::result::MessageResult;
 use proxy_core::traits::{HandlerProtocol, HandlerRole};
@@ -72,7 +72,7 @@ impl Handler for PerfSinkHandler {
         Ok(())
     }
 
-    fn on_message_received(&self, _channel_name: &str, message: &EnvelopeView) -> MessageResult {
+    fn on_message_received(&self, _channel_name: &str, message: &MessageView<'_>) -> MessageResult {
         // Start benchmark wall-clock timing upon arrival of first message
         let total = self.total_received.fetch_add(1, Ordering::Relaxed) + 1;
         if total == 1 {

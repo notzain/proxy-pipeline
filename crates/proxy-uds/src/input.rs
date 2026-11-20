@@ -93,8 +93,8 @@ impl InputChannel for UdsInputChannel {
                     break;
                 }
                 Err(e) => {
-                    let _ = self.socket.set_nonblocking(false);
-                    return Err(ChannelError::Io(e));
+                    tracing::warn!(channel = %self.name, error = %e, received = count, "UDS non-blocking batch drain interrupted");
+                    break;
                 }
             }
         }
