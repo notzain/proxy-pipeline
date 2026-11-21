@@ -1,6 +1,5 @@
 mod xsd_libxml2;
 
-use proxy_core::backend::Backend;
 use proxy_core::channel::OutputChannel;
 use proxy_core::config::Config;
 use proxy_core::envelope::MessageView;
@@ -12,7 +11,7 @@ use proxy_core::traits::{HandlerProtocol, HandlerRole};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use tracing::{debug, info, warn};
 use xsd_libxml2::CompiledSchema;
 
@@ -62,7 +61,10 @@ impl XmlVerificationHandler {
 }
 
 impl ConfigurableHandler for XmlVerificationHandler {
-    fn from_config(config: &Config, backend: &Arc<dyn Backend>) -> Result<Self, ProxyError> {
+    fn from_config(
+        config: &Config,
+        output_channels: Vec<Box<dyn OutputChannel>>,
+    ) -> Result<Self, ProxyError> {
         let (xsd_path, schema_content) = if let Some(inline) = config.get::<String>("xml.xsd_content")
         {
             info!("Compiling inline XSD schema from 'xml.xsd_content'");
@@ -89,22 +91,10 @@ impl ConfigurableHandler for XmlVerificationHandler {
         let schema = CompiledSchema::parse(schema_content.as_bytes())
             .map_err(|e| ProxyError::Handler(format!("Failed to parse generic XSD schema: {}", e)))?;
 
-        // Bind output channel matching C++ PipelineHandler
-        let out_channels: Vec<String> = config
-            .get::<Vec<String>>("output_channels")
-            .or_else(|| {
-                config
-                    .get::<String>("handler.output_channel")
-                    .map(|s| vec![s])
-            })
-            .unwrap_or_default();
-
-        let out_name = out_channels.first().ok_or_else(|| {
+        let channel = output_channels.into_iter().next().ok_or_else(|| {
             ProxyError::Handler("XmlVerificationHandler requires 1 output channel".to_string())
         })?;
-
-        info!(backend = %backend.name(), channel = %out_name, "Binding output channel for XmlVerificationHandler");
-        let channel = backend.create_output_channel(out_name, config)?;
+        info!(channel = %channel.name(), "Bound output channel for XmlVerificationHandler");
 
         let hw = std::thread::available_parallelism()
             .map(|n| n.get())

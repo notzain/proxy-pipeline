@@ -1,4 +1,3 @@
-use crate::backend::Backend;
 use crate::channel::OutputChannel;
 use crate::config::Config;
 use crate::envelope::MessageView;
@@ -10,7 +9,6 @@ use crate::telemetry::now_epoch_ns;
 use crate::traits::{HandlerProtocol, HandlerRole};
 use metrics::{counter, histogram, Counter, Histogram};
 use smallvec::SmallVec;
-use std::sync::Arc;
 use tracing::{debug, warn};
 
 /// Pre-resolved `metrics` facade handles for the hot dispatch path.
@@ -147,10 +145,13 @@ pub trait Handler: Send + Sync {
     fn step(&self) {}
 }
 
-/// Fallible constructor trait for handlers built from `Config` and a `Backend`.
+/// Fallible constructor trait for handlers built from `Config` and pre-bound `OutputChannel`s.
 ///
 /// Replaces C++-style two-phase `Default + on_configure` so handlers are always fully initialized
-/// upon construction.
+/// upon construction and decoupled from `Backend`.
 pub trait ConfigurableHandler: Handler + Sized {
-    fn from_config(config: &Config, backend: &Arc<dyn Backend>) -> Result<Self, ProxyError>;
+    fn from_config(
+        config: &Config,
+        output_channels: Vec<Box<dyn OutputChannel>>,
+    ) -> Result<Self, ProxyError>;
 }

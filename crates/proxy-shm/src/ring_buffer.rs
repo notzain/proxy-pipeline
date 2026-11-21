@@ -1,4 +1,4 @@
-use crate::sync::{ShmSignaler, ShmSyncBlock};
+use crate::sync::{CacheAligned, ShmSignaler, ShmSyncBlock};
 use memmap2::{MmapMut, MmapOptions};
 use proxy_core::channel::{ChannelError, ChannelSendStatus, InputChannel, OutputChannel};
 use proxy_core::envelope::PayloadFormat;
@@ -20,21 +20,27 @@ pub const SLOT_PAYLOAD_SIZE: usize = 1976;
 pub const SLOT_SIZE: usize = 2048;
 pub const HEADER_SIZE: usize = std::mem::size_of::<RawShmHeader>();
 
-/// Control block matching C++ `ShmHeader` (v3).
-#[repr(C, align(64))]
-pub struct RawShmHeader {
+#[repr(C)]
+pub struct ShmMeta {
     pub magic: u32,
     pub version: u32,
     pub capacity: u32,
     pub slot_payload_size: u32,
-    _reserved1: [u8; 48],
-    pub write_index: AtomicU64,
-    _reserved2: [u8; 56],
-    pub read_index: AtomicU64,
-    _reserved3: [u8; 56],
+}
+
+/// Control block matching C++ `ShmHeader` (v3).
+#[repr(C, align(64))]
+pub struct RawShmHeader {
+    pub meta: CacheAligned<ShmMeta>,
+    pub write_index: CacheAligned<AtomicU64>,
+    pub read_index: CacheAligned<AtomicU64>,
     pub not_empty_sync: ShmSyncBlock,
     pub not_full_sync: ShmSyncBlock,
 }
+
+const _: () = assert!(std::mem::offset_of!(RawShmHeader, write_index) == 64);
+const _: () = assert!(std::mem::offset_of!(RawShmHeader, read_index) == 128);
+const _: () = assert!(std::mem::offset_of!(RawShmHeader, not_empty_sync) == 192);
 
 #[cfg(not(target_os = "linux"))]
 const _: () = assert!(std::mem::size_of::<RawShmHeader>() == 576);
@@ -42,12 +48,11 @@ const _: () = assert!(std::mem::size_of::<RawShmHeader>() == 576);
 #[cfg(target_os = "linux")]
 const _: () = assert!(std::mem::size_of::<RawShmHeader>() == 320);
 
-#[repr(C)]
+#[repr(C, align(64))]
 struct ShmSlot {
     seq: AtomicU64,
     len: u32,
     payload: [u8; SLOT_PAYLOAD_SIZE],
-    _padding: [u8; SLOT_SIZE - 12 - SLOT_PAYLOAD_SIZE],
 }
 
 const _: () = assert!(std::mem::size_of::<ShmSlot>() == SLOT_SIZE);
@@ -62,6 +67,11 @@ unsafe impl Send for ShmMmap {}
 unsafe impl Sync for ShmMmap {}
 
 impl ShmMmap {
+    #[inline]
+    fn header(&self) -> &RawShmHeader {
+        unsafe { &*(self.mmap.as_ptr() as *const RawShmHeader) }
+    }
+
     #[inline]
     fn slot(&self, slot_idx: usize) -> &ShmSlot {
         unsafe {
@@ -78,11 +88,13 @@ impl ShmMmap {
     }
 
     #[inline]
+    fn not_empty_sync(&self) -> *mut ShmSyncBlock {
+        &raw const self.header().not_empty_sync as *mut ShmSyncBlock
+    }
+
+    #[inline]
     fn not_full_sync(&self) -> *mut ShmSyncBlock {
-        unsafe {
-            let hdr = self.mmap.as_ptr() as *mut RawShmHeader;
-            std::ptr::addr_of_mut!((*hdr).not_full_sync)
-        }
+        &raw const self.header().not_full_sync as *mut ShmSyncBlock
     }
 }
 
@@ -170,9 +182,9 @@ impl ShmRingBuffer {
                 }
             }
             let header = unsafe { &mut *(mmap.as_mut_ptr() as *mut RawShmHeader) };
-            header.version = SHM_VERSION;
-            header.capacity = capacity as u32;
-            header.slot_payload_size = SLOT_PAYLOAD_SIZE as u32;
+            header.meta.version = SHM_VERSION;
+            header.meta.capacity = capacity as u32;
+            header.meta.slot_payload_size = SLOT_PAYLOAD_SIZE as u32;
             header.write_index.store(0, Ordering::Release);
             header.read_index.store(0, Ordering::Release);
             unsafe {
@@ -180,24 +192,27 @@ impl ShmRingBuffer {
                 ShmSignaler::init(&mut header.not_full_sync);
             }
             std::sync::atomic::fence(Ordering::Release);
-            header.magic = SHM_MAGIC;
+            header.meta.magic = SHM_MAGIC;
             capacity
         } else {
             let header = unsafe { &*(mmap.as_ptr() as *const RawShmHeader) };
-            if header.magic != SHM_MAGIC {
+            if header.meta.magic != SHM_MAGIC {
                 return Err(ChannelError::Io(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
-                    format!("Invalid SHM magic: 0x{:08x}", header.magic),
+                    format!("Invalid SHM magic: 0x{:08x}", header.meta.magic),
                 )));
             }
-            if header.version != SHM_VERSION {
+            if header.meta.version != SHM_VERSION {
                 return Err(ChannelError::Io(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
-                    format!("Unsupported SHM version: {}", header.version),
+                    format!("Unsupported SHM version: {}", header.meta.version),
                 )));
             }
-            let cap = header.capacity as usize;
-            if cap == 0 || !cap.is_power_of_two() || header.slot_payload_size != SLOT_PAYLOAD_SIZE as u32 {
+            let cap = header.meta.capacity as usize;
+            if cap == 0
+                || !cap.is_power_of_two()
+                || header.meta.slot_payload_size != SLOT_PAYLOAD_SIZE as u32
+            {
                 return Err(ChannelError::Io(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "Invalid SHM ring geometry",
@@ -219,15 +234,12 @@ impl ShmRingBuffer {
 
     #[inline]
     fn header(&self) -> &RawShmHeader {
-        unsafe { &*(self.shared.mmap.as_ptr() as *const RawShmHeader) }
+        self.shared.header()
     }
 
     #[inline]
     pub fn not_empty_sync(&self) -> *mut ShmSyncBlock {
-        unsafe {
-            let hdr = self.shared.mmap.as_ptr() as *mut RawShmHeader;
-            std::ptr::addr_of_mut!((*hdr).not_empty_sync)
-        }
+        self.shared.not_empty_sync()
     }
 
     #[inline]
@@ -557,85 +569,24 @@ impl ShmOutputChannel {
             ring,
         })
     }
-}
 
-impl OutputChannel for ShmOutputChannel {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn send(&self, data: &[u8]) -> Result<usize, ChannelError> {
-        let mut was_empty = false;
-        match self.ring.push_with_state(data, Some(&mut was_empty)) {
-            Ok(n) => {
-                if was_empty {
-                    unsafe { ShmSignaler::notify_one(self.ring.not_empty_sync()) };
-                }
-                Ok(n)
-            }
-            Err(ChannelError::Timeout) => {
-                // Adaptive backpressure retry loop matching C++ ShmOutputChannel
-                let start = Instant::now();
-                let max_wait = Duration::from_secs(2);
-                let mut retry = 0u32;
-                while start.elapsed() < max_wait {
-                    if retry < 64 {
-                        std::hint::spin_loop();
-                    } else if retry < 256 {
-                        std::thread::yield_now();
-                    } else {
-                        unsafe { ShmSignaler::wait(self.ring.not_full_sync(), Duration::from_millis(2)) };
-                    }
-                    retry += 1;
-
-                    if let Ok(n) = self.ring.push_with_state(data, Some(&mut was_empty)) {
-                        if was_empty {
-                            unsafe { ShmSignaler::notify_one(self.ring.not_empty_sync()) };
-                        }
-                        return Ok(n);
-                    }
-                }
-                Err(ChannelError::Timeout)
-            }
-            Err(e) => Err(e),
-        }
-    }
-
-    fn send_with_status(&self, data: &[u8]) -> ChannelSendStatus {
-        match self.send(data) {
-            Ok(_) => ChannelSendStatus::Success,
-            Err(ChannelError::Timeout) => ChannelSendStatus::QueueFull,
-            Err(_) => ChannelSendStatus::FatalError,
-        }
-    }
-
-    fn send_vectored(&self, bufs: &[IoSlice<'_>]) -> Result<usize, ChannelError> {
-        let mut was_empty = false;
-        let n = self.ring.push_vectored_with_state(bufs, Some(&mut was_empty))?;
-        if was_empty {
-            unsafe { ShmSignaler::notify_one(self.ring.not_empty_sync()) };
-        }
-        Ok(n)
-    }
-
-    fn send_batch(&self, frames: &[&[u8]]) -> Result<usize, ChannelError> {
-        let mut sent = 0;
+    fn send_with_retry<F>(&self, mut op: F) -> Result<usize, ChannelError>
+    where
+        F: FnMut(&mut bool) -> Result<usize, ChannelError>,
+    {
+        let start = Instant::now();
+        let max_wait = Duration::from_secs(2);
         let mut retry = 0u32;
-        while sent < frames.len() {
+        loop {
             let mut was_empty = false;
-            match self
-                .ring
-                .push_batch_with_state(&frames[sent..], Some(&mut was_empty))
-            {
-                Ok(0) => break,
+            match op(&mut was_empty) {
                 Ok(n) => {
                     if was_empty {
                         unsafe { ShmSignaler::notify_one(self.ring.not_empty_sync()) };
                     }
-                    sent += n;
-                    retry = 0;
+                    return Ok(n);
                 }
-                Err(ChannelError::Timeout) => {
+                Err(ChannelError::Timeout) if start.elapsed() < max_wait => {
                     if retry < 64 {
                         std::hint::spin_loop();
                     } else if retry < 256 {
@@ -647,6 +598,43 @@ impl OutputChannel for ShmOutputChannel {
                     }
                     retry += 1;
                 }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+impl OutputChannel for ShmOutputChannel {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn send(&self, data: &[u8]) -> Result<usize, ChannelError> {
+        self.send_with_retry(|was_empty| self.ring.push_with_state(data, Some(was_empty)))
+    }
+
+    fn send_with_status(&self, data: &[u8]) -> ChannelSendStatus {
+        match self.send(data) {
+            Ok(_) => ChannelSendStatus::Success,
+            Err(ChannelError::Timeout) => ChannelSendStatus::QueueFull,
+            Err(_) => ChannelSendStatus::FatalError,
+        }
+    }
+
+    fn send_vectored(&self, bufs: &[IoSlice<'_>]) -> Result<usize, ChannelError> {
+        self.send_with_retry(|was_empty| self.ring.push_vectored_with_state(bufs, Some(was_empty)))
+    }
+
+    fn send_batch(&self, frames: &[&[u8]]) -> Result<usize, ChannelError> {
+        let mut sent = 0;
+        while sent < frames.len() {
+            match self.send_with_retry(|was_empty| {
+                self.ring
+                    .push_batch_with_state(&frames[sent..], Some(was_empty))
+            }) {
+                Ok(0) => break,
+                Ok(n) => sent += n,
+                Err(ChannelError::Timeout) if sent > 0 => return Ok(sent),
                 Err(e) => return Err(e),
             }
         }

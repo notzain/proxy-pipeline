@@ -1,4 +1,4 @@
-use proxy_core::backend::Backend;
+use proxy_core::channel::OutputChannel;
 use proxy_core::config::Config;
 use proxy_core::envelope::MessageView;
 use proxy_core::error::ProxyError;
@@ -7,7 +7,7 @@ use proxy_core::result::MessageResult;
 use proxy_core::telemetry::now_epoch_ns;
 use proxy_core::traits::{HandlerProtocol, HandlerRole};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use tracing::info;
 
@@ -53,7 +53,10 @@ impl Default for PerfSinkHandler {
 }
 
 impl ConfigurableHandler for PerfSinkHandler {
-    fn from_config(config: &Config, _backend: &Arc<dyn Backend>) -> Result<Self, ProxyError> {
+    fn from_config(
+        config: &Config,
+        _output_channels: Vec<Box<dyn OutputChannel>>,
+    ) -> Result<Self, ProxyError> {
         let report_interval_ms = config.get_or("perf.interval_ms", 1000);
         let target_count = config.get_or("perf.target_count", 0);
         info!(
