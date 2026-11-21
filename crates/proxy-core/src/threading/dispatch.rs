@@ -3,6 +3,7 @@ use crate::diagnostics::should_log_event_count;
 use crate::frame::IngressFrame;
 use crate::handler::{DispatchMetrics, Handler};
 use crate::lease::Settlement;
+use smallvec::SmallVec;
 use tracing::warn;
 
 /// Validates envelopes (or wraps raw payloads), records ingress telemetry,
@@ -22,31 +23,19 @@ pub fn dispatch_frames(
     }
 
     let mut batch_bytes: usize = 0;
-
-    let mut stack_valid_indices = [0usize; 64];
-    let mut heap_valid_indices = Vec::new();
-    let mut valid_count = 0usize;
-    let use_stack = frames.len() <= 64;
-    if !use_stack {
-        heap_valid_indices.reserve(frames.len());
-    }
+    let mut valid_indices: SmallVec<[usize; 64]> = SmallVec::with_capacity(frames.len());
 
     for (i, frame) in frames.iter_mut().enumerate() {
         let raw_len = frame.len();
         match frame.resolve_message_view() {
             Ok(_) => {
                 batch_bytes += raw_len;
-                if use_stack {
-                    stack_valid_indices[valid_count] = i;
-                } else {
-                    heap_valid_indices.push(i);
-                }
-                valid_count += 1;
+                valid_indices.push(i);
             }
             Err(e) => {
                 frame.settle(Settlement::Reject);
                 *invalid_envelope_count += 1;
-                metrics.messages_dropped.increment();
+                metrics.messages_dropped.increment(1);
                 if should_log_event_count(*invalid_envelope_count) {
                     warn!(
                         channel = %channel_name,
@@ -59,20 +48,14 @@ pub fn dispatch_frames(
         }
     }
 
-    if valid_count == 0 {
+    if valid_indices.is_empty() {
         return;
     }
 
-    metrics.messages_ingress.add(valid_count as u64);
-    metrics.bytes_ingress.add(batch_bytes as u64);
+    metrics.messages_ingress.increment(valid_indices.len() as u64);
+    metrics.bytes_ingress.increment(batch_bytes as u64);
 
-    let valid_indices: &[usize] = if use_stack {
-        &stack_valid_indices[..valid_count]
-    } else {
-        &heap_valid_indices
-    };
-
-    handler.process_frames(channel_name, frames, valid_indices, reject_channel, metrics);
+    handler.process_frames(channel_name, frames, &valid_indices, reject_channel, metrics);
 }
 
 #[cfg(test)]
@@ -183,21 +166,38 @@ mod tests {
             batch_calls: AtomicUsize::new(0),
         };
         let mut invalid_count = 0;
-        let metrics = DispatchMetrics::default();
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
 
-        dispatch_frames(
-            &handler,
-            "in_ch",
-            &mut frames,
-            Some(&dlq),
-            &mut invalid_count,
-            &metrics,
-        );
+        metrics::with_local_recorder(&recorder, || {
+            let metrics = DispatchMetrics::new();
+            dispatch_frames(
+                &handler,
+                "in_ch",
+                &mut frames,
+                Some(&dlq),
+                &mut invalid_count,
+                &metrics,
+            );
+        });
+
+        let snapshot = snapshotter.snapshot();
+        let mut ingress_val = 0u64;
+        let mut dropped_val = 0u64;
+        for (key, _, _, value) in snapshot.into_vec() {
+            if let metrics_util::debugging::DebugValue::Counter(v) = value {
+                match key.key().name() {
+                    "messages_ingress_total" => ingress_val = v,
+                    "messages_dropped_total" => dropped_val = v,
+                    _ => {}
+                }
+            }
+        }
 
         assert_eq!(handler.batch_calls.load(Ordering::SeqCst), 1);
         assert_eq!(invalid_count, 1);
-        assert_eq!(metrics.messages_ingress.value(), 2);
-        assert_eq!(metrics.messages_dropped.value(), 1);
+        assert_eq!(ingress_val, 2);
+        assert_eq!(dropped_val, 1);
         assert_eq!(s1.load(Ordering::SeqCst), 1); // Ack
         assert_eq!(s2.load(Ordering::SeqCst), 2); // Reject (dropped by handler)
         assert_eq!(s3.load(Ordering::SeqCst), 2); // Reject (malformed envelope)

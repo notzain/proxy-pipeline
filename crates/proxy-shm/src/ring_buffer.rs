@@ -4,9 +4,9 @@ use proxy_core::channel::{ChannelError, ChannelSendStatus, InputChannel, OutputC
 use proxy_core::envelope::PayloadFormat;
 use proxy_core::frame::IngressFrame;
 use proxy_core::lease::{Lease, Settlement, Settler};
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, Permissions};
 use std::io::IoSlice;
-use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -42,28 +42,15 @@ const _: () = assert!(std::mem::size_of::<RawShmHeader>() == 576);
 #[cfg(target_os = "linux")]
 const _: () = assert!(std::mem::size_of::<RawShmHeader>() == 320);
 
-struct FileLock {
-    fd: std::os::fd::RawFd,
+#[repr(C)]
+struct ShmSlot {
+    seq: AtomicU64,
+    len: u32,
+    payload: [u8; SLOT_PAYLOAD_SIZE],
+    _padding: [u8; SLOT_SIZE - 12 - SLOT_PAYLOAD_SIZE],
 }
 
-impl FileLock {
-    fn lock_exclusive(file: &File) -> Result<Self, ChannelError> {
-        let fd = file.as_raw_fd();
-        let rc = unsafe { libc::flock(fd, libc::LOCK_EX) };
-        if rc != 0 {
-            return Err(ChannelError::Io(std::io::Error::last_os_error()));
-        }
-        Ok(Self { fd })
-    }
-}
-
-impl Drop for FileLock {
-    fn drop(&mut self) {
-        unsafe {
-            libc::flock(self.fd, libc::LOCK_UN);
-        }
-    }
-}
+const _: () = assert!(std::mem::size_of::<ShmSlot>() == SLOT_SIZE);
 
 struct ShmMmap {
     _file: File,
@@ -76,8 +63,18 @@ unsafe impl Sync for ShmMmap {}
 
 impl ShmMmap {
     #[inline]
-    fn slot_ptr(&self, slot_idx: usize) -> *mut u8 {
-        unsafe { self.mmap.as_ptr().add(HEADER_SIZE + (slot_idx * SLOT_SIZE)) as *mut u8 }
+    fn slot(&self, slot_idx: usize) -> &ShmSlot {
+        unsafe {
+            let ptr = self.mmap.as_ptr().add(HEADER_SIZE + (slot_idx * SLOT_SIZE));
+            &*(ptr as *const ShmSlot)
+        }
+    }
+
+    #[inline]
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn slot_mut(&self, slot_idx: usize) -> &mut ShmSlot {
+        let ptr = self.mmap.as_ptr().add(HEADER_SIZE + (slot_idx * SLOT_SIZE)) as *mut ShmSlot;
+        &mut *ptr
     }
 
     #[inline]
@@ -98,10 +95,12 @@ struct ShmSlotLease {
 
 impl Settler for ShmSlotLease {
     fn settle(&self, _outcome: Settlement) {
-        let slot_base = self.shared.slot_ptr(self.slot_idx);
-        unsafe {
-            (*(slot_base as *const AtomicU64)).store(self.release_sequence, Ordering::Release);
-            if self.notify_not_full {
+        self.shared
+            .slot(self.slot_idx)
+            .seq
+            .store(self.release_sequence, Ordering::Release);
+        if self.notify_not_full {
+            unsafe {
                 ShmSignaler::notify_one(self.shared.not_full_sync());
             }
         }
@@ -116,6 +115,13 @@ pub struct ShmRingBuffer {
 
 impl ShmRingBuffer {
     pub fn open_or_create<P: AsRef<Path>>(path: P, capacity: usize) -> Result<Self, ChannelError> {
+        if capacity == 0 || !capacity.is_power_of_two() {
+            return Err(ChannelError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "SHM ring capacity must be a non-zero power of two",
+            )));
+        }
+
         let path = path.as_ref().to_path_buf();
         let file_size = HEADER_SIZE + (capacity * SLOT_SIZE);
 
@@ -137,13 +143,8 @@ impl ShmRingBuffer {
             Err(e) => return Err(ChannelError::Io(e)),
         };
 
-        let _lock = FileLock::lock_exclusive(&file)?;
-
-        unsafe {
-            if libc::fchmod(file.as_raw_fd(), libc::S_IRUSR | libc::S_IWUSR) != 0 {
-                return Err(ChannelError::Io(std::io::Error::last_os_error()));
-            }
-        }
+        file.lock()?;
+        file.set_permissions(Permissions::from_mode(0o600))?;
 
         if is_new {
             file.set_len(file_size as u64)?;
@@ -160,14 +161,12 @@ impl ShmRingBuffer {
         let mut mmap = unsafe { MmapOptions::new().map_mut(&file)? };
 
         let actual_capacity = if is_new {
-            // Initialize slots, sync blocks, and metadata before releasing flock.
+            // Initialize slots, sync blocks, and metadata before releasing file lock.
             for i in 0..capacity {
                 unsafe {
-                    let slot_base = mmap.as_mut_ptr().add(HEADER_SIZE + (i * SLOT_SIZE));
-                    let seq_ptr = slot_base as *mut AtomicU64;
-                    (*seq_ptr).store(i as u64, Ordering::Release);
-                    let len_ptr = slot_base.add(8) as *mut u32;
-                    *len_ptr = 0;
+                    let slot = &mut *(mmap.as_ptr().add(HEADER_SIZE + (i * SLOT_SIZE)) as *mut ShmSlot);
+                    slot.seq.store(i as u64, Ordering::Release);
+                    slot.len = 0;
                 }
             }
             let header = unsafe { &mut *(mmap.as_mut_ptr() as *mut RawShmHeader) };
@@ -207,6 +206,8 @@ impl ShmRingBuffer {
             cap
         };
 
+        let _ = file.unlock();
+
         info!(path = %path.display(), capacity = actual_capacity, file_size, "Mapped SHM ringbuffer");
 
         Ok(Self {
@@ -235,8 +236,8 @@ impl ShmRingBuffer {
     }
 
     #[inline]
-    fn slot_ptr(&self, slot_idx: usize) -> *mut u8 {
-        self.shared.slot_ptr(slot_idx)
+    fn slot(&self, slot_idx: usize) -> &ShmSlot {
+        self.shared.slot(slot_idx)
     }
 
     pub fn push(&self, data: &[u8]) -> Result<usize, ChannelError> {
@@ -246,50 +247,9 @@ impl ShmRingBuffer {
     pub fn push_with_state(
         &self,
         data: &[u8],
-        mut was_empty: Option<&mut bool>,
+        was_empty: Option<&mut bool>,
     ) -> Result<usize, ChannelError> {
-        if data.len() > SLOT_PAYLOAD_SIZE {
-            return Err(ChannelError::BufferTooSmall {
-                capacity: SLOT_PAYLOAD_SIZE,
-                needed: data.len(),
-            });
-        }
-
-        let mask = (self.capacity - 1) as u64;
-        let header = self.header();
-        let mut pos = header.write_index.load(Ordering::Relaxed);
-
-        loop {
-            let slot_idx = (pos & mask) as usize;
-            let slot_base = self.slot_ptr(slot_idx);
-            let seq = unsafe { (*(slot_base as *const AtomicU64)).load(Ordering::Acquire) };
-            let diff = (seq as i64) - (pos as i64);
-
-            if diff == 0 {
-                if header
-                    .write_index
-                    .compare_exchange_weak(pos, pos + 1, Ordering::AcqRel, Ordering::Relaxed)
-                    .is_ok()
-                {
-                    if let Some(ref mut empty_flag) = was_empty {
-                        let r = header.read_index.load(Ordering::Relaxed);
-                        **empty_flag = pos == r;
-                    }
-                    unsafe {
-                        let len_ptr = slot_base.add(8) as *mut u32;
-                        *len_ptr = data.len() as u32;
-                        let payload_ptr = slot_base.add(12);
-                        std::ptr::copy_nonoverlapping(data.as_ptr(), payload_ptr, data.len());
-                        (*(slot_base as *const AtomicU64)).store(pos + 1, Ordering::Release);
-                    }
-                    return Ok(data.len());
-                }
-            } else if diff < 0 {
-                return Err(ChannelError::Timeout);
-            } else {
-                pos = header.write_index.load(Ordering::Relaxed);
-            }
-        }
+        self.push_vectored_with_state(&[IoSlice::new(data)], was_empty)
     }
 
     pub fn push_vectored(&self, bufs: &[IoSlice<'_>]) -> Result<usize, ChannelError> {
@@ -315,8 +275,8 @@ impl ShmRingBuffer {
 
         loop {
             let slot_idx = (pos & mask) as usize;
-            let slot_base = self.slot_ptr(slot_idx);
-            let seq = unsafe { (*(slot_base as *const AtomicU64)).load(Ordering::Acquire) };
+            let slot = self.slot(slot_idx);
+            let seq = slot.seq.load(Ordering::Acquire);
             let diff = (seq as i64) - (pos as i64);
 
             if diff == 0 {
@@ -330,17 +290,17 @@ impl ShmRingBuffer {
                         **empty_flag = pos == r;
                     }
                     unsafe {
-                        let len_ptr = slot_base.add(8) as *mut u32;
-                        *len_ptr = total_len as u32;
-                        let mut dst = slot_base.add(12);
+                        let slot_mut = self.shared.slot_mut(slot_idx);
+                        slot_mut.len = total_len as u32;
+                        let mut offset = 0usize;
                         for b in bufs {
                             let n = b.len();
                             if n > 0 {
-                                std::ptr::copy_nonoverlapping(b.as_ptr(), dst, n);
-                                dst = dst.add(n);
+                                slot_mut.payload[offset..offset + n].copy_from_slice(b);
+                                offset += n;
                             }
                         }
-                        (*(slot_base as *const AtomicU64)).store(pos + 1, Ordering::Release);
+                        slot_mut.seq.store(pos + 1, Ordering::Release);
                     }
                     return Ok(total_len);
                 }
@@ -383,8 +343,7 @@ impl ShmRingBuffer {
                 }
                 let p = pos + k as u64;
                 let slot_idx = (p & mask) as usize;
-                let slot_base = self.slot_ptr(slot_idx);
-                let seq = unsafe { (*(slot_base as *const AtomicU64)).load(Ordering::Acquire) };
+                let seq = self.slot(slot_idx).seq.load(Ordering::Acquire);
                 let diff = (seq as i64) - (p as i64);
                 if diff == 0 {
                     avail += 1;
@@ -395,8 +354,7 @@ impl ShmRingBuffer {
 
             if avail == 0 {
                 let slot_idx = (pos & mask) as usize;
-                let slot_base = self.slot_ptr(slot_idx);
-                let seq = unsafe { (*(slot_base as *const AtomicU64)).load(Ordering::Acquire) };
+                let seq = self.slot(slot_idx).seq.load(Ordering::Acquire);
                 let diff = (seq as i64) - (pos as i64);
                 if diff < 0 {
                     return Err(ChannelError::Timeout);
@@ -422,83 +380,16 @@ impl ShmRingBuffer {
                 for (k, frame) in frames[..avail].iter().enumerate() {
                     let p = pos + k as u64;
                     let slot_idx = (p & mask) as usize;
-                    let slot_base = self.slot_ptr(slot_idx);
                     unsafe {
-                        let len_ptr = slot_base.add(8) as *mut u32;
-                        *len_ptr = frame.len() as u32;
-                        let payload_ptr = slot_base.add(12);
-                        std::ptr::copy_nonoverlapping(frame.as_ptr(), payload_ptr, frame.len());
-                        (*(slot_base as *const AtomicU64)).store(p + 1, Ordering::Release);
+                        let slot_mut = self.shared.slot_mut(slot_idx);
+                        slot_mut.len = frame.len() as u32;
+                        slot_mut.payload[..frame.len()].copy_from_slice(frame);
+                        slot_mut.seq.store(p + 1, Ordering::Release);
                     }
                 }
                 return Ok(avail);
             }
             pos = header.write_index.load(Ordering::Relaxed);
-        }
-    }
-
-    pub fn pop(&mut self, buffer: &mut [u8]) -> Result<Option<usize>, ChannelError> {
-        self.pop_with_state(buffer, None)
-    }
-
-    pub fn pop_with_state(
-        &mut self,
-        buffer: &mut [u8],
-        mut was_full: Option<&mut bool>,
-    ) -> Result<Option<usize>, ChannelError> {
-        let mask = (self.capacity - 1) as u64;
-        let header = self.header();
-        let mut pos = header.read_index.load(Ordering::Relaxed);
-
-        loop {
-            let slot_idx = (pos & mask) as usize;
-            let slot_base = self.slot_ptr(slot_idx);
-            let seq = unsafe { (*(slot_base as *const AtomicU64)).load(Ordering::Acquire) };
-            let diff = (seq as i64) - ((pos + 1) as i64);
-
-            if diff == 0 {
-                if header
-                    .read_index
-                    .compare_exchange_weak(pos, pos + 1, Ordering::AcqRel, Ordering::Relaxed)
-                    .is_ok()
-                {
-                    if let Some(ref mut full_flag) = was_full {
-                        let w = header.write_index.load(Ordering::Relaxed);
-                        **full_flag = w.saturating_sub(pos) >= self.capacity as u64;
-                    }
-                    let len = unsafe {
-                        let len_ptr = slot_base.add(8) as *const u32;
-                        *len_ptr as usize
-                    };
-
-                    if buffer.len() < len || len > SLOT_PAYLOAD_SIZE {
-                        unsafe {
-                            (*(slot_base as *const AtomicU64))
-                                .store(pos + (self.capacity as u64), Ordering::Release);
-                        }
-                        return Err(ChannelError::BufferTooSmall {
-                            capacity: buffer.len().min(SLOT_PAYLOAD_SIZE),
-                            needed: len,
-                        });
-                    }
-
-                    if len > 0 {
-                        unsafe {
-                            let payload_ptr = slot_base.add(12);
-                            std::ptr::copy_nonoverlapping(payload_ptr, buffer.as_mut_ptr(), len);
-                        }
-                    }
-
-                    unsafe {
-                        (*(slot_base as *const AtomicU64)).store(pos + (self.capacity as u64), Ordering::Release);
-                    }
-                    return Ok(Some(len));
-                }
-            } else if diff < 0 {
-                return Ok(None);
-            } else {
-                pos = header.read_index.load(Ordering::Relaxed);
-            }
         }
     }
 
@@ -512,8 +403,8 @@ impl ShmRingBuffer {
 
         loop {
             let slot_idx = (pos & mask) as usize;
-            let slot_base = self.slot_ptr(slot_idx);
-            let seq = unsafe { (*(slot_base as *const AtomicU64)).load(Ordering::Acquire) };
+            let slot = self.slot(slot_idx);
+            let seq = slot.seq.load(Ordering::Acquire);
             let diff = (seq as i64) - ((pos + 1) as i64);
 
             if diff == 0 {
@@ -524,16 +415,11 @@ impl ShmRingBuffer {
                 {
                     let w = header.write_index.load(Ordering::Relaxed);
                     let was_full = w.saturating_sub(pos) >= self.capacity as u64;
-                    let len = unsafe {
-                        let len_ptr = slot_base.add(8) as *const u32;
-                        *len_ptr as usize
-                    };
+                    let len = slot.len as usize;
 
                     if len > SLOT_PAYLOAD_SIZE {
-                        unsafe {
-                            (*(slot_base as *const AtomicU64))
-                                .store(pos + (self.capacity as u64), Ordering::Release);
-                        }
+                        slot.seq
+                            .store(pos + (self.capacity as u64), Ordering::Release);
                         if was_full {
                             unsafe { ShmSignaler::notify_one(self.not_full_sync()) };
                         }
@@ -550,7 +436,7 @@ impl ShmRingBuffer {
                         notify_not_full: was_full,
                     });
                     unsafe {
-                        let payload_ptr = slot_base.add(12) as *const u8;
+                        let payload_ptr = slot.payload.as_ptr();
                         frame.assign_raw_parts(payload_ptr, len, lease, PayloadFormat::Enveloped);
                     }
                     return Ok(Some(len));

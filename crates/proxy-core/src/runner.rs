@@ -6,40 +6,22 @@ use crate::error::ProxyError;
 use crate::frame::IngressFrame;
 use crate::handler::{DispatchMetrics, Handler};
 use crate::result::MessageResult;
-use crate::telemetry::MetricsRegistry;
 use crate::threading::{
     DedicatedThreadStrategy, ExecutionStrategy, SequentialStrategy, ThreadPoolStrategy,
 };
 use crate::traits::{HandlerProtocol, HandlerRole};
-use std::env;
+use clap::Parser;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use tracing::info;
 
-fn signal_registry() -> &'static Mutex<Vec<Weak<AtomicBool>>> {
-    static REG: OnceLock<Mutex<Vec<Weak<AtomicBool>>>> = OnceLock::new();
-    REG.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-fn ensure_global_signal_handler() -> Result<(), ProxyError> {
-    static INIT: OnceLock<Result<(), String>> = OnceLock::new();
-    let res = INIT.get_or_init(|| {
-        ctrlc::set_handler(move || {
-            info!("Received shutdown signal (SIGINT / SIGTERM)");
-            let mut flags = signal_registry().lock().unwrap();
-            flags.retain(|weak| {
-                if let Some(flag) = weak.upgrade() {
-                    flag.store(false, Ordering::SeqCst);
-                    true
-                } else {
-                    false
-                }
-            });
-        })
-        .map_err(|e| e.to_string())
-    });
-    res.clone().map_err(ProxyError::Signal)
+#[derive(Parser, Debug)]
+#[command(about = "Proxy handler runner")]
+struct RunnerCli {
+    /// Path to JSON configuration file (defaults to proxy.conf if present)
+    config: Option<PathBuf>,
 }
 
 /// Adapter that serializes all `Handler` invocations via a `Mutex<()>` when
@@ -93,7 +75,7 @@ impl Handler for SerializedHandler {
     }
 }
 
-/// Orchestrates configuration loading, channel binding, lifecycle signals, telemetry, and execution strategies.
+/// Orchestrates configuration loading, channel binding, lifecycle signals, and execution strategies.
 pub struct HandlerRunner {
     config: Config,
     backend: Arc<dyn Backend>,
@@ -102,13 +84,13 @@ pub struct HandlerRunner {
     input_channels: Vec<Box<dyn InputChannel>>,
     reject_channel: Option<Box<dyn OutputChannel>>,
     running: Arc<AtomicBool>,
-    metrics: Arc<MetricsRegistry>,
 }
 
 impl HandlerRunner {
     pub fn new(backend: Arc<dyn Backend>) -> Result<Self, ProxyError> {
-        let config = if let Some(config_path) = env::args().nth(1) {
-            Config::from_json_file(&config_path)?
+        let cli = RunnerCli::parse();
+        let config = if let Some(config_path) = cli.config {
+            Config::from_json_file(config_path)?
         } else {
             Config::from_json_file("proxy.conf").unwrap_or_default()
         };
@@ -154,7 +136,6 @@ impl HandlerRunner {
             input_channels: Vec::new(),
             reject_channel: None,
             running: Arc::new(AtomicBool::new(true)),
-            metrics: Arc::new(MetricsRegistry::new()),
         };
 
         runner.setup_signals()?;
@@ -163,10 +144,16 @@ impl HandlerRunner {
     }
 
     fn setup_signals(&self) -> Result<(), ProxyError> {
-        ensure_global_signal_handler()?;
-        let mut flags = signal_registry().lock().unwrap();
-        flags.retain(|w| w.strong_count() > 0);
-        flags.push(Arc::downgrade(&self.running));
+        for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+            let flag = self.running.clone();
+            // Safety: `AtomicBool::store` is lock-free and async-signal-safe.
+            unsafe {
+                signal_hook::low_level::register(sig, move || {
+                    flag.store(false, Ordering::SeqCst);
+                })
+            }
+            .map_err(|e| ProxyError::Signal(e.to_string()))?;
+        }
         Ok(())
     }
 
@@ -208,10 +195,6 @@ impl HandlerRunner {
         &self.backend
     }
 
-    pub fn metrics(&self) -> &Arc<MetricsRegistry> {
-        &self.metrics
-    }
-
     /// Sets or overrides the execution strategy.
     pub fn set_strategy(&mut self, strategy: ExecutionStrategy) {
         self.strategy = strategy;
@@ -245,9 +228,8 @@ impl HandlerRunner {
         let dlq = self.reject_channel.take();
         let strategy = self.strategy;
         let running = self.running;
-        let metrics = self.metrics;
 
-        thread::spawn(move || strategy.execute(inputs, dlq, wrapped, running, &metrics))
+        thread::spawn(move || strategy.execute(inputs, dlq, wrapped, running))
     }
 
     /// Executes the configured strategy dispatching received messages to the handler.
@@ -264,7 +246,7 @@ impl HandlerRunner {
         let dlq = self.reject_channel.take();
 
         self.strategy
-            .execute(inputs, dlq, wrapped, self.running.clone(), &self.metrics)?;
+            .execute(inputs, dlq, wrapped, self.running.clone())?;
 
         info!("HandlerRunner exiting cleanly");
         Ok(())

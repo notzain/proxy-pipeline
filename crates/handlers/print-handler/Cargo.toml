@@ -20,4 +20,5 @@ path = "src/bin/print_handler_shm.rs"
 proxy-core = { path = "../../proxy-core" }
 proxy-uds = { path = "../../proxy-uds" }
 proxy-shm = { path = "../../proxy-shm" }
+bstr.workspace = true
 tracing.workspace = true

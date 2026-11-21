@@ -109,7 +109,7 @@ impl ConfigurableHandler for XmlVerificationHandler {
         let hw = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
-        let default_workers = hw.min(4).max(1);
+        let default_workers = hw.clamp(1, 4);
         let worker_threads = config.get_or("xml.worker_threads", default_workers);
         let worker_pool = if worker_threads > 1 {
             Some(
@@ -246,31 +246,16 @@ impl Handler for XmlVerificationHandler {
 
         // Vectorized egress batching matching C++ XmlVerificationHandler (stack-allocated for <= 64)
         if let Some(out) = &self.output_channel {
-            if count <= 64 {
-                let mut stack_frames: [&[u8]; 64] = [&[]; 64];
-                let mut valid_count = 0;
-                for i in 0..count {
-                    if out_results[i].is_forwarded() {
-                        stack_frames[valid_count] = messages[i].frame();
-                        valid_count += 1;
-                    }
+            let mut valid_frames: smallvec::SmallVec<[&[u8]; 64]> =
+                smallvec::SmallVec::with_capacity(count);
+            for i in 0..count {
+                if out_results[i].is_forwarded() {
+                    valid_frames.push(messages[i].frame());
                 }
-                if valid_count > 0 {
-                    if let Err(e) = out.send_batch(&stack_frames[..valid_count]) {
-                        warn!(channel = %out.name(), error = %e, count = valid_count, "Failed to forward validated batch");
-                    }
-                }
-            } else {
-                let mut valid_frames = Vec::with_capacity(count);
-                for i in 0..count {
-                    if out_results[i].is_forwarded() {
-                        valid_frames.push(messages[i].frame());
-                    }
-                }
-                if !valid_frames.is_empty() {
-                    if let Err(e) = out.send_batch(&valid_frames) {
-                        warn!(channel = %out.name(), error = %e, count = valid_frames.len(), "Failed to forward validated batch");
-                    }
+            }
+            if !valid_frames.is_empty() {
+                if let Err(e) = out.send_batch(&valid_frames) {
+                    warn!(channel = %out.name(), error = %e, count = valid_frames.len(), "Failed to forward validated batch");
                 }
             }
         }

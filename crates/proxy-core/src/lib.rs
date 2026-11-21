@@ -33,7 +33,6 @@ pub use pool::{BufferPool, PooledBuffer};
 pub use pool_window::StagedPoolWindow;
 pub use result::MessageResult;
 pub use runner::HandlerRunner;
-pub use telemetry::{Counter, Histogram, MetricsRegistry};
 pub use threading::{
     DedicatedThreadStrategy, ExecutionStrategy, SequentialStrategy, ThreadPoolStrategy,
 };

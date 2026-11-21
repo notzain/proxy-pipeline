@@ -21,6 +21,7 @@ proxy-core = { path = "../../proxy-core" }
 proxy-uds = { path = "../../proxy-uds" }
 proxy-shm = { path = "../../proxy-shm" }
 rayon.workspace = true
+smallvec.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

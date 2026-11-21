@@ -10,7 +10,6 @@ pub use sequential::SequentialStrategy;
 use crate::channel::{InputChannel, OutputChannel};
 use crate::error::ProxyError;
 use crate::handler::{DispatchMetrics, Handler};
-use crate::telemetry::MetricsRegistry;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
@@ -44,9 +43,8 @@ impl ExecutionStrategy {
         reject_channel: Option<Box<dyn OutputChannel>>,
         handler: Arc<dyn Handler>,
         running: Arc<AtomicBool>,
-        registry: &MetricsRegistry,
     ) -> Result<(), ProxyError> {
-        let metrics = DispatchMetrics::from_registry(registry);
+        let metrics = DispatchMetrics::new();
         match self {
             Self::Sequential(s) => s.execute(input_channels, reject_channel, handler, running, &metrics),
             Self::Dedicated(s) => s.execute(input_channels, reject_channel, handler, running, &metrics),
@@ -177,10 +175,9 @@ mod tests {
             ack_count: AtomicUsize::new(0),
             drop_count: AtomicUsize::new(0),
         });
-        let registry = MetricsRegistry::new();
 
         strategy
-            .execute(vec![input], None, handler.clone(), running, &registry)
+            .execute(vec![input], None, handler.clone(), running)
             .expect("strategy execute failed");
 
         assert_eq!(handler.ack_count.load(Ordering::SeqCst), 2);

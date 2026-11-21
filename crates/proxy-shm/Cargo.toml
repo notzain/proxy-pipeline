@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 proxy-core = { path = "../proxy-core" }
+clap.workspace = true
 libc = "0.2"
 memmap2.workspace = true
 thiserror.workspace = true

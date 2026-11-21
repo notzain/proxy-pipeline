@@ -4,9 +4,10 @@ use proxy_core::envelope::MessageView;
 use proxy_core::error::ProxyError;
 use proxy_core::handler::{ConfigurableHandler, Handler};
 use proxy_core::result::MessageResult;
+use proxy_core::telemetry::now_epoch_ns;
 use proxy_core::traits::{HandlerProtocol, HandlerRole};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 use tracing::info;
 
@@ -17,7 +18,7 @@ pub struct PerfSinkHandler {
     total_bytes_cumulative: AtomicU64,
     latency_sum_ns_cumulative: AtomicU64,
     latency_samples_cumulative: AtomicU64,
-    benchmark_start: Mutex<Option<Instant>>,
+    benchmark_start: OnceLock<Instant>,
 
     // Window metrics for intermediate heartbeat
     msg_count_window: AtomicU64,
@@ -37,7 +38,7 @@ impl Default for PerfSinkHandler {
             total_bytes_cumulative: AtomicU64::new(0),
             latency_sum_ns_cumulative: AtomicU64::new(0),
             latency_samples_cumulative: AtomicU64::new(0),
-            benchmark_start: Mutex::new(None),
+            benchmark_start: OnceLock::new(),
 
             msg_count_window: AtomicU64::new(0),
             bytes_window: AtomicU64::new(0),
@@ -81,8 +82,7 @@ impl Handler for PerfSinkHandler {
         // Start benchmark wall-clock timing upon arrival of first message
         let total = self.total_received.fetch_add(1, Ordering::Relaxed) + 1;
         if total == 1 {
-            let mut start_guard = self.benchmark_start.lock().unwrap();
-            *start_guard = Some(Instant::now());
+            let _ = self.benchmark_start.get_or_init(Instant::now);
         }
 
         self.msg_count_window.fetch_add(1, Ordering::Relaxed);
@@ -92,10 +92,7 @@ impl Handler for PerfSinkHandler {
             .fetch_add(len, Ordering::Relaxed);
 
         // Latency measurement from envelope ingress timestamp
-        let now_ns = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0);
+        let now_ns = now_epoch_ns();
 
         let ingress_ts = message.timestamp_ns();
         if ingress_ts > 0 && now_ns >= ingress_ts {
@@ -129,16 +126,10 @@ impl Handler for PerfSinkHandler {
 
         let prev_total = self.total_received.fetch_add(count as u64, Ordering::Relaxed);
         if prev_total == 0 {
-            let mut start_guard = self.benchmark_start.lock().unwrap();
-            if start_guard.is_none() {
-                *start_guard = Some(Instant::now());
-            }
+            let _ = self.benchmark_start.get_or_init(Instant::now);
         }
 
-        let now_ns = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0);
+        let now_ns = now_epoch_ns();
 
         let mut batch_bytes: u64 = 0;
         let mut batch_lat_ns: u64 = 0;
@@ -210,8 +201,11 @@ impl Handler for PerfSinkHandler {
 
 impl PerfSinkHandler {
     fn print_final_summary(&self) {
-        let start_time = self.benchmark_start.lock().unwrap();
-        let total_time_secs = start_time.map(|t| t.elapsed().as_secs_f64()).unwrap_or(1.0);
+        let total_time_secs = self
+            .benchmark_start
+            .get()
+            .map(|t| t.elapsed().as_secs_f64())
+            .unwrap_or(1.0);
 
         let total_msgs = self.total_received.load(Ordering::Relaxed);
         let total_bytes = self.total_bytes_cumulative.load(Ordering::Relaxed);

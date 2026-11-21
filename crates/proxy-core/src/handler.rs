@@ -6,36 +6,38 @@ use crate::error::ProxyError;
 use crate::frame::IngressFrame;
 use crate::lease::Settlement;
 use crate::result::MessageResult;
-use crate::telemetry::{now_epoch_ns, Counter, Histogram, MetricsRegistry};
+use crate::telemetry::now_epoch_ns;
 use crate::traits::{HandlerProtocol, HandlerRole};
+use metrics::{counter, histogram, Counter, Histogram};
+use smallvec::SmallVec;
 use std::sync::Arc;
 use tracing::{debug, warn};
 
-/// Pre-resolved telemetry handles for the hot dispatch path (avoids global singletons and map locks).
+/// Pre-resolved `metrics` facade handles for the hot dispatch path.
 #[derive(Clone)]
 pub struct DispatchMetrics {
-    pub messages_ingress: Arc<Counter>,
-    pub bytes_ingress: Arc<Counter>,
-    pub messages_dropped: Arc<Counter>,
-    pub processing_latency_us: Arc<Histogram>,
-    pub dlq_overflow_dropped: Arc<Counter>,
+    pub messages_ingress: Counter,
+    pub bytes_ingress: Counter,
+    pub messages_dropped: Counter,
+    pub processing_latency_us: Histogram,
+    pub dlq_overflow_dropped: Counter,
 }
 
 impl DispatchMetrics {
-    pub fn from_registry(registry: &MetricsRegistry) -> Self {
+    pub fn new() -> Self {
         Self {
-            messages_ingress: registry.counter("messages_ingress_total"),
-            bytes_ingress: registry.counter("bytes_ingress_total"),
-            messages_dropped: registry.counter("messages_dropped_total"),
-            processing_latency_us: registry.latency_histogram("message_processing_duration_us"),
-            dlq_overflow_dropped: registry.counter("dlq_overflow_dropped_total"),
+            messages_ingress: counter!("messages_ingress_total"),
+            bytes_ingress: counter!("bytes_ingress_total"),
+            messages_dropped: counter!("messages_dropped_total"),
+            processing_latency_us: histogram!("message_processing_duration_us"),
+            dlq_overflow_dropped: counter!("dlq_overflow_dropped_total"),
         }
     }
 }
 
 impl Default for DispatchMetrics {
     fn default() -> Self {
-        Self::from_registry(&MetricsRegistry::new())
+        Self::new()
     }
 }
 
@@ -86,30 +88,15 @@ pub trait Handler: Send + Sync {
             return;
         }
 
-        const INIT_RESULT: MessageResult = MessageResult::Consumed;
         let count = valid_indices.len();
-
-        let mut stack_results = [INIT_RESULT; 64];
-        let mut heap_results = Vec::new();
-        let results: &mut [MessageResult] = if count <= 64 {
-            &mut stack_results[..count]
-        } else {
-            heap_results.resize(count, MessageResult::Consumed);
-            &mut heap_results
-        };
+        let mut results: SmallVec<[MessageResult; 64]> =
+            smallvec::smallvec![MessageResult::Consumed; count];
 
         {
-            let mut stack_views = [MessageView::Raw(&[]); 64];
-            let mut heap_views = Vec::new();
-            let views: &mut [MessageView<'_>] = if count <= 64 {
-                &mut stack_views[..count]
-            } else {
-                heap_views.resize(count, MessageView::Raw(&[]));
-                &mut heap_views
-            };
-
+            let mut views: SmallVec<[MessageView<'_>; 64]> =
+                SmallVec::with_capacity(count);
             let now_ns = now_epoch_ns();
-            for (k, &idx) in valid_indices.iter().enumerate() {
+            for &idx in valid_indices {
                 let view = frames[idx]
                     .resolve_message_view()
                     .expect("validated frame must parse");
@@ -117,12 +104,12 @@ pub trait Handler: Send + Sync {
                 if ts_ns > 0 && now_ns >= ts_ns {
                     metrics
                         .processing_latency_us
-                        .observe((now_ns - ts_ns) as f64 / 1000.0);
+                        .record((now_ns - ts_ns) as f64 / 1000.0);
                 }
-                views[k] = view;
+                views.push(view);
             }
 
-            self.on_batch_received(channel_name, views, results);
+            self.on_batch_received(channel_name, &views, &mut results);
         }
 
         for (k, &idx) in valid_indices.iter().enumerate() {
@@ -137,7 +124,7 @@ pub trait Handler: Send + Sync {
                             .map(|v| v.frame())
                             .unwrap_or_else(|_| frames[idx].payload());
                         if let Err(e) = dlq.send(frame_bytes) {
-                            metrics.dlq_overflow_dropped.increment();
+                            metrics.dlq_overflow_dropped.increment(1);
                             warn!(
                                 reject_channel = %dlq.name(),
                                 error = %e,

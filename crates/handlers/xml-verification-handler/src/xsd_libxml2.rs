@@ -162,7 +162,7 @@ impl CompiledSchema {
                     tl.parser_ctxt,
                     xml_bytes.as_ptr() as *const c_char,
                     xml_bytes.len() as c_int,
-                    b"noname.xml\0".as_ptr() as *const c_char,
+                    c"noname.xml".as_ptr(),
                     std::ptr::null(),
                     XML_PARSE_FLAGS,
                 );

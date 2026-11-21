@@ -50,7 +50,7 @@ impl ThreadPoolStrategy {
         }
     }
 
-    /// FNV-1a mix of channel index + protocol + opaque metadata bytes to pin flow to a consistent worker.
+    /// Hashes channel index + protocol + opaque metadata bytes via `FxHasher` to pin flow to a consistent worker.
     pub fn compute_flow_worker_index(
         channel_idx: usize,
         frame: &IngressFrame,
@@ -64,12 +64,12 @@ impl ThreadPoolStrategy {
             if let Ok(view) = EnvelopeView::try_from(frame.payload()) {
                 let meta = view.metadata();
                 if !meta.is_empty() {
-                    let mut hash: u64 = 14695981039346656037_u64 ^ (channel_idx as u64);
-                    hash = (hash ^ (view.protocol() as u64)).wrapping_mul(1099511628211_u64);
-                    for &b in meta {
-                        hash = (hash ^ (b as u64)).wrapping_mul(1099511628211_u64);
-                    }
-                    return (hash as usize) % num_workers;
+                    use std::hash::Hasher;
+                    let mut hasher = rustc_hash::FxHasher::default();
+                    hasher.write_usize(channel_idx);
+                    hasher.write_u8(view.protocol());
+                    hasher.write(meta);
+                    return (hasher.finish() as usize) % num_workers;
                 }
             }
         }

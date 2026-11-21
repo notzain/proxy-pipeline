@@ -59,17 +59,14 @@ impl UdsOutputChannel {
             format!("Destination UDS path '{}' not ready", self.dest_path.display()),
         )))
     }
-}
 
-impl OutputChannel for UdsOutputChannel {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn send(&self, data: &[u8]) -> Result<usize, ChannelError> {
+    fn send_with_retry<F>(&self, mut op: F) -> Result<usize, ChannelError>
+    where
+        F: FnMut() -> std::io::Result<usize>,
+    {
         self.ensure_connected()?;
         for retry in 0..64u32 {
-            match self.socket.send(data) {
+            match op() {
                 Ok(bytes) => return Ok(bytes),
                 Err(e)
                     if e.kind() == std::io::ErrorKind::NotFound
@@ -94,16 +91,27 @@ impl OutputChannel for UdsOutputChannel {
         }
         Err(ChannelError::Timeout)
     }
+}
+
+impl OutputChannel for UdsOutputChannel {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn send(&self, data: &[u8]) -> Result<usize, ChannelError> {
+        self.send_with_retry(|| self.socket.send(data))
+    }
 
     fn send_vectored(&self, bufs: &[IoSlice<'_>]) -> Result<usize, ChannelError> {
-        self.ensure_connected()?;
-        nix::sys::socket::sendmsg::<()>(
-            self.socket.as_raw_fd(),
-            bufs,
-            &[],
-            nix::sys::socket::MsgFlags::empty(),
-            None,
-        )
-        .map_err(|errno| ChannelError::Io(std::io::Error::from_raw_os_error(errno as i32)))
+        self.send_with_retry(|| {
+            nix::sys::socket::sendmsg::<()>(
+                self.socket.as_raw_fd(),
+                bufs,
+                &[],
+                nix::sys::socket::MsgFlags::empty(),
+                None,
+            )
+            .map_err(|errno| std::io::Error::from_raw_os_error(errno as i32))
+        })
     }
 }
