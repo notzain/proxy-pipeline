@@ -19,6 +19,11 @@ impl UdsOutputChannel {
         let dest_path = dest_path.as_ref().to_path_buf();
 
         let socket = UnixDatagram::unbound()?;
+        let _ = nix::sys::socket::setsockopt(
+            &socket,
+            nix::sys::socket::sockopt::SndBuf,
+            &(8 * 1024 * 1024),
+        );
         let connected = socket.connect(&dest_path).is_ok();
 
         if connected {
@@ -63,14 +68,31 @@ impl OutputChannel for UdsOutputChannel {
 
     fn send(&self, data: &[u8]) -> Result<usize, ChannelError> {
         self.ensure_connected()?;
-        match self.socket.send(data) {
-            Ok(bytes) => Ok(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.kind() == std::io::ErrorKind::ConnectionRefused => {
-                self.connected.store(false, Ordering::Relaxed);
-                Err(ChannelError::Io(e))
+        for retry in 0..64u32 {
+            match self.socket.send(data) {
+                Ok(bytes) => return Ok(bytes),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::NotFound
+                        || e.kind() == std::io::ErrorKind::ConnectionRefused =>
+                {
+                    self.connected.store(false, Ordering::Relaxed);
+                    return Err(ChannelError::Io(e));
+                }
+                Err(e)
+                    if (e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.raw_os_error() == Some(nix::errno::Errno::ENOBUFS as i32))
+                        && retry < 63 =>
+                {
+                    if retry < 16 {
+                        std::hint::spin_loop();
+                    } else {
+                        std::thread::yield_now();
+                    }
+                }
+                Err(e) => return Err(ChannelError::Io(e)),
             }
-            Err(e) => Err(ChannelError::Io(e)),
         }
+        Err(ChannelError::Timeout)
     }
 
     fn send_vectored(&self, bufs: &[IoSlice<'_>]) -> Result<usize, ChannelError> {

@@ -1,29 +1,25 @@
-use super::dispatch::dispatch_received_batch;
+use super::dispatch::dispatch_frames;
 use super::ExecutionStrategy;
 use crate::channel::{ChannelError, InputChannel, OutputChannel};
 use crate::envelope::{EnvelopeView, PayloadFormat};
+use crate::frame::IngressFrame;
 use crate::handler::Handler;
-use crate::lease::Lease;
-use crate::pool::BufferPool;
-use crate::scratch::{IngressBuffer, PooledScratch};
-use crate::task::{MessageTask, TASK_INLINE_CAPACITY};
 use crossbeam_channel::{bounded, Receiver, SendTimeoutError, Sender};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tracing::{error, info};
 
 /// Thread pool strategy powered by **Crossbeam** lock-free bounded channels,
 /// **FNV-1a** per-flow FIFO affinity hashing (when `strict_fifo` is enabled) or shared MPMC
-/// work-stealing, and **zero-allocation** small buffer optimization (SBO) with stationary `BufferPool`.
+/// work-stealing, queueing zero-copy `IngressFrame`s directly.
 pub struct ThreadPoolStrategy {
     worker_threads: usize,
     queue_capacity: usize,
     strict_fifo: bool,
     serialize_handler_access: bool,
     step_interval: Duration,
-    buffer_pool: BufferPool,
 }
 
 impl Default for ThreadPoolStrategy {
@@ -34,7 +30,6 @@ impl Default for ThreadPoolStrategy {
             strict_fifo: true,
             serialize_handler_access: false,
             step_interval: Duration::from_millis(50),
-            buffer_pool: BufferPool::default(),
         }
     }
 }
@@ -67,16 +62,15 @@ impl ThreadPoolStrategy {
     /// Matches `Core::Threading::computeFlowWorkerIndex`.
     pub fn compute_flow_worker_index(
         channel_idx: usize,
-        raw_packet: &[u8],
-        format: PayloadFormat,
+        frame: &IngressFrame,
         num_workers: usize,
     ) -> usize {
         if num_workers <= 1 {
             return 0;
         }
 
-        if format == PayloadFormat::Enveloped {
-            if let Ok(view) = EnvelopeView::try_from(raw_packet) {
+        if frame.format() == PayloadFormat::Enveloped {
+            if let Ok(view) = EnvelopeView::try_from(frame.payload()) {
                 let meta = view.metadata();
                 if !meta.is_empty() {
                     let mut hash: u64 = 14695981039346656037_u64 ^ (channel_idx as u64);
@@ -93,15 +87,15 @@ impl ThreadPoolStrategy {
     }
 
     fn enqueue_with_backpressure(
-        tx: &Sender<MessageTask>,
-        mut task: MessageTask,
+        tx: &Sender<IngressFrame>,
+        mut frame: IngressFrame,
         running: &AtomicBool,
     ) {
         while running.load(Ordering::Relaxed) {
-            match tx.send_timeout(task, Duration::from_millis(10)) {
+            match tx.send_timeout(frame, Duration::from_millis(10)) {
                 Ok(()) => return,
                 Err(SendTimeoutError::Timeout(returned)) => {
-                    task = returned;
+                    frame = returned;
                 }
                 Err(SendTimeoutError::Disconnected(_)) => return,
             }
@@ -109,75 +103,37 @@ impl ThreadPoolStrategy {
     }
 
     fn drain_and_dispatch(
-        tasks: &mut [MessageTask],
+        frames: &mut [IngressFrame],
+        channel_names: &[Arc<str>],
         handler: &dyn Handler,
         reject_channel: Option<&dyn OutputChannel>,
         invalid_envelope_count: &mut u64,
         handler_mutex: Option<&Mutex<()>>,
     ) {
-        const STACK_BATCH: usize = 32;
-        let total = tasks.len();
+        let total = frames.len();
         let mut batch_start = 0;
 
-        // Group consecutive tasks from the same input channel so on_batch_received() runs vectorized.
+        // Group consecutive frames from the same input channel so on_batch_received() runs vectorized.
         while batch_start < total {
+            let ch_idx = frames[batch_start].channel_idx();
             let mut batch_end = batch_start + 1;
-            {
-                let ch_name = tasks[batch_start].channel_name();
-                while batch_end < total && tasks[batch_end].channel_name() == ch_name {
-                    batch_end += 1;
-                }
+            while batch_end < total && frames[batch_end].channel_idx() == ch_idx {
+                batch_end += 1;
             }
 
-            let span_count = batch_end - batch_start;
-            if span_count <= STACK_BATCH {
-                let mut leases: [Lease; STACK_BATCH] = std::array::from_fn(|_| Lease::empty());
-                let mut formats = [PayloadFormat::Enveloped; STACK_BATCH];
-                let mut raw_messages: [&[u8]; STACK_BATCH] = [&[]; STACK_BATCH];
+            let ch_name = channel_names
+                .get(ch_idx as usize)
+                .map(|s| s.as_ref())
+                .unwrap_or("");
 
-                for (i, t) in tasks[batch_start..batch_end].iter_mut().enumerate() {
-                    formats[i] = t.format();
-                    leases[i] = t.take_lease();
-                }
-                for (i, t) in tasks[batch_start..batch_end].iter().enumerate() {
-                    raw_messages[i] = t.payload_slice();
-                }
-
-                let ch_name = tasks[batch_start].channel_name();
-                dispatch_received_batch(
-                    handler,
-                    ch_name,
-                    &raw_messages[..span_count],
-                    &formats[..span_count],
-                    &mut leases[..span_count],
-                    reject_channel,
-                    invalid_envelope_count,
-                    handler_mutex,
-                );
-            } else {
-                let mut leases: Vec<Lease> = Vec::with_capacity(span_count);
-                let mut formats: Vec<PayloadFormat> = Vec::with_capacity(span_count);
-                for t in &mut tasks[batch_start..batch_end] {
-                    formats.push(t.format());
-                    leases.push(t.take_lease());
-                }
-                let raw_messages: Vec<&[u8]> = tasks[batch_start..batch_end]
-                    .iter()
-                    .map(|t| t.payload_slice())
-                    .collect();
-
-                let ch_name = tasks[batch_start].channel_name();
-                dispatch_received_batch(
-                    handler,
-                    ch_name,
-                    &raw_messages,
-                    &formats,
-                    &mut leases,
-                    reject_channel,
-                    invalid_envelope_count,
-                    handler_mutex,
-                );
-            }
+            dispatch_frames(
+                handler,
+                ch_name,
+                &mut frames[batch_start..batch_end],
+                reject_channel,
+                invalid_envelope_count,
+                handler_mutex,
+            );
 
             batch_start = batch_end;
         }
@@ -196,7 +152,7 @@ impl ExecutionStrategy for ThreadPoolStrategy {
         handler: Arc<dyn Handler>,
         running: Arc<AtomicBool>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        const BATCH_SIZE: usize = 32;
+        const BATCH_SIZE: usize = 64;
 
         let num_workers = if self.worker_threads > 0 {
             self.worker_threads
@@ -211,11 +167,17 @@ impl ExecutionStrategy for ThreadPoolStrategy {
             capacity = self.queue_capacity,
             strict_fifo = self.strict_fifo,
             serialize_handler_access = self.serialize_handler_access,
-            "Initialized thread pool strategy with zero-allocation task queues"
+            "Initialized thread pool strategy with zero-copy IngressFrame queues"
         );
 
-        let mut senders: Vec<Sender<MessageTask>> = Vec::with_capacity(num_workers);
-        let mut receivers: Vec<Receiver<MessageTask>> = Vec::with_capacity(num_workers);
+        let channel_names: Arc<[Arc<str>]> = input_channels
+            .iter()
+            .map(|c| Arc::from(c.name()))
+            .collect::<Vec<_>>()
+            .into();
+
+        let mut senders: Vec<Sender<IngressFrame>> = Vec::with_capacity(num_workers);
+        let mut receivers: Vec<Receiver<IngressFrame>> = Vec::with_capacity(num_workers);
 
         if self.strict_fifo {
             for _ in 0..num_workers {
@@ -238,71 +200,43 @@ impl ExecutionStrategy for ThreadPoolStrategy {
             None
         };
         let senders_arc = Arc::new(senders);
-        let pool_ref = self.buffer_pool.clone();
 
         let mut ingress_handles = Vec::with_capacity(input_channels.len());
+        let mut parked_channels: Vec<Box<dyn InputChannel>> =
+            Vec::with_capacity(input_channels.len());
+        let (done_tx, done_rx) = bounded::<Box<dyn InputChannel>>(input_channels.len().max(1));
+
         for (channel_idx, mut channel) in input_channels.into_iter().enumerate() {
             let r = running.clone();
             let txs = senders_arc.clone();
-            let bpool = pool_ref.clone();
             let strict_fifo = self.strict_fifo;
+            let ch_done_tx = done_tx.clone();
 
             ingress_handles.push(thread::spawn(move || {
                 let poll_timeout = Some(Duration::from_millis(10));
-                let mut scratch = PooledScratch::<BATCH_SIZE>::new();
-                let ch_name: Arc<str> = Arc::from(channel.name());
+                let mut frames: [IngressFrame; BATCH_SIZE] =
+                    std::array::from_fn(|_| IngressFrame::empty());
 
                 while r.load(Ordering::Relaxed) {
-                    let recv_res = scratch.receive_batch(
-                        channel.as_mut(),
-                        &bpool,
-                        poll_timeout,
-                        |buf, format, lease| {
-                            let target_worker = if strict_fifo {
-                                let raw_slice = match &buf {
-                                    IngressBuffer::Leased(slice) => slice.as_slice(),
-                                    IngressBuffer::Pooled(pb) => pb.as_slice(),
-                                    IngressBuffer::Fallback(vec) => vec.as_slice(),
+                    if channel.is_ingress_paused() {
+                        thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
+
+                    match channel.receive_batch(&mut frames, poll_timeout) {
+                        Ok(n) if n > 0 => {
+                            let count = n.min(BATCH_SIZE);
+                            for frame in &mut frames[..count] {
+                                frame.set_channel_idx(channel_idx as u16);
+                                let target_worker = if strict_fifo {
+                                    Self::compute_flow_worker_index(channel_idx, frame, num_workers)
+                                } else {
+                                    0
                                 };
-                                Self::compute_flow_worker_index(
-                                    channel_idx,
-                                    raw_slice,
-                                    format,
-                                    num_workers,
-                                )
-                            } else {
-                                0
-                            };
-
-                            let task = match buf {
-                                IngressBuffer::Leased(slice) => {
-                                    MessageTask::new_leased(Arc::clone(&ch_name), slice)
-                                }
-                                IngressBuffer::Pooled(pb) => {
-                                    if pb.len() <= TASK_INLINE_CAPACITY {
-                                        MessageTask::new_inline(Arc::clone(&ch_name), pb.as_slice())
-                                            .with_lease(lease)
-                                    } else {
-                                        MessageTask::new_pooled(Arc::clone(&ch_name), pb)
-                                            .with_lease(lease)
-                                    }
-                                }
-                                IngressBuffer::Fallback(vec) => {
-                                    if vec.len() <= TASK_INLINE_CAPACITY {
-                                        MessageTask::new_inline(Arc::clone(&ch_name), &vec)
-                                            .with_lease(lease)
-                                    } else {
-                                        MessageTask::new_heap(Arc::clone(&ch_name), vec)
-                                            .with_lease(lease)
-                                    }
-                                }
-                            };
-
-                            Self::enqueue_with_backpressure(&txs[target_worker], task, &r);
-                        },
-                    );
-
-                    match recv_res {
+                                let moved = std::mem::take(frame);
+                                Self::enqueue_with_backpressure(&txs[target_worker], moved, &r);
+                            }
+                        }
                         Ok(_) | Err(ChannelError::Timeout) => {}
                         Err(e) => {
                             error!(channel = %channel.name(), error = %e, "Ingress poller error");
@@ -310,37 +244,28 @@ impl ExecutionStrategy for ThreadPoolStrategy {
                         }
                     }
                 }
+                // Return channel to coordinator so StagedPoolWindow / ShmRingBuffer outlives all workers!
+                let _ = ch_done_tx.send(channel);
             }));
         }
 
         // Drop our extra sender references so receivers observe disconnect when ingress threads exit.
         drop(senders_arc);
+        drop(done_tx);
 
         let mut worker_handles = Vec::with_capacity(num_workers);
-        let step_interval = self.step_interval;
-
-        for (worker_id, rx) in receivers.into_iter().enumerate() {
+        for rx in receivers {
             let r_worker = running.clone();
             let h_worker = handler.clone();
             let rej_worker = shared_reject.clone();
             let mtx_worker = handler_mutex.clone();
+            let names_worker = channel_names.clone();
 
             worker_handles.push(thread::spawn(move || {
-                let mut last_step = Instant::now();
                 let mut invalid_envelope_count: u64 = 0;
-                let mut batch: Vec<MessageTask> = Vec::with_capacity(BATCH_SIZE);
+                let mut batch: Vec<IngressFrame> = Vec::with_capacity(BATCH_SIZE);
 
                 while r_worker.load(Ordering::Relaxed) {
-                    if worker_id == 0 && last_step.elapsed() >= step_interval {
-                        if let Some(m) = mtx_worker.as_deref() {
-                            let _guard = m.lock().unwrap();
-                            h_worker.step();
-                        } else {
-                            h_worker.step();
-                        }
-                        last_step = Instant::now();
-                    }
-
                     let first = match rx.recv_timeout(Duration::from_millis(10)) {
                         Ok(t) => t,
                         Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
@@ -358,6 +283,29 @@ impl ExecutionStrategy for ThreadPoolStrategy {
 
                     Self::drain_and_dispatch(
                         &mut batch,
+                        &names_worker,
+                        h_worker.as_ref(),
+                        rej_worker.as_deref(),
+                        &mut invalid_envelope_count,
+                        mtx_worker.as_deref(),
+                    );
+                }
+
+                // Drain any remaining in-flight frames after `running` flips to false.
+                loop {
+                    batch.clear();
+                    while batch.len() < BATCH_SIZE {
+                        match rx.try_recv() {
+                            Ok(t) => batch.push(t),
+                            Err(_) => break,
+                        }
+                    }
+                    if batch.is_empty() {
+                        break;
+                    }
+                    Self::drain_and_dispatch(
+                        &mut batch,
+                        &names_worker,
                         h_worker.as_ref(),
                         rej_worker.as_deref(),
                         &mut invalid_envelope_count,
@@ -367,12 +315,37 @@ impl ExecutionStrategy for ThreadPoolStrategy {
             }));
         }
 
+        // Dedicated periodic step() thread (runs even if input_channels is empty).
+        let r_step = running.clone();
+        let h_step = handler.clone();
+        let mtx_step = handler_mutex.clone();
+        let step_interval = self.step_interval;
+        let step_handle = thread::spawn(move || {
+            while r_step.load(Ordering::Relaxed) {
+                thread::sleep(step_interval.min(Duration::from_millis(10)));
+                if !r_step.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let Some(m) = mtx_step.as_deref() {
+                    let _guard = m.lock().unwrap();
+                    h_step.step();
+                } else {
+                    h_step.step();
+                }
+            }
+        });
+
         for handle in ingress_handles {
             let _ = handle.join();
+        }
+        while let Ok(ch) = done_rx.recv() {
+            parked_channels.push(ch);
         }
         for handle in worker_handles {
             let _ = handle.join();
         }
+        let _ = step_handle.join();
+        drop(parked_channels);
 
         Ok(())
     }

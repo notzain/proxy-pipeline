@@ -1,32 +1,30 @@
+mod xsd_libxml2;
+
 use proxy_core::backend::Backend;
 use proxy_core::channel::OutputChannel;
 use proxy_core::config::Config;
 use proxy_core::envelope::MessageView;
 use proxy_core::handler::Handler;
 use proxy_core::result::{DropError, MessageResult};
-use proxy_core::traits::{HandlerProtocol, HandlerRole};
 use proxy_core::should_log_event_count;
+use proxy_core::traits::{HandlerProtocol, HandlerRole};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use tracing::{debug, info, warn};
-use xmlschema::{parse_schema, validate, Schema};
+use xsd_libxml2::CompiledSchema;
 
-/// Generic, fully compliant XSD schema validator in pure safe Rust.
-///
-/// Matches C++ `XmlVerificationHandler` / `XmlSchemaValidator` semantics 1:1:
-/// - Reads any arbitrary XSD schema from disk (`xml.xsd_path`) or embedded string.
-/// - Validates any arbitrary XML payload without knowing message structure in advance.
-/// - Binds and owns its output channel, transmitting validated payloads directly (including vectorized `send_batch`).
-/// - Fully thread-safe (`Send + Sync`) with zero unsafe code.
+/// Generic, XSD 1.0 compliant schema validator backed by `libxml2` thread-local contexts.
 #[derive(Default)]
 pub struct XmlVerificationHandler {
     xsd_path: Option<PathBuf>,
-    schema: Option<Schema>,
+    schema: Option<CompiledSchema>,
     output_channel: Option<Box<dyn OutputChannel>>,
     worker_pool: Option<rayon::ThreadPool>,
     rejected_count: AtomicU64,
+    primary_caller: Mutex<Option<std::thread::ThreadId>>,
+    external_pool_detected: AtomicBool,
 }
 
 impl XmlVerificationHandler {
@@ -51,23 +49,7 @@ impl XmlVerificationHandler {
             return Err("Malformed XML framing".to_string());
         }
 
-        let xml_str = std::str::from_utf8(xml_bytes)
-            .map_err(|e| format!("Invalid UTF-8 XML payload: {}", e))?;
-
-        let doc = oxml::parse(xml_str)
-            .map_err(|e| format!("XML parse error: {}", e))?;
-
-        let report = validate(&doc, schema);
-        if report.is_valid() {
-            return Ok(());
-        }
-
-        let first_err = report
-            .violations
-            .first()
-            .map(|v| v.to_string())
-            .unwrap_or_else(|| "XSD validation failure".to_string());
-        Err(first_err)
+        schema.validate(xml_bytes).map_err(|e| e.to_string())
     }
 }
 
@@ -99,7 +81,7 @@ impl Handler for XmlVerificationHandler {
             return Err("Missing mandatory configuration: 'xml.xsd_content' or 'xml.xsd_path'".to_string());
         };
 
-        let schema = parse_schema(&schema_content)
+        let schema = CompiledSchema::parse(schema_content.as_bytes())
             .map_err(|e| format!("Failed to parse generic XSD schema: {}", e))?;
         self.schema = Some(schema);
 
@@ -175,9 +157,31 @@ impl Handler for XmlVerificationHandler {
             return;
         }
 
-        // Small batch fast-path: validate sequentially to avoid thread dispatch overhead,
-        // while still using vectorized send_batch() below.
-        if count < 8 {
+        let use_rayon = if count >= 8 && self.worker_pool.is_some() {
+            if self.external_pool_detected.load(Ordering::Relaxed) {
+                false
+            } else {
+                let tid = std::thread::current().id();
+                let mut guard = self.primary_caller.lock().unwrap();
+                match *guard {
+                    None => {
+                        *guard = Some(tid);
+                        true
+                    }
+                    Some(owner) if owner == tid => true,
+                    Some(_) => {
+                        self.external_pool_detected.store(true, Ordering::Relaxed);
+                        false
+                    }
+                }
+            }
+        } else {
+            false
+        };
+
+        // Small batch fast-path or multi-worker ThreadPoolStrategy: validate sequentially on caller
+        // to avoid Rayon work-stealing contention, while still using vectorized send_batch() below.
+        if !use_rayon {
             for i in 0..count {
                 out_results[i] = match self.validate_payload(&messages[i]) {
                     Ok(()) => MessageResult::forwarded(),
@@ -268,13 +272,10 @@ mod tests {
     </xs:element>
 </xs:schema>"#;
 
-        let schema = parse_schema(xsd).expect("Valid XSD schema");
+        let schema = CompiledSchema::parse(xsd.as_bytes()).expect("Valid XSD schema");
         let handler = XmlVerificationHandler {
-            xsd_path: None,
             schema: Some(schema),
-            output_channel: None,
-            worker_pool: None,
-            rejected_count: AtomicU64::new(0),
+            ..Default::default()
         };
 
         let valid_xml = b"<order><customer>DefenseOps</customer><item>Radar</item><quantity>5</quantity></order>";
@@ -305,13 +306,10 @@ mod tests {
     </xs:element>
 </xs:schema>"#;
 
-        let schema = parse_schema(xsd).expect("Valid XSD schema");
+        let schema = CompiledSchema::parse(xsd.as_bytes()).expect("Valid XSD schema");
         let handler = XmlVerificationHandler {
-            xsd_path: None,
             schema: Some(schema),
-            output_channel: None,
-            worker_pool: None,
-            rejected_count: AtomicU64::new(0),
+            ..Default::default()
         };
 
         let valid_xml: &[u8] = b"<order><customer>Alpha</customer><item>Radar</item><quantity>10</quantity></order>";

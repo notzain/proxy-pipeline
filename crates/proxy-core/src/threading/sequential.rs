@@ -1,11 +1,8 @@
-use super::dispatch::dispatch_received_batch;
+use super::dispatch::dispatch_frames;
 use super::ExecutionStrategy;
 use crate::channel::{ChannelError, InputChannel, OutputChannel};
-use crate::envelope::PayloadFormat;
+use crate::frame::IngressFrame;
 use crate::handler::Handler;
-use crate::lease::Lease;
-use crate::scratch::SyncScratch;
-use crate::slot::BufferSlot;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,9 +35,9 @@ impl ExecutionStrategy for SequentialStrategy {
         handler: Arc<dyn Handler>,
         running: Arc<AtomicBool>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        const BATCH_SIZE: usize = 32;
+        const BATCH_SIZE: usize = 64;
 
-        let mut scratch = SyncScratch::<BATCH_SIZE>::new();
+        let mut frames: [IngressFrame; BATCH_SIZE] = std::array::from_fn(|_| IngressFrame::empty());
         let mut last_step = Instant::now();
         let mut invalid_envelope_count: u64 = 0;
         let dlq = reject_channel.as_deref();
@@ -50,21 +47,28 @@ impl ExecutionStrategy for SequentialStrategy {
                 if !running.load(Ordering::Relaxed) {
                     break;
                 }
-                let own_memory = channel.provides_own_memory();
-                let h = handler.as_ref();
-                let inv = &mut invalid_envelope_count;
-                let timeout = self.poll_timeout;
+                if channel.is_ingress_paused() {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                }
 
-                scratch.with_slots(own_memory, |slots| {
-                    Self::poll_batch_and_dispatch(
-                        channel.as_mut(),
-                        slots,
-                        dlq,
-                        h,
-                        inv,
-                        timeout,
-                    );
-                });
+                match channel.receive_batch(&mut frames, Some(self.poll_timeout)) {
+                    Ok(n) if n > 0 => {
+                        let count = n.min(BATCH_SIZE);
+                        dispatch_frames(
+                            handler.as_ref(),
+                            channel.name(),
+                            &mut frames[..count],
+                            dlq,
+                            &mut invalid_envelope_count,
+                            None,
+                        );
+                    }
+                    Ok(_) | Err(ChannelError::Timeout) => {}
+                    Err(e) => {
+                        error!(channel = %channel.name(), error = %e, "Channel batch receive error");
+                    }
+                }
             }
 
             if last_step.elapsed() >= self.step_interval {
@@ -74,49 +78,5 @@ impl ExecutionStrategy for SequentialStrategy {
         }
 
         Ok(())
-    }
-}
-
-impl SequentialStrategy {
-    fn poll_batch_and_dispatch(
-        channel: &mut dyn InputChannel,
-        slots: &mut [BufferSlot<'_>],
-        reject_channel: Option<&dyn OutputChannel>,
-        handler: &dyn Handler,
-        invalid_envelope_count: &mut u64,
-        timeout: Duration,
-    ) {
-        let batch_count = match channel.receive_batch(slots, Some(timeout)) {
-            Ok(n) if n > 0 => n,
-            Ok(_) | Err(ChannelError::Timeout) => return,
-            Err(e) => {
-                error!(channel = %channel.name(), error = %e, "Channel batch receive error");
-                return;
-            }
-        };
-
-        let mut leases: [Lease; 32] = std::array::from_fn(|_| Lease::empty());
-        let mut formats = [PayloadFormat::Enveloped; 32];
-        let mut raw_messages: [&[u8]; 32] = [&[]; 32];
-
-        let count = batch_count.min(32);
-        for i in 0..count {
-            leases[i] = std::mem::take(&mut slots[i].lease);
-            formats[i] = slots[i].format();
-        }
-        for i in 0..count {
-            raw_messages[i] = slots[i].filled_bytes();
-        }
-
-        dispatch_received_batch(
-            handler,
-            channel.name(),
-            &raw_messages[..count],
-            &formats[..count],
-            &mut leases[..count],
-            reject_channel,
-            invalid_envelope_count,
-            None,
-        );
     }
 }

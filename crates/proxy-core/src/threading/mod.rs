@@ -64,35 +64,36 @@ mod tests {
             &self.name
         }
 
-        fn receive(&mut self, _buf: &mut [u8], _timeout: Option<Duration>) -> Result<usize, ChannelError> {
-            Err(ChannelError::Timeout)
-        }
-
-        fn receive_slot(
+        fn receive_batch(
             &mut self,
-            slot: &mut crate::slot::BufferSlot<'_>,
+            frames: &mut [crate::frame::IngressFrame],
             _timeout: Option<Duration>,
         ) -> Result<usize, ChannelError> {
-            if let Some((bytes, is_raw, flag)) = self.items.pop_front() {
-                let n = bytes.len();
-                let lease = Lease::from_settler(FlagSettler(flag));
-                if is_raw {
+            let mut count = 0;
+            for frame in frames.iter_mut() {
+                if let Some((bytes, is_raw, flag)) = self.items.pop_front() {
+                    let lease = Lease::from_settler(FlagSettler(flag));
                     let leaked: &'static [u8] = Box::leak(bytes.into_boxed_slice());
-                    slot.assign_leased(leaked, lease);
+                    let fmt = if is_raw {
+                        crate::envelope::PayloadFormat::Raw
+                    } else {
+                        crate::envelope::PayloadFormat::Enveloped
+                    };
+                    frame.assign_static(leaked, lease, fmt);
+                    if self.remaining_expected.fetch_sub(1, Ordering::SeqCst) == 1 {
+                        let r = self.running.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(30));
+                            r.store(false, Ordering::SeqCst);
+                        });
+                    }
+                    count += 1;
                 } else {
-                    slot.buffer[..n].copy_from_slice(&bytes);
-                    slot.size = n;
-                    slot.lease = lease;
+                    break;
                 }
-                if self.remaining_expected.fetch_sub(1, Ordering::SeqCst) == 1 {
-                    // Signal stop after last message is drained + brief yield for worker
-                    let r = self.running.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_millis(30));
-                        r.store(false, Ordering::SeqCst);
-                    });
-                }
-                Ok(n)
+            }
+            if count > 0 {
+                Ok(count)
             } else {
                 std::thread::sleep(Duration::from_millis(2));
                 Err(ChannelError::Timeout)

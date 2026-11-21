@@ -1,8 +1,8 @@
 use crate::channel::OutputChannel;
 use crate::diagnostics::should_log_event_count;
-use crate::envelope::{MessageView, PayloadFormat};
+use crate::frame::IngressFrame;
 use crate::handler::Handler;
-use crate::lease::Lease;
+use crate::lease::Settlement;
 use crate::telemetry::{Counter, MetricsRegistry};
 use std::sync::{Arc, Mutex, OnceLock};
 use tracing::warn;
@@ -23,98 +23,47 @@ fn ingress_counters() -> (
     )
 }
 
-/// Validates envelopes (or wraps raw payloads according to `formats`), records ingress telemetry,
-/// dispatches the valid batch to `handler.process_batch()`, and settles all leases.
+/// Validates envelopes (or wraps raw payloads), records ingress telemetry,
+/// dispatches the valid batch to `handler.process_frames()`, and settles all frames.
 ///
-/// Matches C++ `Core::Threading::Detail::dispatchReceivedBatch`.
-pub fn dispatch_received_batch(
+/// Pure safe Rust with zero `unsafe` and zero heap allocations for batches <= 64 frames.
+pub fn dispatch_frames(
     handler: &dyn Handler,
     channel_name: &str,
-    raw_messages: &[&[u8]],
-    formats: &[PayloadFormat],
-    leases: &mut [Lease],
+    frames: &mut [IngressFrame],
     reject_channel: Option<&dyn OutputChannel>,
     invalid_envelope_count: &mut u64,
     handler_mutex: Option<&Mutex<()>>,
 ) {
-    if raw_messages.is_empty() {
+    if frames.is_empty() {
         return;
     }
 
     let (msg_ingress, bytes_ingress, msg_dropped) = ingress_counters();
     let mut batch_bytes: usize = 0;
 
-    if raw_messages.len() <= 64 {
-        let mut stack_views = [MessageView::Raw(&[]); 64];
-        let mut stack_leases: [Lease; 64] = std::array::from_fn(|_| Lease::empty());
-        let mut valid_count = 0usize;
-        let mut lease_count = 0usize;
-
-        for (i, &raw) in raw_messages.iter().enumerate() {
-            let format = formats.get(i).copied().unwrap_or(PayloadFormat::Enveloped);
-            match MessageView::parse(raw, format) {
-                Ok(view) => {
-                    batch_bytes += raw.len();
-                    stack_views[valid_count] = view;
-                    valid_count += 1;
-                    if i < leases.len() {
-                        stack_leases[lease_count] = std::mem::take(&mut leases[i]);
-                        lease_count += 1;
-                    }
-                }
-                Err(e) => {
-                    if i < leases.len() {
-                        leases[i].reject();
-                    }
-                    *invalid_envelope_count += 1;
-                    msg_dropped.increment();
-                    if should_log_event_count(*invalid_envelope_count) {
-                        warn!(
-                            channel = %channel_name,
-                            error = %e,
-                            count = *invalid_envelope_count,
-                            "Discarding malformed envelope"
-                        );
-                    }
-                }
-            }
-        }
-
-        if valid_count == 0 {
-            return;
-        }
-
-        msg_ingress.add(valid_count as u64);
-        bytes_ingress.add(batch_bytes as u64);
-
-        let views_slice = &stack_views[..valid_count];
-        let leases_slice = &mut stack_leases[..lease_count];
-        if let Some(mtx) = handler_mutex {
-            let _guard = mtx.lock().unwrap();
-            handler.process_batch(channel_name, views_slice, leases_slice, reject_channel);
-        } else {
-            handler.process_batch(channel_name, views_slice, leases_slice, reject_channel);
-        }
-        return;
+    let mut stack_valid_indices = [0usize; 64];
+    let mut heap_valid_indices = Vec::new();
+    let mut valid_count = 0usize;
+    let use_stack = frames.len() <= 64;
+    if !use_stack {
+        heap_valid_indices.reserve(frames.len());
     }
 
-    let mut valid_views = Vec::with_capacity(raw_messages.len());
-    let mut valid_leases = Vec::with_capacity(leases.len());
-
-    for (i, &raw) in raw_messages.iter().enumerate() {
-        let format = formats.get(i).copied().unwrap_or(PayloadFormat::Enveloped);
-        match MessageView::parse(raw, format) {
-            Ok(view) => {
-                batch_bytes += raw.len();
-                valid_views.push(view);
-                if i < leases.len() {
-                    valid_leases.push(std::mem::take(&mut leases[i]));
+    for (i, frame) in frames.iter_mut().enumerate() {
+        let raw_len = frame.len();
+        match frame.resolve_message_view() {
+            Ok(_) => {
+                batch_bytes += raw_len;
+                if use_stack {
+                    stack_valid_indices[valid_count] = i;
+                } else {
+                    heap_valid_indices.push(i);
                 }
+                valid_count += 1;
             }
             Err(e) => {
-                if i < leases.len() {
-                    leases[i].reject();
-                }
+                frame.settle(Settlement::Reject);
                 *invalid_envelope_count += 1;
                 msg_dropped.increment();
                 if should_log_event_count(*invalid_envelope_count) {
@@ -129,18 +78,24 @@ pub fn dispatch_received_batch(
         }
     }
 
-    if valid_views.is_empty() {
+    if valid_count == 0 {
         return;
     }
 
-    msg_ingress.add(valid_views.len() as u64);
+    msg_ingress.add(valid_count as u64);
     bytes_ingress.add(batch_bytes as u64);
+
+    let valid_indices: &[usize] = if use_stack {
+        &stack_valid_indices[..valid_count]
+    } else {
+        &heap_valid_indices
+    };
 
     if let Some(mtx) = handler_mutex {
         let _guard = mtx.lock().unwrap();
-        handler.process_batch(channel_name, &valid_views, &mut valid_leases, reject_channel);
+        handler.process_frames(channel_name, frames, valid_indices, reject_channel);
     } else {
-        handler.process_batch(channel_name, &valid_views, &mut valid_leases, reject_channel);
+        handler.process_frames(channel_name, frames, valid_indices, reject_channel);
     }
 }
 
@@ -148,8 +103,8 @@ pub fn dispatch_received_batch(
 mod tests {
     use super::*;
     use crate::channel::{ChannelError, OutputChannel};
-    use crate::envelope::{EnvelopeHeader, HEADER_SIZE};
-    use crate::lease::Settler;
+    use crate::envelope::{EnvelopeHeader, MessageView, PayloadFormat, HEADER_SIZE};
+    use crate::lease::{Lease, Settler};
     use crate::result::{DropError, MessageResult};
     use std::io::IoSlice;
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -167,8 +122,6 @@ mod tests {
             self.0.store(v, Ordering::SeqCst);
         }
     }
-
-    use crate::lease::Settlement;
 
     struct MockDlq {
         sent: Mutex<Vec<Vec<u8>>>,
@@ -217,25 +170,35 @@ mod tests {
             .write_to_prefix(&mut valid_env)
             .unwrap();
         valid_env[HEADER_SIZE..].copy_from_slice(b"ok");
+        let valid_static: &'static [u8] = Box::leak(valid_env.into_boxed_slice());
 
-        let raw_drop = b"drop_me";
-        let malformed = b"bad";
+        let raw_drop: &'static [u8] = b"drop_me";
+        let malformed: &'static [u8] = b"bad";
 
         let s1 = Arc::new(AtomicU32::new(0));
         let s2 = Arc::new(AtomicU32::new(0));
         let s3 = Arc::new(AtomicU32::new(0));
 
-        let mut leases = vec![
+        let mut frames = [
+            IngressFrame::empty(),
+            IngressFrame::empty(),
+            IngressFrame::empty(),
+        ];
+        frames[0].assign_static(
+            valid_static,
             Lease::from_settler(TrackedSettler(s1.clone())),
+            PayloadFormat::Enveloped,
+        );
+        frames[1].assign_static(
+            raw_drop,
             Lease::from_settler(TrackedSettler(s2.clone())),
-            Lease::from_settler(TrackedSettler(s3.clone())),
-        ];
-        let raw_messages: Vec<&[u8]> = vec![&valid_env, raw_drop, malformed];
-        let formats = vec![
-            PayloadFormat::Enveloped,
             PayloadFormat::Raw,
+        );
+        frames[2].assign_static(
+            malformed,
+            Lease::from_settler(TrackedSettler(s3.clone())),
             PayloadFormat::Enveloped,
-        ];
+        );
 
         let dlq = MockDlq {
             sent: Mutex::new(Vec::new()),
@@ -245,12 +208,10 @@ mod tests {
         };
         let mut invalid_count = 0;
 
-        dispatch_received_batch(
+        dispatch_frames(
             &handler,
             "in_ch",
-            &raw_messages,
-            &formats,
-            &mut leases,
+            &mut frames,
             Some(&dlq),
             &mut invalid_count,
             None,

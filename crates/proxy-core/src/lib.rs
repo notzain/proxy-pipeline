@@ -1,9 +1,8 @@
 pub mod diagnostics;
+pub mod frame;
 pub mod lease;
 pub mod pool;
-pub mod scratch;
-pub mod slot;
-pub mod task;
+pub mod pool_window;
 pub mod telemetry;
 
 pub mod backend;
@@ -21,16 +20,20 @@ pub use backend::Backend;
 pub use channel::{ChannelError, ChannelSendStatus, InputChannel, OutputChannel};
 pub use config::Config;
 pub use diagnostics::should_log_event_count;
-pub use envelope::{EnvelopeError, EnvelopeHeader, EnvelopeView, MessageView, PayloadFormat, MAX_ENVELOPE_FRAME_BYTES};
+pub use envelope::{
+    EnvelopeError, EnvelopeHeader, EnvelopeView, MessageView, PayloadFormat,
+    MAX_ENVELOPE_FRAME_BYTES,
+};
+pub use frame::{FrameBacking, IngressFrame};
 pub use handler::Handler;
-pub use lease::{Lease, LeasedSlice, Settlement, SettlementToken, Settler};
+pub use lease::{DeleterFn, Lease, Settlement, Settler, SettlerFn};
 pub use logging::init_default;
 pub use pool::{BufferPool, PooledBuffer};
+pub use pool_window::StagedPoolWindow;
 pub use result::MessageResult;
 pub use runner::HandlerRunner;
-pub use scratch::{IngressBuffer, PooledScratch, SyncScratch};
-pub use slot::BufferSlot;
-pub use task::{MessageTask, TaskPayload, TASK_INLINE_CAPACITY};
 pub use telemetry::{Counter, Histogram, MetricsRegistry};
-pub use threading::{DedicatedThreadStrategy, ExecutionStrategy, SequentialStrategy, ThreadPoolStrategy};
+pub use threading::{
+    DedicatedThreadStrategy, ExecutionStrategy, SequentialStrategy, ThreadPoolStrategy,
+};
 pub use traits::{HandlerProtocol, HandlerRole};

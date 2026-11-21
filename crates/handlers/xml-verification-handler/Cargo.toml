@@ -20,8 +20,6 @@ path = "src/bin/xml_verification_handler_shm.rs"
 proxy-core = { path = "../../proxy-core" }
 proxy-uds = { path = "../../proxy-uds" }
 proxy-shm = { path = "../../proxy-shm" }
-oxml = "0.0.13"
-xmlschema = "0.0.14"
 rayon.workspace = true
 tracing.workspace = true
 

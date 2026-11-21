@@ -1,5 +1,10 @@
+use nix::sys::socket::{recv, MsgFlags};
 use proxy_core::channel::{ChannelError, InputChannel};
+use proxy_core::envelope::PayloadFormat;
+use proxy_core::frame::IngressFrame;
+use proxy_core::pool_window::StagedPoolWindow;
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -9,6 +14,8 @@ pub struct UdsInputChannel {
     name: String,
     socket_path: PathBuf,
     socket: UnixDatagram,
+    pool_window: StagedPoolWindow<64>,
+    last_timeout: Option<Option<Duration>>,
 }
 
 impl UdsInputChannel {
@@ -28,13 +35,19 @@ impl UdsInputChannel {
 
         let socket = UnixDatagram::bind(&socket_path)?;
         // Match C++ UdsInputChannel 8 MB receive buffer for bursty datagram traffic
-        let _ = nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::RcvBuf, &(8 * 1024 * 1024));
+        let _ = nix::sys::socket::setsockopt(
+            &socket,
+            nix::sys::socket::sockopt::RcvBuf,
+            &(8 * 1024 * 1024),
+        );
         info!(channel = %name, path = %socket_path.display(), "Bound UDS input datagram socket");
 
         Ok(Self {
             name,
             socket_path,
             socket,
+            pool_window: StagedPoolWindow::with_default_pool(),
+            last_timeout: None,
         })
     }
 
@@ -49,59 +62,62 @@ impl InputChannel for UdsInputChannel {
         &self.name
     }
 
-    fn receive(&mut self, buffer: &mut [u8], timeout: Option<Duration>) -> Result<usize, ChannelError> {
-        self.socket.set_read_timeout(timeout)?;
-        match self.socket.recv(buffer) {
-            Ok(bytes) => Ok(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
-                Err(ChannelError::Timeout)
-            }
-            Err(e) => Err(ChannelError::Io(e)),
-        }
-    }
-
     fn receive_batch(
         &mut self,
-        slots: &mut [proxy_core::slot::BufferSlot<'_>],
+        frames: &mut [IngressFrame],
         timeout: Option<Duration>,
     ) -> Result<usize, ChannelError> {
-        let max_count = slots.len();
-        if max_count == 0 {
+        if frames.is_empty() {
             return Ok(0);
         }
 
-        for slot in slots.iter_mut() {
-            slot.reset();
+        let batch_size = self.pool_window.prepare(frames.len());
+        if batch_size == 0 {
+            return Err(ChannelError::Timeout);
         }
 
-        // 1. Initial blocking receive for the first datagram with requested timeout
-        let first_read = self.receive(slots[0].buffer, timeout)?;
-        slots[0].size = first_read;
+        if self.last_timeout != Some(timeout) {
+            self.socket.set_read_timeout(timeout)?;
+            self.last_timeout = Some(timeout);
+        }
+
+        // 1. Initial receive respecting timeout for the first datagram (100% safe Rust)
+        let first_bytes = match self.socket.recv(self.pool_window.writable_mut(0)) {
+            Ok(bytes) => bytes,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                return Err(ChannelError::Timeout);
+            }
+            Err(e) => return Err(ChannelError::Io(e)),
+        };
+
+        let first_buf = self.pool_window.take_populated(0, first_bytes);
+        frames[0].assign_pooled(first_buf, PayloadFormat::Enveloped);
         let mut count = 1;
 
-        if max_count == 1 {
-            return Ok(1);
-        }
-
-        // 2. Speculative non-blocking drain for subsequent datagrams already in socket buffer
-        let _ = self.socket.set_nonblocking(true);
-        while count < max_count {
-            match self.socket.recv(slots[count].buffer) {
+        // 2. Speculative non-blocking drain via MSG_DONTWAIT (zero fcntl syscalls)
+        let fd = self.socket.as_raw_fd();
+        while count < batch_size {
+            match recv(fd, self.pool_window.writable_mut(count), MsgFlags::MSG_DONTWAIT) {
                 Ok(bytes) => {
-                    slots[count].size = bytes;
+                    let buf = self.pool_window.take_populated(count, bytes);
+                    frames[count].assign_pooled(buf, PayloadFormat::Enveloped);
                     count += 1;
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(nix::errno::Errno::EAGAIN) => {
                     break;
                 }
-                Err(e) => {
+                Err(errno) => {
+                    let e = std::io::Error::from_raw_os_error(errno as i32);
                     tracing::warn!(channel = %self.name, error = %e, received = count, "UDS non-blocking batch drain interrupted");
                     break;
                 }
             }
         }
-        let _ = self.socket.set_nonblocking(false);
 
+        self.pool_window.consume_first(count);
         Ok(count)
     }
 }
@@ -119,7 +135,6 @@ mod tests {
     use super::*;
     use crate::output::UdsOutputChannel;
     use proxy_core::channel::OutputChannel;
-    use proxy_core::slot::BufferSlot;
     use std::io::IoSlice;
 
     #[test]
@@ -137,14 +152,15 @@ mod tests {
         let tx = UdsOutputChannel::connect("out", &path).unwrap();
 
         tx.send(b"dgram1").unwrap();
-        tx.send_vectored(&[IoSlice::new(b"dgram"), IoSlice::new(b"2")]).unwrap();
+        tx.send_vectored(&[IoSlice::new(b"dgram"), IoSlice::new(b"2")])
+            .unwrap();
 
-        let mut b1 = [0u8; 64];
-        let mut b2 = [0u8; 64];
-        let mut slots = [BufferSlot::new(&mut b1), BufferSlot::new(&mut b2)];
-        let cnt = rx.receive_batch(&mut slots, Some(Duration::from_millis(200))).unwrap();
+        let mut frames = [IngressFrame::empty(), IngressFrame::empty()];
+        let cnt = rx
+            .receive_batch(&mut frames, Some(Duration::from_millis(200)))
+            .unwrap();
         assert_eq!(cnt, 2);
-        assert_eq!(slots[0].filled_bytes(), b"dgram1");
-        assert_eq!(slots[1].filled_bytes(), b"dgram2");
+        assert_eq!(frames[0].payload(), b"dgram1");
+        assert_eq!(frames[1].payload(), b"dgram2");
     }
 }

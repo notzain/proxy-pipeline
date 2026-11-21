@@ -1,11 +1,8 @@
-use super::dispatch::dispatch_received_batch;
+use super::dispatch::dispatch_frames;
 use super::ExecutionStrategy;
 use crate::channel::{ChannelError, InputChannel, OutputChannel};
-use crate::envelope::PayloadFormat;
+use crate::frame::IngressFrame;
 use crate::handler::Handler;
-use crate::lease::Lease;
-use crate::scratch::SyncScratch;
-use crate::slot::BufferSlot;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -48,7 +45,7 @@ impl ExecutionStrategy for DedicatedThreadStrategy {
         handler: Arc<dyn Handler>,
         running: Arc<AtomicBool>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        const BATCH_SIZE: usize = 32;
+        const BATCH_SIZE: usize = 64;
 
         if input_channels.is_empty() {
             let mut last_step = Instant::now();
@@ -78,29 +75,37 @@ impl ExecutionStrategy for DedicatedThreadStrategy {
             let mtx_ref = handler_mutex.clone();
 
             join_handles.push(thread::spawn(move || {
-                let mut scratch = SyncScratch::<BATCH_SIZE>::new();
+                let mut frames: [IngressFrame; BATCH_SIZE] =
+                    std::array::from_fn(|_| IngressFrame::empty());
                 let poll_timeout = Some(Duration::from_millis(10));
                 let mut last_step = Instant::now();
                 let mut invalid_envelope_count: u64 = 0;
-                let own_memory = channel.provides_own_memory();
 
                 while r.load(Ordering::Relaxed) {
-                    let dlq = reject_ref.as_deref();
-                    let mtx = mtx_ref.as_deref();
-                    scratch.with_slots(own_memory, |slots| {
-                        Self::poll_batch_and_dispatch(
-                            channel.as_mut(),
-                            slots,
-                            dlq,
-                            h.as_ref(),
-                            &mut invalid_envelope_count,
-                            poll_timeout,
-                            mtx,
-                        );
-                    });
+                    if channel.is_ingress_paused() {
+                        thread::sleep(Duration::from_millis(1));
+                    } else {
+                        match channel.receive_batch(&mut frames, poll_timeout) {
+                            Ok(n) if n > 0 => {
+                                let count = n.min(BATCH_SIZE);
+                                dispatch_frames(
+                                    h.as_ref(),
+                                    channel.name(),
+                                    &mut frames[..count],
+                                    reject_ref.as_deref(),
+                                    &mut invalid_envelope_count,
+                                    mtx_ref.as_deref(),
+                                );
+                            }
+                            Ok(_) | Err(ChannelError::Timeout) => {}
+                            Err(e) => {
+                                error!(channel = %channel.name(), error = %e, "Dedicated poller error");
+                            }
+                        }
+                    }
 
                     if channel_idx == 0 && last_step.elapsed() >= step_interval {
-                        if let Some(m) = mtx {
+                        if let Some(m) = mtx_ref.as_deref() {
                             let _guard = m.lock().unwrap();
                             h.step();
                         } else {
@@ -117,50 +122,5 @@ impl ExecutionStrategy for DedicatedThreadStrategy {
         }
 
         Ok(())
-    }
-}
-
-impl DedicatedThreadStrategy {
-    fn poll_batch_and_dispatch(
-        channel: &mut dyn InputChannel,
-        slots: &mut [BufferSlot<'_>],
-        reject_channel: Option<&dyn OutputChannel>,
-        handler: &dyn Handler,
-        invalid_envelope_count: &mut u64,
-        timeout: Option<Duration>,
-        handler_mutex: Option<&Mutex<()>>,
-    ) {
-        let batch_count = match channel.receive_batch(slots, timeout) {
-            Ok(n) if n > 0 => n,
-            Ok(_) | Err(ChannelError::Timeout) => return,
-            Err(e) => {
-                error!(channel = %channel.name(), error = %e, "Dedicated poller error");
-                return;
-            }
-        };
-
-        let mut leases: [Lease; 32] = std::array::from_fn(|_| Lease::empty());
-        let mut formats = [PayloadFormat::Enveloped; 32];
-        let mut raw_messages: [&[u8]; 32] = [&[]; 32];
-
-        let count = batch_count.min(32);
-        for i in 0..count {
-            leases[i] = std::mem::take(&mut slots[i].lease);
-            formats[i] = slots[i].format();
-        }
-        for i in 0..count {
-            raw_messages[i] = slots[i].filled_bytes();
-        }
-
-        dispatch_received_batch(
-            handler,
-            channel.name(),
-            &raw_messages[..count],
-            &formats[..count],
-            &mut leases[..count],
-            reject_channel,
-            invalid_envelope_count,
-            handler_mutex,
-        );
     }
 }

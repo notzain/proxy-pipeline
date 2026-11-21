@@ -17,6 +17,7 @@ pub struct ShmSyncBlock {
 pub struct ShmSyncBlock {
     mutex: libc::pthread_mutex_t,
     cond: libc::pthread_cond_t,
+    _cond_pad: [u8; 16],
     signal_seq: u32,
     _padding: [u8; 60],
 }
@@ -26,6 +27,8 @@ const _: () = assert!(std::mem::size_of::<ShmSyncBlock>() == 64);
 
 #[cfg(not(target_os = "linux"))]
 const _: () = assert!(std::mem::size_of::<ShmSyncBlock>() == 192);
+#[cfg(not(target_os = "linux"))]
+const _: () = assert!(std::mem::offset_of!(ShmSyncBlock, signal_seq) == 128);
 
 /// Cross-process kernel-bypass notifier and event waiter matching C++ `ShmSignaler`.
 pub struct ShmSignaler;

@@ -208,12 +208,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
-name = "oxml"
-version = "0.0.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "396a52ae51fc990e11a3333ec3ed6e218cfc9135595ff687e048d4643a48d1f1"
-
-[[package]]
 name = "perf-sink-handler"
 version = "0.1.0"
 dependencies = [
@@ -531,23 +525,12 @@ dependencies = [
 name = "xml-verification-handler"
 version = "0.1.0"
 dependencies = [
- "oxml",
  "proxy-core",
  "proxy-shm",
  "proxy-uds",
  "rayon",
  "tracing",
- "xmlschema",
  "zerocopy",
-]
-
-[[package]]
-name = "xmlschema"
-version = "0.0.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6484575f41d368f0b14ff14898915418ba6c977af90b10a030b20d2a7b71853c"
-dependencies = [
- "oxml",
 ]
 
 [[package]]

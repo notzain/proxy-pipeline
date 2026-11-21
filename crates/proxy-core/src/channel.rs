@@ -1,8 +1,10 @@
-use crate::envelope::MessageView;
-use crate::slot::BufferSlot;
+use crate::envelope::{EnvelopeHeader, MessageView};
+use crate::frame::IngressFrame;
+use crate::telemetry::now_epoch_ns;
 use std::io::IoSlice;
 use std::time::Duration;
 use thiserror::Error;
+use zerocopy::IntoBytes;
 
 #[derive(Error, Debug)]
 pub enum ChannelError {
@@ -34,48 +36,29 @@ impl ChannelSendStatus {
     }
 }
 
-/// Abstract input channel interface for receiving enveloped messages.
+/// Abstract input channel interface for receiving zero-copy `IngressFrame` batches.
+///
+/// Matches C++ `Backend::IInputChannel`.
 pub trait InputChannel: Send {
     /// Channel logical name.
     fn name(&self) -> &str;
 
-    /// Returns true if this channel supplies its own memory via leased zero-copy views
-    /// (`slot.assign_leased(...)`) and never writes into `slot.buffer` (e.g. SHM, Vendor SDK).
-    ///
-    /// Matches C++ `IInputChannel::providesOwnMemory()`.
-    fn provides_own_memory(&self) -> bool {
-        false
-    }
-
-    /// Attempts to receive a single message frame into `buffer` within `timeout`.
-    /// Returns the number of bytes read.
-    fn receive(&mut self, buffer: &mut [u8], timeout: Option<Duration>) -> Result<usize, ChannelError>;
-
-    /// Receives one message into a cohesive `BufferSlot`, attaching an ownership lease if required.
-    /// Default implementation delegates to `receive(slot.buffer)`.
-    fn receive_slot(&mut self, slot: &mut BufferSlot<'_>, timeout: Option<Duration>) -> Result<usize, ChannelError> {
-        let read = self.receive(slot.buffer, timeout)?;
-        slot.size = read;
-        Ok(read)
-    }
-
-    /// Ingress batching:
-    /// Drains a batch of incoming messages into pre-allocated destination buffer slots.
-    ///
-    /// Transports that do not require leases write directly into each `slot.buffer`,
-    /// set `slot.size`, and leave `slot.lease` inactive.
-    /// Transports with zero-copy or externally managed memory attach an active `Lease`
-    /// via `slot.assign_leased()` or set `slot.lease`.
+    /// Drains a batch of incoming messages into `IngressFrame` descriptors.
     fn receive_batch(
         &mut self,
-        slots: &mut [BufferSlot<'_>],
+        frames: &mut [IngressFrame],
+        timeout: Option<Duration>,
+    ) -> Result<usize, ChannelError>;
+
+    /// Convenience wrapper receiving a single `IngressFrame` via `receive_batch()`.
+    fn receive_frame(
+        &mut self,
+        frame: &mut IngressFrame,
         timeout: Option<Duration>,
     ) -> Result<usize, ChannelError> {
-        if slots.is_empty() {
-            return Ok(0);
-        }
-        let read = self.receive_slot(&mut slots[0], timeout)?;
-        Ok(if read > 0 { 1 } else { 0 })
+        frame.reset();
+        let count = self.receive_batch(std::slice::from_mut(frame), timeout)?;
+        Ok(if count > 0 { frame.len() } else { 0 })
     }
 
     /// Signals this input channel to pause message ingestion due to downstream backpressure.
@@ -112,14 +95,25 @@ pub trait OutputChannel: Send + Sync {
     /// wire message without requiring an intermediate allocation or memory copy.
     fn send_vectored(&self, bufs: &[IoSlice<'_>]) -> Result<usize, ChannelError>;
 
-    /// Sends a single `MessageView` (forwarding its wire frame if enveloped, or raw bytes).
+    /// Sends a single `MessageView` (forwarding its wire frame if enveloped, or framing raw payloads
+    /// with a zero-copy vectored header write).
     fn send_message(&self, message: &MessageView<'_>) -> Result<usize, ChannelError> {
-        self.send(message.frame())
+        match message {
+            MessageView::Enveloped(env) => self.send(env.frame()),
+            MessageView::Raw(payload) => {
+                let header = EnvelopeHeader::new(0, 0, payload.len() as u32, now_epoch_ns());
+                self.send_vectored(&[IoSlice::new(header.as_bytes()), IoSlice::new(payload)])
+            }
+        }
     }
 
     /// Sends a single `MessageView` with rich status feedback (`ChannelSendStatus`).
     fn send_message_with_status(&self, message: &MessageView<'_>) -> ChannelSendStatus {
-        self.send_with_status(message.frame())
+        match self.send_message(message) {
+            Ok(_) => ChannelSendStatus::Success,
+            Err(ChannelError::Timeout) => ChannelSendStatus::QueueFull,
+            Err(_) => ChannelSendStatus::FatalError,
+        }
     }
 
     /// Egress batching:

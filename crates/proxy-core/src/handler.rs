@@ -2,7 +2,8 @@ use crate::backend::Backend;
 use crate::channel::OutputChannel;
 use crate::config::Config;
 use crate::envelope::MessageView;
-use crate::lease::{Lease, Settlement};
+use crate::frame::IngressFrame;
+use crate::lease::Settlement;
 use crate::result::MessageResult;
 use crate::telemetry::{now_epoch_ns, Counter, Histogram, MetricsRegistry};
 use crate::traits::{HandlerProtocol, HandlerRole};
@@ -24,7 +25,6 @@ fn dlq_overflow_counter() -> &'static Arc<Counter> {
 /// Handlers must be `Send + Sync` to support concurrent dispatching across execution strategies.
 pub trait Handler: Send + Sync {
     /// Configure hook called during initialization with full backend access.
-    /// Matches `IHandler::configure()`. Handlers bind their own output channels here.
     fn on_configure(&mut self, _config: &Config, _backend: &Arc<dyn Backend>) -> Result<(), String> {
         Ok(())
     }
@@ -43,10 +43,6 @@ pub trait Handler: Send + Sync {
     fn on_message_received(&self, channel_name: &str, message: &MessageView<'_>) -> MessageResult;
 
     /// Invoked when a batch of messages arrives on an input channel.
-    ///
-    /// By default, processes messages sequentially to maximize instruction cache locality.
-    /// Subclasses can override this to implement domain-specific batching, vectorized SIMD
-    /// validation, or data-parallel multithreading (e.g. via `rayon::par_iter`).
     fn on_batch_received(
         &self,
         channel_name: &str,
@@ -59,54 +55,72 @@ pub trait Handler: Send + Sync {
         }
     }
 
-    /// Dispatches a received batch of messages to the handler, observes latency telemetry,
-    /// forwards dropped messages to `reject_channel` (DLQ), and settles all `leases`.
+    /// Dispatches a validated slice of `IngressFrame`s to `on_batch_received`, observes latency
+    /// telemetry, forwards dropped messages to `reject_channel` (DLQ), and settles every frame.
     ///
-    /// Matches `Core::Handler::IHandler::processBatch`.
-    fn process_batch(
+    /// Pure safe Rust: `MessageView<'_>` borrows directly from `frames` during `on_batch_received`,
+    /// then `frames` are settled in place once `on_batch_received` returns.
+    fn process_frames(
         &self,
         channel_name: &str,
-        messages: &[MessageView<'_>],
-        leases: &mut [Lease],
+        frames: &mut [IngressFrame],
+        valid_indices: &[usize],
         reject_channel: Option<&dyn OutputChannel>,
     ) {
-        if messages.is_empty() {
+        if valid_indices.is_empty() {
             return;
         }
 
-        let latency_hist = latency_histogram();
-        let now_ns = now_epoch_ns();
-        for msg in messages {
-            let ts_ns = msg.timestamp_ns();
-            if ts_ns > 0 && now_ns >= ts_ns {
-                let duration_us = (now_ns - ts_ns) as f64 / 1000.0;
-                latency_hist.observe(duration_us);
-            }
-        }
-
         const INIT_RESULT: MessageResult = MessageResult::Consumed;
+        let count = valid_indices.len();
+
         let mut stack_results = [INIT_RESULT; 64];
         let mut heap_results = Vec::new();
-        let results: &mut [MessageResult] = if messages.len() <= 64 {
-            &mut stack_results[..messages.len()]
+        let results: &mut [MessageResult] = if count <= 64 {
+            &mut stack_results[..count]
         } else {
-            heap_results.resize(messages.len(), MessageResult::Consumed);
+            heap_results.resize(count, MessageResult::Consumed);
             &mut heap_results
         };
 
-        self.on_batch_received(channel_name, messages, results);
+        {
+            let mut stack_views = [MessageView::Raw(&[]); 64];
+            let mut heap_views = Vec::new();
+            let views: &mut [MessageView<'_>] = if count <= 64 {
+                &mut stack_views[..count]
+            } else {
+                heap_views.resize(count, MessageView::Raw(&[]));
+                &mut heap_views
+            };
 
-        let settle_count = leases.len().min(messages.len());
-        for i in 0..messages.len() {
-            match &results[i] {
+            let latency_hist = latency_histogram();
+            let now_ns = now_epoch_ns();
+            for (k, &idx) in valid_indices.iter().enumerate() {
+                let view = frames[idx]
+                    .resolve_message_view()
+                    .expect("validated frame must parse");
+                let ts_ns = view.timestamp_ns();
+                if ts_ns > 0 && now_ns >= ts_ns {
+                    latency_hist.observe((now_ns - ts_ns) as f64 / 1000.0);
+                }
+                views[k] = view;
+            }
+
+            self.on_batch_received(channel_name, views, results);
+        }
+
+        for (k, &idx) in valid_indices.iter().enumerate() {
+            match &results[k] {
                 MessageResult::Forwarded { .. } | MessageResult::Consumed => {
-                    if i < settle_count {
-                        leases[i].settle(Settlement::Ack);
-                    }
+                    frames[idx].settle(Settlement::Ack);
                 }
                 MessageResult::Dropped(err) => {
                     if let Some(dlq) = reject_channel {
-                        if let Err(e) = dlq.send(messages[i].frame()) {
+                        let frame_bytes = frames[idx]
+                            .resolve_message_view()
+                            .map(|v| v.frame())
+                            .unwrap_or_else(|_| frames[idx].payload());
+                        if let Err(e) = dlq.send(frame_bytes) {
                             dlq_overflow_counter().increment();
                             warn!(
                                 reject_channel = %dlq.name(),
@@ -115,9 +129,7 @@ pub trait Handler: Send + Sync {
                             );
                         }
                     }
-                    if i < settle_count {
-                        leases[i].settle(Settlement::Reject);
-                    }
+                    frames[idx].settle(Settlement::Reject);
                     debug!(
                         channel = %channel_name,
                         error = %err,
