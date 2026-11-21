@@ -78,7 +78,7 @@ void IHandler::processBatch(
         }
     }
 
-    Common::Memory::SmallSpanBuffer<::Backend::MessageResult, 64> resultsBuffer(messages.size());
+    Common::Memory::SmallSpanBuffer<::Backend::MessageResult, 128> resultsBuffer(messages.size());
     auto resultsSpan = resultsBuffer.span(messages.size());
     const auto settleCount = std::min(leases.size(), messages.size());
     onBatchReceived(channelName, messages, resultsSpan);
@@ -143,7 +143,7 @@ void IHandler::forwardSelectedBatchTo(
     }
 
     const std::size_t count = selectedIndices.size();
-    Common::Memory::SmallSpanBuffer<::Backend::MessageView, 64> selectedMessages(count);
+    Common::Memory::SmallSpanBuffer<::Backend::MessageView, 128> selectedMessages(count);
     for (std::size_t k = 0; k < count; ++k) {
         selectedMessages[k] = messages[selectedIndices[k]];
     }

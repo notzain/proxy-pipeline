@@ -22,13 +22,15 @@ SimInputChannel::SimInputChannel(
     std::string socketPath,
     std::string eventHost,
     int eventPort,
-    std::string handlerName)
+    std::string handlerName,
+    std::shared_ptr<Common::Memory::BufferPool> pool)
     : ::Backend::IInputChannel(channelName)
     , m_channelName(std::move(channelName))
     , m_socketPath(std::move(socketPath))
     , m_eventHost(std::move(eventHost))
     , m_eventPort(eventPort)
     , m_handlerName(std::move(handlerName))
+    , m_poolWindow(std::move(pool))
 {
     m_eventFd = ::socket(AF_INET, SOCK_DGRAM, 0);
 
@@ -122,37 +124,43 @@ void SimInputChannel::emitEvent(Common::Compat::span<const std::byte> payload, s
     ::sendto(m_eventFd, json.data(), json.size(), 0, reinterpret_cast<sockaddr*>(&dest), sizeof(dest));
 }
 
-BytesResult SimInputChannel::receiveSlot(::Backend::BufferSlot& slot, Timeout timeout)
+BytesResult SimInputChannel::receiveFrame(::Backend::IngressFrame& frame, Timeout timeout)
 {
-    slot.size = 0;
-    BatchResult result = receiveBatch(Common::Compat::span<::Backend::BufferSlot>(&slot, 1), timeout);
+    frame.reset();
+    BatchResult result = receiveBatch(Common::Compat::span<::Backend::IngressFrame>(&frame, 1), timeout);
     if (!result.isOk()) {
         return BytesResult::err(result.unwrapErr().cause);
     }
-    return BytesResult::ok(slot.size);
+    return BytesResult::ok(frame.size());
 }
 
 BatchResult SimInputChannel::receiveBatch(
-    Common::Compat::span<::Backend::BufferSlot> slots,
+    Common::Compat::span<::Backend::IngressFrame> frames,
     Timeout timeout)
 {
-    if (slots.empty() || m_serverFd < 0) {
-        return slots.empty()
+    if (frames.empty() || m_serverFd < 0) {
+        return frames.empty()
             ? BatchResult::err({ 0, Common::Net::ReceiveFailure { std::make_error_code(std::errc::invalid_argument) } })
             : BatchResult::err({ 0, Common::Net::ReceiveClosed { } });
     }
 
-    for (auto& slot : slots) {
-        slot.size = 0;
+    for (auto& frame : frames) {
+        frame.reset();
+    }
+
+    const std::size_t batchSize = m_poolWindow.prepare(frames.size());
+    if (batchSize == 0) {
+        return BatchResult::err({ 0, Common::Net::ReceiveTimeout { } });
     }
 
     std::size_t count = 0;
+    std::size_t validCount = 0;
     bool truncated = false;
     auto start = std::chrono::steady_clock::now();
 
-    while (count < slots.size()) {
-        const auto receiveBuffer = slots[count].buffer.first(
-            std::min(slots[count].buffer.size(), ::Backend::MaxEnvelopeFrameBytes));
+    while (count < batchSize) {
+        const auto receiveBuffer = m_poolWindow[validCount].writable.first(
+            std::min(m_poolWindow[validCount].writable.size(), ::Backend::MaxEnvelopeFrameBytes));
         iovec iov { receiveBuffer.data(), receiveBuffer.size() };
         msghdr msg { };
         msg.msg_iov = &iov;
@@ -163,17 +171,24 @@ BatchResult SimInputChannel::receiveBatch(
             const bool tooLarge = (msg.msg_flags & MSG_TRUNC) != 0
                 || static_cast<std::size_t>(n) > receiveBuffer.size()
                 || static_cast<std::size_t>(n) > ::Backend::MaxEnvelopeFrameBytes;
-            slots[count].size = tooLarge ? 0 : static_cast<std::size_t>(n);
             if (tooLarge) {
+                frames[count].reset();
                 truncated = true;
             } else {
-                emitEvent(slots[count].filledSpan(), "channel_received");
+                const auto msgBytes = static_cast<std::size_t>(n);
+                frames[count].assign(
+                    receiveBuffer.subspan(0, msgBytes),
+                    std::move(m_poolWindow[validCount].lease),
+                    ::Backend::PayloadFormat::Enveloped);
+                ++validCount;
+                emitEvent(frames[count].payload(), "channel_received");
             }
             count++;
             continue;
         }
 
         if (errno != EAGAIN && errno != EWOULDBLOCK) {
+            m_poolWindow.consumeFirst(validCount);
             if (errno == EBADF || errno == ENOTSOCK) {
                 return BatchResult::err({ count, Common::Net::ReceiveClosed { } });
             }
@@ -191,6 +206,8 @@ BatchResult SimInputChannel::receiveBatch(
 
         std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
+
+    m_poolWindow.consumeFirst(validCount);
 
     return count > 0
         ? (truncated

@@ -49,34 +49,30 @@ public:
         }
     }
 
-    BytesResult receiveSlot(::Backend::BufferSlot& slot, Timeout) override
+    BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout) override
     {
-        slot.size = 0;
+        frame.reset();
         std::lock_guard lock(m_mutex);
         if (m_index < m_messages.size()) {
             const auto& msg = m_messages[m_index++];
-            const auto bytesToCopy = std::min(slot.buffer.size(), msg.size());
-            std::memcpy(slot.buffer.data(), msg.data(), bytesToCopy);
-            slot.size = bytesToCopy;
-            return BytesResult::ok(bytesToCopy);
+            frame.assign(Common::Compat::span<const std::byte>(reinterpret_cast<const std::byte*>(msg.data()), msg.size()));
+            return BytesResult::ok(msg.size());
         }
         return BytesResult::err(Common::Net::ReceiveTimeout { });
     }
 
     BatchResult receiveBatch(
-        Common::Compat::span<::Backend::BufferSlot> slots,
+        Common::Compat::span<::Backend::IngressFrame> frames,
         Timeout) override
     {
         std::lock_guard lock(m_mutex);
-        if (slots.empty()) {
+        if (frames.empty()) {
             return BatchResult::err({ 0, Common::Net::ReceiveFailure { std::make_error_code(std::errc::invalid_argument) } });
         }
         std::size_t count = 0;
-        while (count < slots.size() && m_index < m_messages.size()) {
+        while (count < frames.size() && m_index < m_messages.size()) {
             const auto& msg = m_messages[m_index++];
-            const auto bytesToCopy = std::min(slots[count].buffer.size(), msg.size());
-            std::memcpy(slots[count].buffer.data(), msg.data(), bytesToCopy);
-            slots[count].size = bytesToCopy;
+            frames[count].assign(Common::Compat::span<const std::byte>(reinterpret_cast<const std::byte*>(msg.data()), msg.size()));
             ++count;
         }
         return count > 0
@@ -97,9 +93,9 @@ public:
     {
     }
 
-    BytesResult receiveSlot(::Backend::BufferSlot& slot, Timeout) override
+    BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout) override
     {
-        slot.size = 0;
+        frame.reset();
         return BytesResult::err(m_error);
     }
 
@@ -109,19 +105,19 @@ private:
 
 class PartialFailureInputChannel : public Backend::IInputChannel {
 public:
-    BytesResult receiveSlot(::Backend::BufferSlot& slot, Timeout) override
+    BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout) override
     {
         if (m_received) {
-            slot.size = 0;
+            frame.reset();
             return BytesResult::err(Common::Net::ReceiveFailure { std::make_error_code(std::errc::io_error) });
         }
-        slot.buffer[0] = std::byte { 0x2a };
-        slot.size = 1;
+        frame.assign(Common::Compat::span<const std::byte>(&m_byte, 1));
         m_received = true;
         return BytesResult::ok(1);
     }
 
 private:
+    std::byte m_byte { 0x2a };
     bool m_received { false };
 };
 
@@ -134,14 +130,14 @@ public:
     }
 
     BatchResult receiveBatch(
-        Common::Compat::span<::Backend::BufferSlot> slots,
+        Common::Compat::span<::Backend::IngressFrame> frames,
         Timeout timeout) override
     {
         if (!m_waited) {
             m_waited = true;
             m_stepStarted.wait();
         }
-        return MockInputChannel::receiveBatch(slots, timeout);
+        return MockInputChannel::receiveBatch(frames, timeout);
     }
 
 private:
@@ -160,20 +156,20 @@ TEST_CASE("Input channel receive results distinguish data, timeout, closure, and
     REQUIRE_FALSE(failedResult.isOk());
     CHECK(failedResult.unwrapErr() == "failure");
 
-    ::Backend::BufferSlot slot { buffer, 0 };
+    ::Backend::IngressFrame frame { };
 
     StatusInputChannel timeoutChannel(Common::Net::ReceiveTimeout { });
-    auto timeout = timeoutChannel.receiveSlot(slot, std::chrono::milliseconds(0));
+    auto timeout = timeoutChannel.receiveFrame(frame, std::chrono::milliseconds(0));
     REQUIRE_FALSE(timeout.isOk());
     CHECK(timeout.unwrapErr().is<Common::Net::ReceiveTimeout>());
 
     StatusInputChannel closedChannel(Common::Net::ReceiveClosed { });
-    auto closed = closedChannel.receiveSlot(slot, std::chrono::milliseconds(0));
+    auto closed = closedChannel.receiveFrame(frame, std::chrono::milliseconds(0));
     REQUIRE_FALSE(closed.isOk());
     CHECK(closed.unwrapErr().is<Common::Net::ReceiveClosed>());
 
     StatusInputChannel errorChannel(Common::Net::ReceiveFailure { std::make_error_code(std::errc::permission_denied) });
-    auto error = errorChannel.receiveSlot(slot, std::chrono::milliseconds(0));
+    auto error = errorChannel.receiveFrame(frame, std::chrono::milliseconds(0));
     REQUIRE_FALSE(error.isOk());
     const auto* receiveFailure = std::get_if<Common::Net::ReceiveFailure>(&error.unwrapErr());
     REQUIRE(receiveFailure != nullptr);
@@ -185,10 +181,10 @@ TEST_CASE("Input channel receive results distinguish data, timeout, closure, and
     REQUIRE_FALSE(closedPoller.isOk());
     CHECK(closedPoller.unwrapErr().is<Common::Net::ReceiveClosed>());
 
-    auto batchTimeout = timeoutChannel.receiveBatch(Common::Compat::span<::Backend::BufferSlot>(&slot, 1), std::chrono::milliseconds(0));
+    auto batchTimeout = timeoutChannel.receiveBatch(Common::Compat::span<::Backend::IngressFrame>(&frame, 1), std::chrono::milliseconds(0));
     REQUIRE_FALSE(batchTimeout.isOk());
     CHECK(batchTimeout.unwrapErr().cause.is<Common::Net::ReceiveTimeout>());
-    auto batchError = errorChannel.receiveBatch(Common::Compat::span<::Backend::BufferSlot>(&slot, 1), std::chrono::milliseconds(0));
+    auto batchError = errorChannel.receiveBatch(Common::Compat::span<::Backend::IngressFrame>(&frame, 1), std::chrono::milliseconds(0));
     REQUIRE_FALSE(batchError.isOk());
     const auto* batchReceiveFailure = std::get_if<Common::Net::ReceiveFailure>(&batchError.unwrapErr().cause);
     REQUIRE(batchReceiveFailure != nullptr);
@@ -196,17 +192,14 @@ TEST_CASE("Input channel receive results distinguish data, timeout, closure, and
     CHECK(batchError.unwrapErr().cause.message() == std::make_error_code(std::errc::permission_denied).message());
 
     PartialFailureInputChannel partialFailure;
-    std::array<::Backend::BufferSlot, 2> slots {
-        ::Backend::BufferSlot { buffer, 0 },
-        ::Backend::BufferSlot { buffer, 0 },
-    };
-    auto partialResult = partialFailure.receiveBatch(slots, std::chrono::milliseconds(0));
+    std::array<::Backend::IngressFrame, 2> frames { };
+    auto partialResult = partialFailure.receiveBatch(frames, std::chrono::milliseconds(0));
     REQUIRE_FALSE(partialResult.isOk());
     CHECK(partialResult.unwrapErr().receivedCount == 1);
     const auto* partialReceiveFailure = std::get_if<Common::Net::ReceiveFailure>(&partialResult.unwrapErr().cause);
     REQUIRE(partialReceiveFailure != nullptr);
     CHECK(partialReceiveFailure->code == std::make_error_code(std::errc::io_error));
-    CHECK(slots[0].size == 1);
+    CHECK(frames[0].size() == 1);
 }
 
 class MockOutputChannel : public Backend::IOutputChannel {
@@ -797,19 +790,18 @@ TEST_CASE("UDS Input and Output channels send and receive messages", "[channel][
     std::string testMsg = "Hello UDS IPC!";
     Common::Memory::ByteView sendSpan(testMsg);
 
-    std::array<std::byte, 128> recvBuf { };
-    ::Backend::BufferSlot recvSlot { recvBuf, 0 };
-    auto timeoutResult = inChannel.receiveSlot(recvSlot, std::chrono::milliseconds(0));
+    ::Backend::IngressFrame recvFrame { };
+    auto timeoutResult = inChannel.receiveFrame(recvFrame, std::chrono::milliseconds(0));
     REQUIRE_FALSE(timeoutResult.isOk());
     CHECK(timeoutResult.unwrapErr().is<Common::Net::ReceiveTimeout>());
 
     REQUIRE(outChannel.send(sendSpan));
 
-    auto result = inChannel.receiveSlot(recvSlot, std::chrono::milliseconds(500));
+    auto result = inChannel.receiveFrame(recvFrame, std::chrono::milliseconds(500));
     REQUIRE(result.isOk());
     REQUIRE(result.unwrap() == testMsg.size());
 
-    std::string receivedStr(reinterpret_cast<const char*>(recvBuf.data()), recvSlot.size);
+    std::string receivedStr(reinterpret_cast<const char*>(recvFrame.payload().data()), recvFrame.size());
     CHECK(receivedStr == testMsg);
 }
 
@@ -827,21 +819,17 @@ TEST_CASE("UDS Input channel drains multiple packets via receiveBatch", "[channe
         REQUIRE(outChannel.send(Common::Memory::ByteView(msg)));
     }
 
-    std::array<std::array<std::byte, 256>, numMessages> buffers;
-    std::array<::Backend::BufferSlot, numMessages> slots;
-    for (std::size_t i = 0; i < numMessages; ++i) {
-        slots[i] = ::Backend::BufferSlot { Common::Memory::MutableByteView(buffers[i]), 0 };
-    }
+    std::array<::Backend::IngressFrame, numMessages> frames;
 
     auto result = inChannel.receiveBatch(
-        slots,
+        frames,
         std::chrono::milliseconds(500));
 
     REQUIRE(result.isOk());
     REQUIRE(result.unwrap() == numMessages);
     for (std::size_t i = 0; i < numMessages; ++i) {
-        REQUIRE(slots[i].size == sentMessages[i].size());
-        std::string receivedStr(reinterpret_cast<const char*>(buffers[i].data()), slots[i].size);
+        REQUIRE(frames[i].size() == sentMessages[i].size());
+        std::string receivedStr(reinterpret_cast<const char*>(frames[i].payload().data()), frames[i].size());
         CHECK(receivedStr == sentMessages[i]);
     }
 }
@@ -962,20 +950,16 @@ TEST_CASE("Output channels send multiple messages via vectorized sendBatch", "[c
         Common::Compat::span<const Common::Compat::span<const std::byte>>(messageSpans.data(), messageSpans.size()));
     REQUIRE(sent == messages.size());
 
-    std::array<std::array<std::byte, 64>, 4> recvBuffers;
-    std::array<::Backend::BufferSlot, 4> slots;
-    for (std::size_t i = 0; i < 4; ++i) {
-        slots[i] = ::Backend::BufferSlot { Common::Memory::MutableByteView(recvBuffers[i]), 0 };
-    }
+    std::array<::Backend::IngressFrame, 4> frames;
 
     auto result = inChannel.receiveBatch(
-        slots,
+        frames,
         std::chrono::milliseconds(500));
 
     REQUIRE(result.isOk());
     REQUIRE(result.unwrap() == messages.size());
     for (std::size_t i = 0; i < messages.size(); ++i) {
-        std::string recStr(reinterpret_cast<const char*>(recvBuffers[i].data()), slots[i].size);
+        std::string recStr(reinterpret_cast<const char*>(frames[i].payload().data()), frames[i].size());
         CHECK(recStr == messages[i]);
     }
 }

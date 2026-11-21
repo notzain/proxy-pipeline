@@ -364,15 +364,9 @@ std::size_t ShmRingBuffer::popInto(Common::Compat::span<std::byte> destination, 
     return length;
 }
 
-std::size_t ShmRingBuffer::popSlot(::Backend::BufferSlot& slot, bool* wasFull)
+std::size_t ShmRingBuffer::popFrame(::Backend::IngressFrame& frame, bool* wasFull)
 {
-    if (!slot.wantsLease()) {
-        const std::size_t n = popInto(slot.buffer, wasFull);
-        slot.size = n;
-        return n;
-    }
-
-    slot.reset();
+    frame.reset();
     std::uint64_t pos = 0;
     std::size_t slotIdx = 0;
     bool slotWasFull = false;
@@ -394,22 +388,22 @@ std::size_t ShmRingBuffer::popSlot(::Backend::BufferSlot& slot, bool* wasFull)
         reinterpret_cast<const std::byte*>(shmSlot->payload),
         length);
     ::Backend::SettlementToken token(&slotLease, &ShmSlotLease::settle);
-    slot.assignLeased(payloadView, ::Backend::Lease(std::move(token)), ::Backend::PayloadFormat::Enveloped);
+    frame.assign(payloadView, ::Backend::Lease(std::move(token)), ::Backend::PayloadFormat::Enveloped);
     return length;
 }
 
 std::size_t ShmRingBuffer::popBatch(
-    Common::Compat::span<::Backend::BufferSlot> slots,
+    Common::Compat::span<::Backend::IngressFrame> frames,
     bool* wasFull)
 {
-    if (!isValid() || slots.empty()) {
+    if (!isValid() || frames.empty()) {
         return 0;
     }
 
     std::size_t count = 0;
-    for (auto& slot : slots) {
+    for (auto& frame : frames) {
         bool slotWasFull = false;
-        const std::size_t n = popSlot(slot, &slotWasFull);
+        const std::size_t n = popFrame(frame, &slotWasFull);
         if (n == 0) {
             break;
         }

@@ -41,16 +41,11 @@ std::size_t VendorInputChannel::capacity() const noexcept
     return m_relayPool.capacity();
 }
 
-bool VendorInputChannel::providesOwnMemory() const noexcept
-{
-    return true;
-}
-
-Common::Net::BytesResult VendorInputChannel::receiveSlot(
-    ::Backend::BufferSlot& slot,
+Common::Net::BytesResult VendorInputChannel::receiveFrame(
+    ::Backend::IngressFrame& frame,
     Timeout timeout)
 {
-    slot.reset();
+    frame.reset();
 
     if (!m_receiver) {
         return Common::Net::BytesResult::err(Common::Net::ReceiveClosed { });
@@ -102,8 +97,8 @@ Common::Net::BytesResult VendorInputChannel::receiveSlot(
         &VendorRelayNode::settle,
         &VendorRelayNode::recycle);
 
-    slot.assignLeased(view, ::Backend::Lease(std::move(token)));
-    return Common::Net::BytesResult::ok(slot.size);
+    frame.assign(view, ::Backend::Lease(std::move(token)), ::Backend::PayloadFormat::Raw);
+    return Common::Net::BytesResult::ok(frame.size());
 }
 
 } // namespace Backend::Vendor

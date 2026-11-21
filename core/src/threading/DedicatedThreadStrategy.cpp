@@ -1,8 +1,10 @@
 #include "core/threading/DedicatedThreadStrategy.hpp"
-#include "IngressBatchScratch.hpp"
 #include "MessageDispatcher.hpp"
+#include "backend/message/IngressFrame.hpp"
+#include "common/compat/Span.hpp"
 #include "core/handler/IHandler.hpp"
 #include "log/Log.hpp"
+#include <array>
 #include <chrono>
 
 namespace Core::Threading {
@@ -31,8 +33,7 @@ void DedicatedThreadStrategy::start(Handler::IHandler& handler)
         m_workerThreads.emplace_back([this, &handler, channelName = channel.name(), channelPtr, channelTimeout](Common::Compat::stop_token stoken) {
             PROXY_LOG_DEBUG("Poller thread started for channel '{channel}'", channelName);
 
-            // Thread-private 32-slot scratch buffer; never allocated if this channel provides its own memory.
-            Detail::IngressBatchScratch<32> scratch;
+            std::array<::Backend::IngressFrame, 128> frames;
             std::size_t invalidEnvelopeCount = 0;
 
             while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {
@@ -40,16 +41,14 @@ void DedicatedThreadStrategy::start(Handler::IHandler& handler)
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     continue;
                 }
-                // Synchronous dispatch: handler consumes the batch on this thread before the next poll.
-                auto slots = scratch.prepareSync(*channelPtr);
-                auto result = channelPtr->receiveBatch(slots, channelTimeout);
+                auto result = channelPtr->receiveBatch(frames, channelTimeout);
 
                 const std::size_t batchCount = result.isOk() ? result.unwrap() : result.unwrapErr().receivedCount;
                 if (batchCount > 0) {
-                    Detail::dispatchReceivedSlots(
+                    Detail::dispatchFrames(
                         handler,
                         channelName,
-                        slots.subspan(0, batchCount),
+                        Common::Compat::span<const ::Backend::IngressFrame>(frames.data(), batchCount),
                         invalidEnvelopeCount,
                         m_serializeHandlerAccess ? &m_handlerMutex : nullptr);
                 }

@@ -49,19 +49,18 @@ public:
         return messages.size();
     }
 
-    Common::Net::BytesResult receiveSlot(::Backend::BufferSlot& slot, Timeout timeout) override
+    Common::Net::BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout timeout) override
     {
+        frame.reset();
         auto start = std::chrono::steady_clock::now();
         while (true) {
             {
                 std::lock_guard lock(m_mutex);
                 if (!m_queue.empty()) {
-                    auto item = std::move(m_queue.front());
+                    m_activeItem = std::move(m_queue.front());
                     m_queue.erase(m_queue.begin());
-                    std::size_t count = std::min(slot.buffer.size(), item.size());
-                    std::memcpy(slot.buffer.data(), item.data(), count);
-                    slot.size = count;
-                    return Common::Net::BytesResult::ok(count);
+                    frame.assign(Common::Compat::span<const std::byte>(m_activeItem.data(), m_activeItem.size()));
+                    return Common::Net::BytesResult::ok(m_activeItem.size());
                 }
             }
             if (std::chrono::steady_clock::now() - start >= timeout) {
@@ -72,11 +71,11 @@ public:
         return Common::Net::BytesResult::err(Common::Net::ReceiveTimeout { });
     }
 
-    Common::Net::BatchResult receiveBatch(Common::Compat::span<::Backend::BufferSlot> slots, Timeout timeout) override
+    Common::Net::BatchResult receiveBatch(Common::Compat::span<::Backend::IngressFrame> frames, Timeout timeout) override
     {
         std::size_t count = 0;
-        for (auto& slot : slots) {
-            auto res = receiveSlot(slot, count == 0 ? timeout : Timeout::zero());
+        for (auto& frame : frames) {
+            auto res = receiveFrame(frame, count == 0 ? timeout : Timeout::zero());
             if (res.isErr()) {
                 break;
             }
@@ -89,6 +88,7 @@ public:
 private:
     std::mutex m_mutex;
     std::vector<std::vector<std::byte>> m_queue;
+    std::vector<std::byte> m_activeItem;
 };
 
 class QueueInputProxy : public ::Backend::IInputChannel {
@@ -99,14 +99,14 @@ public:
     {
     }
 
-    Common::Net::BytesResult receiveSlot(::Backend::BufferSlot& slot, Timeout timeout) override
+    Common::Net::BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout timeout) override
     {
-        return m_bus->receiveSlot(slot, timeout);
+        return m_bus->receiveFrame(frame, timeout);
     }
 
-    Common::Net::BatchResult receiveBatch(Common::Compat::span<::Backend::BufferSlot> slots, Timeout timeout) override
+    Common::Net::BatchResult receiveBatch(Common::Compat::span<::Backend::IngressFrame> frames, Timeout timeout) override
     {
-        return m_bus->receiveBatch(slots, timeout);
+        return m_bus->receiveBatch(frames, timeout);
     }
 
 private:
@@ -231,16 +231,14 @@ TEST_CASE("Transparent TCP Gateway: End-to-End Client -> Ingress -> Pipeline -> 
     REQUIRE(clientSent);
 
     // 6. Receive on Downstream Listener
-    std::vector<std::byte> listenerRxBuf(2048);
-    Backend::BufferSlot listenerSlot;
-    listenerSlot.buffer = Common::Compat::span<std::byte>(listenerRxBuf.data(), listenerRxBuf.size());
+    Backend::IngressFrame listenerFrame;
 
-    auto rxRes = downstreamListener.receiveSlot(listenerSlot, 1500ms);
+    auto rxRes = downstreamListener.receiveFrame(listenerFrame, 1500ms);
     REQUIRE(rxRes.isOk());
 
     // 7. Verify transparency & indistinguishability:
     // Downstream listener extracts exactly the original payload without any Proxy internal headers leaking!
-    auto listenerMsgView = Backend::MessageView::from(Common::Compat::span<const std::byte>(listenerSlot.buffer.data(), listenerSlot.size));
+    auto listenerMsgView = Backend::MessageView::from(listenerFrame.payload());
     REQUIRE(listenerMsgView.has_value());
 
     std::string receivedByListener(

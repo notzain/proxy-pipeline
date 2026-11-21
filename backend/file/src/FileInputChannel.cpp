@@ -10,22 +10,27 @@
 
 namespace Proxy::Backend::File {
 
-FileInputChannel::FileInputChannel(std::string name, std::filesystem::path watchDir)
+FileInputChannel::FileInputChannel(
+    std::string name,
+    std::filesystem::path watchDir,
+    std::shared_ptr<Common::Memory::BufferPool> pool)
     : ::Backend::IInputChannel(std::move(name))
     , m_watchDir(std::move(watchDir))
+    , m_poolWindow(std::move(pool))
 {
     std::error_code ec;
     std::filesystem::create_directories(m_watchDir, ec);
     PROXY_LOG_INFO("Watching directory: '{directory}'", m_watchDir.string());
 }
 
-BytesResult FileInputChannel::receiveSlot(::Backend::BufferSlot& slot, Timeout timeout)
+BytesResult FileInputChannel::receiveFrame(::Backend::IngressFrame& frame, Timeout timeout)
 {
-    slot.size = 0;
-    const auto destination = slot.buffer;
-    if (destination.empty()) {
-        return BytesResult::err(Common::Net::ReceiveFailure { std::make_error_code(std::errc::invalid_argument) });
+    frame.reset();
+    if (m_poolWindow.prepare(1) == 0) {
+        return BytesResult::err(Common::Net::ReceiveTimeout { });
     }
+    auto& staged = m_poolWindow[0];
+    const auto destination = staged.writable;
 
     const auto startTime = std::chrono::steady_clock::now();
 
@@ -85,7 +90,8 @@ BytesResult FileInputChannel::receiveSlot(::Backend::BufferSlot& slot, Timeout t
                 PROXY_LOG_DEBUG("Read and deleted processed file '{filePath}'", filePath.string());
             }
 
-            slot.size = bytesToRead;
+            frame.assign(destination.subspan(0, bytesToRead), std::move(staged.lease), ::Backend::PayloadFormat::Enveloped);
+            m_poolWindow.consumeFirst(1);
             return BytesResult::ok(bytesToRead);
         }
         if (ec) {

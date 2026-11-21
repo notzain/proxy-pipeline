@@ -1,10 +1,8 @@
 #include "core/threading/ThreadPoolStrategy.hpp"
-#include "IngressBatchScratch.hpp"
 #include "MessageDispatcher.hpp"
 #include "backend/IBackend.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/compat/Span.hpp"
-#include "common/memory/ByteView.hpp"
 #include "core/handler/IHandler.hpp"
 #include "core/telemetry/MetricsRegistry.hpp"
 #include "log/Log.hpp"
@@ -20,19 +18,11 @@ namespace {
 
     std::size_t computeFlowWorkerIndex(
         std::size_t channelIdx,
-        Common::Compat::span<const std::byte> rawPacket,
-        ::Backend::PayloadFormat format,
-        std::size_t numWorkers,
-        std::optional<::Backend::MessageView>* outParsedView = nullptr) noexcept
+        const ::Backend::IngressFrame& frame,
+        std::size_t numWorkers) noexcept
     {
-        if (outParsedView) {
-            outParsedView->reset();
-        }
-        if (format == ::Backend::PayloadFormat::Enveloped) {
-            if (const auto optView = Backend::MessageView::from(rawPacket)) {
-                if (outParsedView) {
-                    *outParsedView = *optView;
-                }
+        if (frame.format() == ::Backend::PayloadFormat::Enveloped) {
+            if (const auto optView = frame.resolveMessageView()) {
                 if (numWorkers <= 1) {
                     return 0;
                 }
@@ -55,58 +45,56 @@ namespace {
     }
 
     /**
-     * @brief Drains tasks from an SPSC worker queue, grouping by channel for batched handler invocation.
+     * @brief Drains frames from a worker queue, grouping by channel for batched handler invocation.
      */
-    void drainWorkerTasks(
+    void drainWorkerFrames(
         Handler::IHandler& handler,
-        Common::Compat::span<const MessageTask> tasks,
+        Common::Compat::span<const std::string> channelNames,
+        Common::Compat::span<const ::Backend::IngressFrame> frames,
         std::size_t& invalidEnvelopeCount,
         std::mutex* handlerMutex)
     {
-        const std::size_t drainCount = tasks.size();
+        const std::size_t drainCount = frames.size();
         std::size_t batchStart = 0;
 
-        // Group consecutive tasks from the same input channel so IHandler::processBatch() runs vectorized.
+        // Group consecutive frames from the same input channel so IHandler::processBatch() runs vectorized.
         while (batchStart < drainCount) {
-            std::string_view chName = tasks[batchStart].channelName();
+            const std::uint16_t chIdx = frames[batchStart].channelIndex();
             std::size_t batchEnd = batchStart + 1;
-            while (batchEnd < drainCount && tasks[batchEnd].channelName() == chName) {
+            while (batchEnd < drainCount && frames[batchEnd].channelIndex() == chIdx) {
                 ++batchEnd;
             }
-            Detail::dispatchReceivedTasks(
+            const std::string_view chName = (chIdx < channelNames.size())
+                ? std::string_view(channelNames[chIdx])
+                : std::string_view { };
+            Detail::dispatchFrames(
                 handler,
                 chName,
-                tasks.subspan(batchStart, batchEnd - batchStart),
+                frames.subspan(batchStart, batchEnd - batchStart),
                 invalidEnvelopeCount,
                 handlerMutex);
             batchStart = batchEnd;
         }
     }
 
-    using QueueType = Common::Queue::SpscQueue<MessageTask, 1024>;
-    using SharedQueueType = Common::Queue::MpmcQueue<MessageTask, 4096>;
+    using QueueType = Common::Queue::SpscQueue<::Backend::IngressFrame, 1024>;
+    using SharedQueueType = Common::Queue::MpmcQueue<::Backend::IngressFrame, 4096>;
 
     /**
-     * @brief Identifies contiguous run of slots that hash to the same worker index.
+     * @brief Identifies contiguous run of frames that hash to the same worker index.
      */
     std::size_t findContiguousFlowRun(
         std::size_t startIndex,
         std::size_t totalReceived,
         std::size_t channelIdx,
-        Common::Compat::span<const ::Backend::BufferSlot> slots,
+        Common::Compat::span<const ::Backend::IngressFrame> frames,
         std::size_t expectedWorkerIdx,
-        std::size_t numWorkers,
-        Common::Compat::span<std::optional<::Backend::MessageView>> parsedViews) noexcept
+        std::size_t numWorkers) noexcept
     {
         std::size_t runEnd = startIndex + 1;
         while (runEnd < totalReceived) {
-            Common::Memory::ByteView nextSpan(slots[runEnd].filledSpan());
-            std::optional<::Backend::MessageView> nextParsed;
-            if (computeFlowWorkerIndex(channelIdx, nextSpan, slots[runEnd].format(), numWorkers, &nextParsed) != expectedWorkerIdx) {
+            if (computeFlowWorkerIndex(channelIdx, frames[runEnd], numWorkers) != expectedWorkerIdx) {
                 break;
-            }
-            if (runEnd < parsedViews.size()) {
-                parsedViews[runEnd] = nextParsed;
             }
             ++runEnd;
         }
@@ -142,8 +130,7 @@ namespace {
         ::Backend::IInputChannel& channel;
         std::size_t channelIdx { 0 };
         bool singleInputChannel { true };
-        const std::shared_ptr<Common::Memory::BufferPool>& bufferPool;
-        Detail::IngressBatchScratch<16>& scratch;
+        Common::Compat::span<::Backend::IngressFrame> frames;
         Core::Telemetry::Counter& enqueueBlockingFallbackCounter;
         Core::Telemetry::Counter& ingressPauseCounter;
         Core::Telemetry::Counter& ingressResumeCounter;
@@ -152,7 +139,7 @@ namespace {
     };
 
     /**
-     * @brief Ingests datagrams into pooled BufferSlices or leased views and enqueues them onto the shared MPMC work queue.
+     * @brief Ingests zero-copy frames and enqueues them onto the shared MPMC work queue.
      */
     bool pollUnconstrained(
         const PollerContext& ctx,
@@ -176,29 +163,26 @@ namespace {
             return true;
         }
 
-        auto batchSlots = ctx.scratch.preparePooled(ctx.channel, ctx.bufferPool);
-
-        auto result = ctx.channel.receiveBatch(batchSlots, ctx.timeout);
+        auto result = ctx.channel.receiveBatch(ctx.frames, ctx.timeout);
         const bool failed = channelFailed(ctx.channelName, result);
         const std::size_t received = result.isOk() ? result.unwrap() : result.unwrapErr().receivedCount;
-        ctx.scratch.releaseUnusedFrom(received);
         if (failed && received == 0) {
             return false;
         }
 
+        const auto chIdx = static_cast<std::uint16_t>(ctx.channelIdx);
         for (std::size_t i = 0; i < received; ++i) {
-            MessageTask task;
-            task.assignFromSlot(ctx.channelName, batchSlots[i]);
-            if (!sharedQueue.tryPush(std::move(task))) {
+            ctx.frames[i].setChannelIndex(chIdx);
+            if (!sharedQueue.tryPush(std::move(ctx.frames[i]))) {
                 ctx.enqueueBlockingFallbackCounter.increment();
-                sharedQueue.push(std::move(task), ctx.stoken);
+                sharedQueue.push(std::move(ctx.frames[i]), ctx.stoken);
             }
         }
         return !failed;
     }
 
     /**
-     * @brief Ingests datagrams and groups them by client flow / channel to guarantee strict FIFO ordering.
+     * @brief Ingests zero-copy frames and groups them by client flow / channel to guarantee strict FIFO ordering.
      */
     bool pollStrictFifo(
         const PollerContext& ctx,
@@ -227,16 +211,10 @@ namespace {
             return true;
         }
 
-        // Strict FIFO must inspect packet headers (IP/port) BEFORE choosing which worker SPSC queue to push to,
-        // so we cannot write directly into a worker's SPSC ring before receiveBatch(). Instead, we pre-attach
-        // BufferSlices so the kernel writes once into pool memory, then route each contiguous flow run to its worker.
-        auto batchSlots = ctx.scratch.preparePooled(ctx.channel, ctx.bufferPool);
-
-        auto result = ctx.channel.receiveBatch(batchSlots, ctx.timeout);
+        auto result = ctx.channel.receiveBatch(ctx.frames, ctx.timeout);
 
         const bool failed = channelFailed(ctx.channelName, result);
         const std::size_t received = result.isOk() ? result.unwrap() : result.unwrapErr().receivedCount;
-        ctx.scratch.releaseUnusedFrom(received);
         if (failed && received == 0) {
             return false;
         }
@@ -246,30 +224,26 @@ namespace {
 
         // Coalesce consecutive packets that hash to the same worker into a single pushBatch() call.
         const std::size_t numWorkers = queues.size();
-        std::array<std::optional<::Backend::MessageView>, 16> parsedViews;
+        const auto chIdx = static_cast<std::uint16_t>(ctx.channelIdx);
         std::size_t runStart = 0;
         while (runStart < received) {
-            Common::Memory::ByteView firstSpan(batchSlots[runStart].filledSpan());
             const std::size_t workerIdx = computeFlowWorkerIndex(
                 ctx.channelIdx,
-                firstSpan,
-                batchSlots[runStart].format(),
-                numWorkers,
-                runStart < parsedViews.size() ? &parsedViews[runStart] : nullptr);
+                ctx.frames[runStart],
+                numWorkers);
             const std::size_t runEnd = findContiguousFlowRun(
                 runStart,
                 received,
                 ctx.channelIdx,
-                batchSlots,
+                ctx.frames,
                 workerIdx,
-                numWorkers,
-                Common::Compat::span<std::optional<::Backend::MessageView>>(parsedViews.data(), parsedViews.size()));
+                numWorkers);
             const std::size_t runCount = runEnd - runStart;
 
-            auto populateTasks = [&](MessageTask& slot, std::size_t idx) {
+            auto populateFrames = [&](::Backend::IngressFrame& slot, std::size_t idx) {
                 const std::size_t pktIdx = runStart + idx;
-                const auto& preParsed = pktIdx < parsedViews.size() ? parsedViews[pktIdx] : std::nullopt;
-                slot.assignFromSlot(ctx.channelName, batchSlots[pktIdx], preParsed);
+                ctx.frames[pktIdx].setChannelIndex(chIdx);
+                slot = std::move(ctx.frames[pktIdx]);
             };
             // Each worker owns a dedicated SpscQueue. When the handler has only 1 input channel, this poller
             // thread is the sole producer for every worker queue (true 1-producer : 1-consumer per queue),
@@ -277,14 +251,14 @@ namespace {
             // When the handler has multiple input channels, multiple poller threads can hash flows to the
             // same worker queue (MPSC), requiring the mutex-serialized pushBatch() path.
             if (ctx.singleInputChannel) {
-                if (!queues[workerIdx]->tryPushBatchSingleProducer(runCount, populateTasks)) {
+                if (!queues[workerIdx]->tryPushBatchSingleProducer(runCount, populateFrames)) {
                     ctx.enqueueBlockingFallbackCounter.increment();
-                    queues[workerIdx]->pushBatchSingleProducer(runCount, populateTasks, ctx.stoken);
+                    queues[workerIdx]->pushBatchSingleProducer(runCount, populateFrames, ctx.stoken);
                 }
             } else {
-                if (!queues[workerIdx]->tryPushBatch(runCount, populateTasks)) {
+                if (!queues[workerIdx]->tryPushBatch(runCount, populateFrames)) {
                     ctx.enqueueBlockingFallbackCounter.increment();
-                    queues[workerIdx]->pushBatch(runCount, populateTasks, ctx.stoken);
+                    queues[workerIdx]->pushBatch(runCount, populateFrames, ctx.stoken);
                 }
             }
 
@@ -343,10 +317,14 @@ ThreadPoolStrategy::~ThreadPoolStrategy()
 void ThreadPoolStrategy::start(Handler::IHandler& handler)
 {
     m_running.store(true, std::memory_order_release);
-    m_bufferPool = handler.backend().bufferPool();
     constexpr Handler::IHandler::Timeout channelTimeout { 50 };
 
-    const auto channelCount = handler.inputChannelCount();
+    m_channelNames.clear();
+    handler.forEachInputChannel([this](::Backend::IInputChannel& channel) {
+        m_channelNames.emplace_back(channel.name());
+    });
+
+    const auto channelCount = m_channelNames.size();
     auto& metrics = Core::Telemetry::MetricsRegistry::instance();
     auto* enqueueBlockingFallbackCounter = &metrics.counter(
         "queue_enqueue_blocking_fallbacks_total",
@@ -364,19 +342,21 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
         m_workerThreads.emplace_back([this, &handler, i](Common::Compat::stop_token stoken) {
             auto& myQueue = *m_workerQueues[i];
             std::size_t invalidEnvelopeCount = 0;
+            const Common::Compat::span<const std::string> channelNamesSpan(m_channelNames.data(), m_channelNames.size());
 
             if (m_sharedQueue) {
-                std::array<MessageTask, 16> batchTasks;
                 std::uint32_t idleSpins = 0;
                 auto drainSharedOnce = [&]() -> std::size_t {
+                    std::array<::Backend::IngressFrame, 32> batchFrames;
                     std::size_t loaded = 0;
-                    std::size_t count = m_sharedQueue->popBatch(16, [&](MessageTask&& task) {
-                        batchTasks[loaded++] = std::move(task);
+                    std::size_t count = m_sharedQueue->popBatch(32, [&](::Backend::IngressFrame&& frame) {
+                        batchFrames[loaded++] = std::move(frame);
                     });
                     if (count > 0) {
-                        drainWorkerTasks(
+                        drainWorkerFrames(
                             handler,
-                            Common::Compat::span<const MessageTask>(batchTasks.data(), count),
+                            channelNamesSpan,
+                            Common::Compat::span<const ::Backend::IngressFrame>(batchFrames.data(), count),
                             invalidEnvelopeCount,
                             m_serializeHandlerAccess ? &m_handlerMutex : nullptr);
                     }
@@ -400,22 +380,24 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
 
             while (!stoken.stop_requested()) {
                 myQueue.drainContiguous(
-                    16,
-                    [this, &handler, &invalidEnvelopeCount](Common::Compat::span<const MessageTask> tasks) {
-                        drainWorkerTasks(
+                    64,
+                    [this, &handler, channelNamesSpan, &invalidEnvelopeCount](Common::Compat::span<const ::Backend::IngressFrame> frames) {
+                        drainWorkerFrames(
                             handler,
-                            tasks,
+                            channelNamesSpan,
+                            frames,
                             invalidEnvelopeCount,
                             m_serializeHandlerAccess ? &m_handlerMutex : nullptr);
                     },
                     stoken);
             }
             while (myQueue.tryDrainContiguous(
-                       16,
-                       [this, &handler, &invalidEnvelopeCount](Common::Compat::span<const MessageTask> tasks) {
-                           drainWorkerTasks(
+                       64,
+                       [this, &handler, channelNamesSpan, &invalidEnvelopeCount](Common::Compat::span<const ::Backend::IngressFrame> frames) {
+                           drainWorkerFrames(
                                handler,
-                               tasks,
+                               channelNamesSpan,
+                               frames,
                                invalidEnvelopeCount,
                                m_serializeHandlerAccess ? &m_handlerMutex : nullptr);
                        })
@@ -423,7 +405,7 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
         });
     }
 
-    // 2. Launch channel poller threads to enqueue message tasks
+    // 2. Launch channel poller threads to enqueue message frames
     const bool enforceFifo = m_strictFifo;
     const bool singleInputChannel = (channelCount <= 1);
     std::size_t channelIdx = 0;
@@ -431,7 +413,7 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
         auto* channelPtr = &channel;
         const auto currentChannelIdx = channelIdx++;
         m_channelThreads.emplace_back([this, channelName = channel.name(), channelPtr, currentChannelIdx, singleInputChannel, channelTimeout, enforceFifo, enqueueBlockingFallbackCounter, ingressPauseCounter, ingressResumeCounter](Common::Compat::stop_token stoken) {
-            Detail::IngressBatchScratch<16> scratch;
+            std::array<::Backend::IngressFrame, 64> batchFrames;
 
             while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {
                 PollerContext ctx {
@@ -439,8 +421,7 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
                     *channelPtr,
                     currentChannelIdx,
                     singleInputChannel,
-                    m_bufferPool,
-                    scratch,
+                    Common::Compat::span<::Backend::IngressFrame>(batchFrames.data(), batchFrames.size()),
                     *enqueueBlockingFallbackCounter,
                     *ingressPauseCounter,
                     *ingressResumeCounter,

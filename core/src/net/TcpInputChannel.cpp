@@ -18,13 +18,15 @@ TcpInputChannel::TcpInputChannel(
     std::string host,
     std::uint16_t port,
     std::unique_ptr<Framing::IFramingParser> parser,
-    std::size_t receiveBufferSize)
+    std::size_t receiveBufferSize,
+    std::shared_ptr<Common::Memory::BufferPool> pool)
     : ::Backend::IInputChannel(std::move(name))
     , m_host(std::move(host))
     , m_port(port)
     , m_receiveBufferSize(receiveBufferSize)
     , m_parser(std::move(parser))
     , m_readBuffer(65536)
+    , m_poolWindow(std::move(pool))
 {
     if (!m_parser) {
         m_parser = std::make_unique<Framing::AutoFramingParser>();
@@ -126,11 +128,11 @@ void TcpInputChannel::acceptConnection()
     }
 
     // Populate TcpMetadata for downstream routing / reply-to-origin
-    m_clientMetadata = TcpMetadata {};
+    m_clientMetadata = TcpMetadata { };
     m_clientMetadata.srcIp = clientAddr.sin_addr.s_addr;
     m_clientMetadata.srcPort = clientAddr.sin_port;
 
-    sockaddr_in localAddr {};
+    sockaddr_in localAddr { };
     socklen_t localLen = sizeof(localAddr);
     if (::getsockname(client, reinterpret_cast<sockaddr*>(&localAddr), &localLen) == 0) {
         m_clientMetadata.dstIp = localAddr.sin_addr.s_addr;
@@ -187,52 +189,60 @@ void TcpInputChannel::pollAndRead(Timeout timeout)
     }
 }
 
-Common::Net::BytesResult TcpInputChannel::receiveSlot(::Backend::BufferSlot& slot, Timeout timeout)
+Common::Net::BytesResult TcpInputChannel::receiveFrame(::Backend::IngressFrame& frame, Timeout timeout)
 {
+    frame.reset();
     if (!ensureListening()) {
         return Common::Net::BytesResult::err(Common::Net::ReceiveTimeout { });
     }
 
     // Check if parser already has a completed frame
-    auto frame = m_parser->nextFrame();
-    if (!frame) {
+    auto parsedFrame = m_parser->nextFrame();
+    if (!parsedFrame) {
         pollAndRead(timeout);
-        frame = m_parser->nextFrame();
+        parsedFrame = m_parser->nextFrame();
     }
 
-    if (!frame) {
+    if (!parsedFrame) {
         return Common::Net::BytesResult::err(Common::Net::ReceiveTimeout { });
     }
 
+    if (m_poolWindow.prepare(1) == 0) {
+        return Common::Net::BytesResult::err(Common::Net::ReceiveTimeout { });
+    }
+    auto& staged = m_poolWindow[0];
+
     constexpr std::size_t preambleSize = sizeof(Backend::EnvelopeHeader) + sizeof(TcpMetadata);
-    if (slot.buffer.size() < preambleSize + frame->payload.size()) {
+    const std::size_t totalBytes = preambleSize + parsedFrame->payload.size();
+    if (staged.writable.size() < totalBytes) {
         return Common::Net::BytesResult::err(Common::Net::ReceiveFailure { std::make_error_code(std::errc::no_buffer_space) });
     }
 
     // 1. Write Envelope Header
     Backend::writeEnvelopeHeader(
-        slot.buffer,
+        staged.writable,
         Backend::MetadataTraits<TcpMetadata>::protocol,
         static_cast<std::uint16_t>(sizeof(TcpMetadata)),
-        static_cast<std::uint32_t>(frame->payload.size()));
+        static_cast<std::uint32_t>(parsedFrame->payload.size()));
 
     // 2. Write TcpMetadata
-    std::memcpy(slot.buffer.data() + sizeof(Backend::EnvelopeHeader), &m_clientMetadata, sizeof(TcpMetadata));
+    std::memcpy(staged.writable.data() + sizeof(Backend::EnvelopeHeader), &m_clientMetadata, sizeof(TcpMetadata));
 
     // 3. Write Application Payload
-    std::memcpy(slot.buffer.data() + preambleSize, frame->payload.data(), frame->payload.size());
+    std::memcpy(staged.writable.data() + preambleSize, parsedFrame->payload.data(), parsedFrame->payload.size());
 
-    slot.size = preambleSize + frame->payload.size();
-    return Common::Net::BytesResult::ok(slot.size);
+    frame.assign(staged.writable.subspan(0, totalBytes), std::move(staged.lease), ::Backend::PayloadFormat::Enveloped);
+    m_poolWindow.consumeFirst(1);
+    return Common::Net::BytesResult::ok(totalBytes);
 }
 
 Common::Net::BatchResult TcpInputChannel::receiveBatch(
-    Common::Compat::span<::Backend::BufferSlot> slots,
+    Common::Compat::span<::Backend::IngressFrame> frames,
     Timeout timeout)
 {
     std::size_t received = 0;
-    for (auto& slot : slots) {
-        auto res = receiveSlot(slot, received == 0 ? timeout : Timeout::zero());
+    for (auto& frame : frames) {
+        auto res = receiveFrame(frame, received == 0 ? timeout : Timeout::zero());
         if (res.isErr()) {
             break;
         }

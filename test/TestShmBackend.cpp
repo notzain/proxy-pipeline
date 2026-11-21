@@ -118,18 +118,15 @@ TEST_CASE("ShmRingBuffer: Vectorized Batch Operations", "[shm]")
         REQUIRE(pushed == messages.size());
         REQUIRE(ring.size() == messages.size());
 
-        std::array<std::array<std::byte, 64>, 8> rxBuffers;
-        std::array<::Backend::BufferSlot, 8> slots;
-        for (std::size_t i = 0; i < 8; ++i) {
-            slots[i] = ::Backend::BufferSlot { rxBuffers[i], 0 };
-        }
+        std::array<::Backend::IngressFrame, 8> frames;
 
-        std::size_t popped = ring.popBatch(slots);
+        std::size_t popped = ring.popBatch(frames);
         REQUIRE(popped == messages.size());
 
         for (std::size_t i = 0; i < popped; ++i) {
-            std::string rec(reinterpret_cast<char*>(rxBuffers[i].data()), slots[i].size);
+            std::string rec(reinterpret_cast<const char*>(frames[i].payload().data()), frames[i].size());
             REQUIRE(rec == messages[i]);
+            frames[i].lease().ack();
         }
         REQUIRE(ring.empty());
     }
@@ -223,17 +220,17 @@ TEST_CASE("ShmInputChannel and ShmOutputChannel: End-to-End Inter-Channel Commun
         REQUIRE(out.isValid());
         REQUIRE(in.isValid());
 
-        // Single message send and receiveInto
+        // Single message send and receiveFrame
         std::string payload = "<trade id=\"42\" symbol=\"AAPL\" qty=\"100\"/>";
         REQUIRE(out.send(Common::Memory::ByteView(payload)));
 
-        std::array<std::byte, 256> rxBuf;
-        ::Backend::BufferSlot rxSlot { rxBuf, 0 };
-        auto receiveResult = in.receiveSlot(rxSlot, std::chrono::milliseconds(50));
+        ::Backend::IngressFrame rxFrame;
+        auto receiveResult = in.receiveFrame(rxFrame, std::chrono::milliseconds(50));
         REQUIRE(receiveResult.isOk());
         REQUIRE(receiveResult.unwrap() == payload.size());
-        std::string recovered(reinterpret_cast<char*>(rxBuf.data()), rxSlot.size);
+        std::string recovered(reinterpret_cast<const char*>(rxFrame.payload().data()), rxFrame.size());
         REQUIRE(recovered == payload);
+        rxFrame.lease().ack();
 
         // Vectorized batch send and receiveBatch
         std::vector<std::string> batchMsgs = { "MsgA", "MsgB", "MsgC", "MsgD" };
@@ -245,18 +242,15 @@ TEST_CASE("ShmInputChannel and ShmOutputChannel: End-to-End Inter-Channel Commun
         std::size_t sentCount = out.sendBatch(batchSpans);
         REQUIRE(sentCount == batchMsgs.size());
 
-        std::array<std::array<std::byte, 32>, 4> batchDestBufs;
-        std::array<::Backend::BufferSlot, 4> slots;
-        for (std::size_t i = 0; i < 4; ++i) {
-            slots[i] = ::Backend::BufferSlot { batchDestBufs[i], 0 };
-        }
+        std::array<::Backend::IngressFrame, 4> frames;
 
-        auto batchResult = in.receiveBatch(slots, std::chrono::milliseconds(50));
+        auto batchResult = in.receiveBatch(frames, std::chrono::milliseconds(50));
         REQUIRE(batchResult.isOk());
         REQUIRE(batchResult.unwrap() == batchMsgs.size());
         for (std::size_t i = 0; i < batchResult.unwrap(); ++i) {
-            std::string rec(reinterpret_cast<char*>(batchDestBufs[i].data()), slots[i].size);
+            std::string rec(reinterpret_cast<const char*>(frames[i].payload().data()), frames[i].size());
             REQUIRE(rec == batchMsgs[i]);
+            frames[i].lease().ack();
         }
     }
 
@@ -326,7 +320,6 @@ TEST_CASE("ShmInputChannel: Zero-copy leased reception with SettlementToken rele
 
         REQUIRE(out.isValid());
         REQUIRE(in.isValid());
-        CHECK(in.providesOwnMemory());
 
         // Fill all 4 slots in the ring buffer
         for (std::size_t i = 0; i < capacity; ++i) {
@@ -334,23 +327,23 @@ TEST_CASE("ShmInputChannel: Zero-copy leased reception with SettlementToken rele
             REQUIRE(out.send(Common::Memory::ByteView(msg)));
         }
 
-        // Receive all 4 slots using empty BufferSlots (zero-copy leased mode, 0 scratch buffer allocated)
-        std::array<::Backend::BufferSlot, 4> leasedSlots { };
-        auto batchResult = in.receiveBatch(leasedSlots, std::chrono::milliseconds(50));
+        // Receive all 4 slots using IngressFrames (zero-copy leased mode, 0 scratch buffer allocated)
+        std::array<::Backend::IngressFrame, 4> leasedFrames { };
+        auto batchResult = in.receiveBatch(leasedFrames, std::chrono::milliseconds(50));
         REQUIRE(batchResult.isOk());
         REQUIRE(batchResult.unwrap() == capacity);
 
         for (std::size_t i = 0; i < capacity; ++i) {
-            CHECK(leasedSlots[i].isLeased());
-            CHECK(leasedSlots[i].lease.active());
-            CHECK(leasedSlots[i].format() == ::Backend::PayloadFormat::Enveloped);
-            auto view = leasedSlots[i].filledSpan();
+            CHECK(leasedFrames[i].hasLease());
+            CHECK(leasedFrames[i].lease().active());
+            CHECK(leasedFrames[i].format() == ::Backend::PayloadFormat::Enveloped);
+            auto view = leasedFrames[i].payload();
             std::string recovered(reinterpret_cast<const char*>(view.data()), view.size());
             CHECK(recovered == "ZeroCopySlot_" + std::to_string(i));
 
             // Settle lease to release the SHM slot sequence back to the ring buffer
-            leasedSlots[i].lease.ack();
-            CHECK_FALSE(leasedSlots[i].lease.active());
+            leasedFrames[i].lease().ack();
+            CHECK_FALSE(leasedFrames[i].lease().active());
         }
 
         // Verify that settling the leases recycled all 4 ring slots so a new batch of 4 can be pushed
@@ -359,17 +352,17 @@ TEST_CASE("ShmInputChannel: Zero-copy leased reception with SettlementToken rele
             REQUIRE(out.send(Common::Memory::ByteView(msg)));
         }
 
-        for (auto& slot : leasedSlots) {
-            slot.reset();
+        for (auto& frame : leasedFrames) {
+            frame.reset();
         }
-        auto secondBatch = in.receiveBatch(leasedSlots, std::chrono::milliseconds(50));
+        auto secondBatch = in.receiveBatch(leasedFrames, std::chrono::milliseconds(50));
         REQUIRE(secondBatch.isOk());
         REQUIRE(secondBatch.unwrap() == capacity);
         for (std::size_t i = 0; i < capacity; ++i) {
-            auto view = leasedSlots[i].filledSpan();
+            auto view = leasedFrames[i].payload();
             std::string recovered(reinterpret_cast<const char*>(view.data()), view.size());
             CHECK(recovered == "RecycledSlot_" + std::to_string(i));
-            leasedSlots[i].lease.ack();
+            leasedFrames[i].lease().ack();
         }
     }
 

@@ -21,7 +21,29 @@ namespace Common::Memory {
 class BufferPool : public std::enable_shared_from_this<BufferPool> {
 public:
     static constexpr std::size_t DefaultBlockSize = 65536;
-    static constexpr std::size_t DefaultBlockCount = 256;
+    static constexpr std::size_t DefaultBlockCount = 4096;
+
+    /**
+     * @brief Zero-allocation completion context for a single block in the pool.
+     *
+     * Allows a claimed pool block to be wrapped directly in a `Backend::SettlementToken` / `Backend::Lease`
+     * without allocating or copying a `std::shared_ptr<BufferPool>`.
+     */
+    struct BlockLease {
+        BufferPool* pool { nullptr };
+        std::uint32_t index { 0 };
+
+        static void settle(void* context, std::uint8_t outcome) noexcept;
+        static void recycle(void* context) noexcept;
+    };
+
+    /**
+     * @brief Raw block claim containing the writable block span and its stationary BlockLease context.
+     */
+    struct ClaimedBlock {
+        Common::Compat::span<std::byte> writable { };
+        BlockLease* leaseContext { nullptr };
+    };
 
     explicit BufferPool(std::size_t blockSize = DefaultBlockSize, std::size_t blockCount = DefaultBlockCount);
     ~BufferPool();
@@ -37,7 +59,12 @@ public:
     [[nodiscard]] std::optional<BufferSlice> acquire();
 
     /**
-     * @brief Releases a block back to the pool. Called automatically by BufferSlice destructor.
+     * @brief Acquires a raw block and its stationary BlockLease context (zero shared_ptr refcount overhead).
+     */
+    [[nodiscard]] std::optional<ClaimedBlock> acquireBlock() noexcept;
+
+    /**
+     * @brief Releases a block back to the pool. Called automatically by BufferSlice destructor or BlockLease::recycle.
      */
     void release(std::size_t blockIndex) noexcept;
 
@@ -47,6 +74,8 @@ public:
 
 private:
     static constexpr std::uint32_t InvalidIndex = 0xFFFFFFFFU;
+
+    [[nodiscard]] std::uint32_t popFreeIndex() noexcept;
 
     [[nodiscard]] static constexpr std::uint64_t packHead(std::uint32_t tag, std::uint32_t index) noexcept
     {
@@ -66,6 +95,7 @@ private:
     std::size_t m_blockSize;
     std::size_t m_blockCount;
     std::vector<std::byte> m_storage;
+    std::vector<BlockLease> m_blockLeases;
 
     // Lock-free tagged Treiber stack of free block indices
     std::vector<std::atomic<std::uint32_t>> m_nextFree;

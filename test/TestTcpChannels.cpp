@@ -40,18 +40,16 @@ TEST_CASE("TcpInputChannel & TcpOutputChannel: End-to-end transmission", "[tcp][
     REQUIRE(sendOk);
 
     // Receive via inChannel
-    std::vector<std::byte> rxBuf(1024);
-    Backend::BufferSlot slot;
-    slot.buffer = Common::Compat::span<std::byte>(rxBuf.data(), rxBuf.size());
+    Backend::IngressFrame frame;
 
-    auto res = inChannel.receiveSlot(slot, 500ms);
+    auto res = inChannel.receiveFrame(frame, 500ms);
     REQUIRE(res.isOk());
 
     constexpr std::size_t preambleSize = sizeof(Backend::EnvelopeHeader) + sizeof(TcpMetadata);
-    REQUIRE(slot.size == preambleSize + testMsg.size());
+    REQUIRE(frame.size() == preambleSize + testMsg.size());
 
     // Verify MessageView correctly decodes envelope and metadata
-    auto maybeMsg = Backend::MessageView::from(Common::Compat::span<const std::byte>(slot.buffer.data(), slot.size));
+    auto maybeMsg = Backend::MessageView::from(frame.payload());
     REQUIRE(maybeMsg.has_value());
     REQUIRE(maybeMsg->protocol().value() == IPPROTO_TCP);
     REQUIRE(maybeMsg->metadata().size() == sizeof(TcpMetadata));

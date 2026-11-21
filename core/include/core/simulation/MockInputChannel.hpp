@@ -1,10 +1,13 @@
 #pragma once
 
 #include "backend/channel/IInputChannel.hpp"
+#include "backend/memory/StagedPoolWindow.hpp"
 #include "common/compat/Span.hpp"
+#include "common/memory/BufferPool.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -28,14 +31,17 @@ struct TimedMessage {
 /**
  * @brief Mock implementation of Backend::IInputChannel for deterministic simulation and replays.
  *
- * Implements receiveSlot() and receiveBatch() with support for:
+ * Implements receiveFrame() and receiveBatch() with support for:
  *  - Deterministic Virtual Clock integration (only returns messages where scheduledTimeNs <= clock.nowNs())
  *  - Queue preloading from memory, vectors, or PCAP streams
  *  - Vectorized batch draining
  */
 class MockInputChannel : public ::Backend::IInputChannel {
 public:
-    explicit MockInputChannel(std::string name = "", const SimulationClock* clock = nullptr);
+    explicit MockInputChannel(
+        std::string name = "",
+        const SimulationClock* clock = nullptr,
+        std::shared_ptr<Common::Memory::BufferPool> pool = nullptr);
     explicit MockInputChannel(const SimulationClock* clock);
     ~MockInputChannel() override;
 
@@ -72,9 +78,9 @@ public:
     [[nodiscard]] bool isIngressPaused() const noexcept override;
 
     // Backend::IInputChannel interface implementation
-    Common::Net::BytesResult receiveSlot(::Backend::BufferSlot& slot, Timeout timeout) override;
+    Common::Net::BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout timeout) override;
     Common::Net::BatchResult receiveBatch(
-        Common::Compat::span<::Backend::BufferSlot> slots,
+        Common::Compat::span<::Backend::IngressFrame> frames,
         Timeout timeout) override;
 
 private:
@@ -84,6 +90,7 @@ private:
     mutable std::mutex m_mutex;
     std::deque<TimedMessage> m_queue;
     std::atomic<bool> m_paused { false };
+    ::Backend::StagedPoolWindow<64> m_poolWindow;
 };
 
 } // namespace Core::Simulation

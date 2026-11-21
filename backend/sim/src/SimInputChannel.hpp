@@ -1,6 +1,9 @@
 #pragma once
 
 #include "backend/channel/IInputChannel.hpp"
+#include "backend/memory/StagedPoolWindow.hpp"
+#include "common/memory/BufferPool.hpp"
+#include <memory>
 #include <string>
 
 namespace Proxy::Backend::Sim {
@@ -18,13 +21,14 @@ public:
         std::string socketPath,
         std::string eventHost,
         int eventPort,
-        std::string handlerName);
+        std::string handlerName,
+        std::shared_ptr<Common::Memory::BufferPool> pool = nullptr);
 
     ~SimInputChannel() override;
 
-    BytesResult receiveSlot(::Backend::BufferSlot& slot, Timeout timeout) override;
+    BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout timeout) override;
     BatchResult receiveBatch(
-        Common::Compat::span<::Backend::BufferSlot> slots,
+        Common::Compat::span<::Backend::IngressFrame> frames,
         Timeout timeout) override;
 
 private:
@@ -38,6 +42,7 @@ private:
 
     int m_serverFd { -1 };
     int m_eventFd { -1 };
+    ::Backend::StagedPoolWindow<64> m_poolWindow;
 };
 
 } // namespace Proxy::Backend::Sim

@@ -1,8 +1,10 @@
 #include "core/threading/SequentialStrategy.hpp"
-#include "IngressBatchScratch.hpp"
 #include "MessageDispatcher.hpp"
+#include "backend/message/IngressFrame.hpp"
+#include "common/compat/Span.hpp"
 #include "core/handler/IHandler.hpp"
 #include "log/Log.hpp"
+#include <array>
 #include <chrono>
 #include <thread>
 
@@ -25,9 +27,7 @@ void SequentialStrategy::start(Handler::IHandler& handler)
     PROXY_LOG_INFO("Starting sequential loop", channelCount);
 
     m_workerThread = Common::Compat::jthread([this, &handler, channelCount, channelTimeout](Common::Compat::stop_token stoken) {
-        // Reuses one L2/L3-hot 32x64KB scratch buffer across all channels because each batch is
-        // dispatched synchronously before the next receiveBatch() overwrites it.
-        Detail::IngressBatchScratch<32> scratch;
+        std::array<::Backend::IngressFrame, 128> frames;
         std::size_t invalidEnvelopeCount = 0;
 
         while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {
@@ -40,16 +40,15 @@ void SequentialStrategy::start(Handler::IHandler& handler)
                     return;
                 }
 
-                auto slots = scratch.prepareSync(channel);
-                auto result = channel.receiveBatch(slots, channelTimeout);
+                auto result = channel.receiveBatch(frames, channelTimeout);
 
                 // Even on partial error, process any messages already drained before handling the error.
                 const std::size_t batchCount = result.isOk() ? result.unwrap() : result.unwrapErr().receivedCount;
                 if (batchCount > 0) {
-                    Detail::dispatchReceivedSlots(
+                    Detail::dispatchFrames(
                         handler,
                         channel.name(),
-                        slots.subspan(0, batchCount),
+                        Common::Compat::span<const ::Backend::IngressFrame>(frames.data(), batchCount),
                         invalidEnvelopeCount,
                         nullptr);
                 }

@@ -97,7 +97,8 @@ std::unique_ptr<::Backend::IInputChannel> SimBackend::createInputChannel(
         std::move(sockPath),
         m_telemetryHost,
         m_telemetryPort,
-        m_handlerName);
+        m_handlerName,
+        bufferPool());
 }
 
 std::unique_ptr<::Backend::IOutputChannel> SimBackend::createOutputChannel(

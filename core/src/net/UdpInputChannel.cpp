@@ -65,12 +65,18 @@ namespace {
 
 } // namespace
 
-UdpInputChannel::UdpInputChannel(std::string name, std::string host, std::uint16_t port, std::size_t receiveBufferSize)
+UdpInputChannel::UdpInputChannel(
+    std::string name,
+    std::string host,
+    std::uint16_t port,
+    std::size_t receiveBufferSize,
+    std::shared_ptr<Common::Memory::BufferPool> pool)
     : ::Backend::IInputChannel(std::move(name))
     , m_host(std::move(host))
     , m_port(port)
     , m_receiveBufferSize(receiveBufferSize)
     , m_poller(::Common::Net::createSocketPoller())
+    , m_poolWindow(std::move(pool))
 {
     openAndBindSocket();
 }
@@ -90,6 +96,7 @@ UdpInputChannel::UdpInputChannel(UdpInputChannel&& other) noexcept
     , m_socketFd(std::move(other.m_socketFd))
     , m_boundAddr(other.m_boundAddr)
     , m_poller(std::move(other.m_poller))
+    , m_poolWindow(std::move(other.m_poolWindow))
 {
 }
 
@@ -103,6 +110,7 @@ UdpInputChannel& UdpInputChannel::operator=(UdpInputChannel&& other) noexcept
         m_socketFd = std::move(other.m_socketFd);
         m_boundAddr = other.m_boundAddr;
         m_poller = std::move(other.m_poller);
+        m_poolWindow = std::move(other.m_poolWindow);
     }
     return *this;
 }
@@ -152,10 +160,9 @@ void UdpInputChannel::openAndBindSocket()
     PROXY_LOG_INFO("Bound and listening on UDP {host}:{port}", m_host, m_port);
 }
 
-Common::Net::BytesResult UdpInputChannel::receiveSlot(::Backend::BufferSlot& slot, Timeout timeout)
+Common::Net::BytesResult UdpInputChannel::receiveFrame(::Backend::IngressFrame& frame, Timeout timeout)
 {
-    slot.size = 0;
-    const auto destination = slot.buffer;
+    frame.reset();
     if (!m_socketFd) {
         openAndBindSocket();
         if (!m_socketFd) {
@@ -163,11 +170,17 @@ Common::Net::BytesResult UdpInputChannel::receiveSlot(::Backend::BufferSlot& slo
         }
     }
 
-    if (destination.size() <= EnvelopePreambleSize) {
-        return BytesResult::err(Common::Net::ReceiveFailure { std::make_error_code(std::errc::invalid_argument) });
-    }
     if (!m_poller) {
         return BytesResult::err(Common::Net::ReceiveFailure { std::make_error_code(std::errc::not_connected) });
+    }
+
+    if (m_poolWindow.prepare(1) == 0) {
+        return BytesResult::err(Common::Net::ReceiveTimeout { });
+    }
+    auto& staged = m_poolWindow[0];
+    const auto destination = staged.writable;
+    if (destination.size() <= EnvelopePreambleSize) {
+        return BytesResult::err(Common::Net::ReceiveFailure { std::make_error_code(std::errc::invalid_argument) });
     }
 
     Common::Net::SocketAddress clientAddr;
@@ -182,13 +195,15 @@ Common::Net::BytesResult UdpInputChannel::receiveSlot(::Backend::BufferSlot& slo
         return receiveResult;
     }
 
+    const std::size_t totalBytes = EnvelopePreambleSize + receiveResult.unwrap();
     writeEnvelopePreamble(destination, receiveResult.unwrap(), clientAddr, m_boundAddr);
-    slot.size = EnvelopePreambleSize + receiveResult.unwrap();
-    return BytesResult::ok(slot.size);
+    frame.assign(destination.subspan(0, totalBytes), std::move(staged.lease), ::Backend::PayloadFormat::Enveloped);
+    m_poolWindow.consumeFirst(1);
+    return BytesResult::ok(totalBytes);
 }
 
 Common::Net::BatchResult UdpInputChannel::receiveBatch(
-    Common::Compat::span<::Backend::BufferSlot> slots,
+    Common::Compat::span<::Backend::IngressFrame> frames,
     Timeout timeout)
 {
     if (!m_socketFd) {
@@ -198,7 +213,7 @@ Common::Net::BatchResult UdpInputChannel::receiveBatch(
         }
     }
 
-    if (slots.empty()) {
+    if (frames.empty()) {
         return BatchResult::err({ 0, Common::Net::ReceiveFailure { std::make_error_code(std::errc::invalid_argument) } });
     }
     if (!m_poller) {
@@ -206,22 +221,24 @@ Common::Net::BatchResult UdpInputChannel::receiveBatch(
     }
 
     constexpr std::size_t MaxBatch = 32;
-    const std::size_t batchSize = std::min(slots.size(), MaxBatch);
+    const std::size_t requested = std::min(frames.size(), MaxBatch);
+    const std::size_t batchSize = m_poolWindow.prepare(requested);
+    if (batchSize == 0) {
+        return BatchResult::err({ 0, Common::Net::ReceiveTimeout { } });
+    }
 
     std::array<Common::Net::PollerBufferSlot, MaxBatch> payloadSlots;
     std::array<Common::Net::SocketAddress, MaxBatch> clientAddrs;
 
     for (std::size_t i = 0; i < batchSize; ++i) {
-        slots[i].size = 0;
-    }
-
-    for (std::size_t i = 0; i < batchSize; ++i) {
-        if (slots[i].buffer.size() <= EnvelopePreambleSize) {
+        frames[i].reset();
+        const auto dest = m_poolWindow[i].writable;
+        if (dest.size() <= EnvelopePreambleSize) {
             return BatchResult::err({ 0, Common::Net::ReceiveFailure { std::make_error_code(std::errc::invalid_argument) } });
         }
-        const std::size_t frameSize = std::min(slots[i].buffer.size(), Backend::MaxEnvelopeFrameBytes);
+        const std::size_t frameSize = std::min(dest.size(), Backend::MaxEnvelopeFrameBytes);
         payloadSlots[i] = Common::Net::PollerBufferSlot {
-            slots[i].buffer.subspan(EnvelopePreambleSize, frameSize - EnvelopePreambleSize),
+            dest.subspan(EnvelopePreambleSize, frameSize - EnvelopePreambleSize),
             0
         };
     }
@@ -235,12 +252,18 @@ Common::Net::BatchResult UdpInputChannel::receiveBatch(
     const std::size_t receivedCount = result.isOk() ? result.unwrap() : result.unwrapErr().receivedCount;
     for (std::size_t i = 0; i < receivedCount; ++i) {
         if (payloadSlots[i].truncated) {
-            slots[i].size = 0;
+            frames[i].reset();
             continue;
         }
-        writeEnvelopePreamble(slots[i].buffer, payloadSlots[i].size, clientAddrs[i], m_boundAddr);
-        slots[i].size = EnvelopePreambleSize + payloadSlots[i].size;
+        const auto dest = m_poolWindow[i].writable;
+        const std::size_t totalBytes = EnvelopePreambleSize + payloadSlots[i].size;
+        writeEnvelopePreamble(dest, payloadSlots[i].size, clientAddrs[i], m_boundAddr);
+        frames[i].assign(
+            dest.subspan(0, totalBytes),
+            std::move(m_poolWindow[i].lease),
+            ::Backend::PayloadFormat::Enveloped);
     }
+    m_poolWindow.consumeFirst(receivedCount);
 
     return result;
 }

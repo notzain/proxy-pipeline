@@ -1,6 +1,7 @@
 #include "core/threading/SimpleExecutionStrategy.hpp"
-#include "IngressBatchScratch.hpp"
 #include "MessageDispatcher.hpp"
+#include "backend/message/IngressFrame.hpp"
+#include "common/compat/Span.hpp"
 #include "core/handler/IHandler.hpp"
 #include "log/Log.hpp"
 #include <chrono>
@@ -23,8 +24,7 @@ void SimpleExecutionStrategy::start(Handler::IHandler& handler)
     PROXY_LOG_INFO("Starting deterministic polling loop", channelCount);
 
     m_workerThread = Common::Compat::jthread([this, &handler, channelCount, channelTimeout](Common::Compat::stop_token stoken) {
-        // Single-slot scratch buffer reused across polls; skipped if the channel owns its memory (e.g. Vendor).
-        Detail::IngressBatchScratch<1> scratch;
+        ::Backend::IngressFrame frame;
         std::size_t invalidEnvelopeCount = 0;
 
         while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {
@@ -37,18 +37,15 @@ void SimpleExecutionStrategy::start(Handler::IHandler& handler)
                     return;
                 }
 
-                // Reset slot state and bind caller buffer only if the channel writes into caller memory.
-                auto slots = scratch.prepareSync(channel);
-                auto& slot = slots[0];
-                auto result = channel.receiveSlot(slot, channelTimeout);
+                auto result = channel.receiveFrame(frame, channelTimeout);
 
                 if (result.isOk()) {
                     const std::size_t receivedBytes = result.unwrap();
-                    if (receivedBytes > 0 || slot.isLeased()) {
-                        Detail::dispatchReceivedSlots(
+                    if (receivedBytes > 0 || frame.hasLease()) {
+                        Detail::dispatchFrames(
                             handler,
                             channel.name(),
-                            slots.subspan(0, 1),
+                            Common::Compat::span<const ::Backend::IngressFrame>(&frame, 1),
                             invalidEnvelopeCount,
                             nullptr);
                     }

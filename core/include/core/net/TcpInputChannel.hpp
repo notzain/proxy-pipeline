@@ -1,8 +1,10 @@
 #pragma once
 
 #include "backend/channel/IInputChannel.hpp"
+#include "backend/memory/StagedPoolWindow.hpp"
 #include "common/compat/Span.hpp"
 #include "common/io/UniqueFd.hpp"
+#include "common/memory/BufferPool.hpp"
 #include "common/net/ReceiveResult.hpp"
 #include "core/net/TcpMetadata.hpp"
 #include "core/net/framing/IFramingParser.hpp"
@@ -39,7 +41,8 @@ public:
         std::string host,
         std::uint16_t port,
         std::unique_ptr<Framing::IFramingParser> parser = nullptr,
-        std::size_t receiveBufferSize = 8 * 1024 * 1024);
+        std::size_t receiveBufferSize = 8 * 1024 * 1024,
+        std::shared_ptr<Common::Memory::BufferPool> pool = nullptr);
 
     ~TcpInputChannel() override;
 
@@ -48,10 +51,10 @@ public:
     TcpInputChannel(TcpInputChannel&&) noexcept;
     TcpInputChannel& operator=(TcpInputChannel&&) noexcept;
 
-    Common::Net::BytesResult receiveSlot(::Backend::BufferSlot& slot, Timeout timeout) override;
+    Common::Net::BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout timeout) override;
 
     Common::Net::BatchResult receiveBatch(
-        Common::Compat::span<::Backend::BufferSlot> slots,
+        Common::Compat::span<::Backend::IngressFrame> frames,
         Timeout timeout) override;
 
     [[nodiscard]] int getNativeSocket() const noexcept;
@@ -70,11 +73,12 @@ private:
     std::size_t m_receiveBufferSize;
     Common::Io::UniqueFd m_serverFd;
     Common::Io::UniqueFd m_clientFd;
-    TcpMetadata m_clientMetadata {};
+    TcpMetadata m_clientMetadata { };
     std::unique_ptr<Framing::IFramingParser> m_parser;
     std::vector<std::byte> m_readBuffer;
     bool m_listening { false };
     std::chrono::steady_clock::time_point m_lastBindAttempt { };
+    ::Backend::StagedPoolWindow<32> m_poolWindow;
 };
 
 } // namespace Core::Net

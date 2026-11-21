@@ -44,28 +44,23 @@ std::string_view IInputChannel::name() const noexcept
     return m_name;
 }
 
-bool IInputChannel::providesOwnMemory() const noexcept
-{
-    return false;
-}
-
 Common::Net::BatchResult IInputChannel::receiveBatch(
-    Common::Compat::span<BufferSlot> slots,
+    Common::Compat::span<IngressFrame> frames,
     Timeout timeout)
 {
-    if (slots.empty()) {
+    if (frames.empty()) {
         return Common::Net::BatchResult::err({ 0, Common::Net::ReceiveFailure { std::make_error_code(std::errc::invalid_argument) } });
     }
 
-    Common::Net::BytesResult firstResult = receiveSlot(slots[0], timeout);
+    Common::Net::BytesResult firstResult = receiveFrame(frames[0], timeout);
     if (!firstResult.isOk()) {
         return Common::Net::BatchResult::err({ 0, firstResult.unwrapErr() });
     }
     std::size_t count = 1;
 
     constexpr Timeout zeroTimeout { 0 };
-    while (count < slots.size()) {
-        Common::Net::BytesResult nextResult = receiveSlot(slots[count], zeroTimeout);
+    while (count < frames.size()) {
+        Common::Net::BytesResult nextResult = receiveFrame(frames[count], zeroTimeout);
         if (!nextResult.isOk()) {
             if (!nextResult.unwrapErr().is<Common::Net::ReceiveTimeout>()) {
                 return Common::Net::BatchResult::err({ count, nextResult.unwrapErr() });

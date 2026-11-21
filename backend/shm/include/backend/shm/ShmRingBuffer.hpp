@@ -1,6 +1,6 @@
 #pragma once
 
-#include "backend/memory/BufferSlot.hpp"
+#include "backend/message/IngressFrame.hpp"
 #include "backend/shm/ShmSlotLease.hpp"
 #include "backend/shm/sync/ShmSignaler.hpp"
 #include "common/compat/Span.hpp"
@@ -113,29 +113,28 @@ public:
     std::size_t popInto(Common::Compat::span<std::byte> destination, bool* wasFull = nullptr);
 
     /**
-     * @brief Vectorized reception draining up to slots.size() messages from the ring buffer.
+     * @brief Vectorized zero-copy reception draining up to frames.size() messages from the ring buffer.
      *
-     * Automatically adapts per slot: slots prepared for zero-copy (`slot.wantsLease()`) receive a
-     * leased view pointing directly to `ShmSlot::payload` with an attached `SettlementToken`; slots
-     * with a bound destination buffer (`!slot.wantsLease()`) copy the message into `slot.buffer`.
+     * Populates each `IngressFrame` with a zero-copy view pointing directly to `ShmSlot::payload`
+     * and an attached `Lease` (`ShmSlotLease`) that releases the ring slot's sequence counter upon
+     * handler settlement (or destruction).
      *
-     * @param slots Target buffer slots to populate with messages.
+     * @param frames Target frame descriptors to populate with zero-copy views and settlement leases.
      * @param wasFull Optional out-parameter set to true if the ring buffer was completely full prior to this pop.
      * @return Number of messages successfully received.
      */
     std::size_t popBatch(
-        Common::Compat::span<::Backend::BufferSlot> slots,
+        Common::Compat::span<::Backend::IngressFrame> frames,
         bool* wasFull = nullptr);
 
     /**
-     * @brief Populates @p slot from the next available ring slot (zero-copy leased view if `slot.wantsLease()`,
-     *        or copied into `slot.buffer` otherwise).
+     * @brief Populates @p frame with a zero-copy view and settlement lease for the next available ring slot.
      *
-     * @param slot Target buffer slot receiving the leased view or copied bytes.
+     * @param frame Target frame descriptor receiving the zero-copy view and settlement lease.
      * @param wasFull Optional out-parameter set to true if the ring buffer was completely full prior to this pop.
      * @return Number of bytes in the message, or 0 if queue is empty.
      */
-    std::size_t popSlot(::Backend::BufferSlot& slot, bool* wasFull = nullptr);
+    std::size_t popFrame(::Backend::IngressFrame& frame, bool* wasFull = nullptr);
 
     /**
      * @brief Releases a claimed ring slot back to producers and signals `notFullSync` if the ring was full.

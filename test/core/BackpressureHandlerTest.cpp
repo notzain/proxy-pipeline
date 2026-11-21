@@ -70,12 +70,10 @@ TEST_CASE("ChannelRegistry pauseAllInputs and resumeAllInputs control input chan
     REQUIRE(backend.channels().isAnyIngressPaused());
     REQUIRE(input->isIngressPaused());
 
-    // While paused, receiveSlot returns timeout
-    Backend::BufferSlot slot;
-    std::vector<std::byte> storage(1024);
-    slot.buffer = Common::Compat::span<std::byte>(storage.data(), storage.size());
+    // While paused, receiveFrame returns timeout
+    Backend::IngressFrame frame;
 
-    auto result = input->receiveSlot(slot, std::chrono::milliseconds(1));
+    auto result = input->receiveFrame(frame, std::chrono::milliseconds(1));
     REQUIRE_FALSE(result.isOk());
     REQUIRE(result.unwrapErr().is<Common::Net::ReceiveTimeout>());
     // Pending message was NOT consumed or dropped
@@ -87,9 +85,9 @@ TEST_CASE("ChannelRegistry pauseAllInputs and resumeAllInputs control input chan
     REQUIRE_FALSE(input->isIngressPaused());
 
     // Now message is received cleanly
-    result = input->receiveSlot(slot, std::chrono::milliseconds(5));
+    result = input->receiveFrame(frame, std::chrono::milliseconds(5));
     REQUIRE(result.isOk());
-    REQUIRE(slot.size == 5);
+    REQUIRE(frame.size() == 5);
     REQUIRE(input->pendingCount() == 0);
 }
 
@@ -171,7 +169,7 @@ TEST_CASE("Base Backend::IInputChannel provides atomic pauseIngress and resumeIn
     class MinimalInputChannel : public Backend::IInputChannel {
     public:
         using Backend::IInputChannel::IInputChannel;
-        BytesResult receiveSlot(Backend::BufferSlot&, Timeout) override
+        BytesResult receiveFrame(Backend::IngressFrame&, Timeout) override
         {
             return BytesResult::err(Common::Net::ReceiveTimeout { });
         }

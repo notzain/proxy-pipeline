@@ -1,8 +1,10 @@
 #pragma once
 
 #include "backend/channel/IInputChannel.hpp"
+#include "backend/memory/StagedPoolWindow.hpp"
 #include "common/compat/Span.hpp"
 #include "common/io/UniqueFd.hpp"
+#include "common/memory/BufferPool.hpp"
 #include "common/net/ISocketPoller.hpp"
 #include "common/net/SocketAddress.hpp"
 #include <cstddef>
@@ -35,7 +37,12 @@ public:
      * @param port UDP port to listen on.
      * @param receiveBufferSize Socket receive buffer size (SO_RCVBUF) in bytes. Defaults to 8MB.
      */
-    UdpInputChannel(std::string name, std::string host, std::uint16_t port, std::size_t receiveBufferSize = 8 * 1024 * 1024);
+    UdpInputChannel(
+        std::string name,
+        std::string host,
+        std::uint16_t port,
+        std::size_t receiveBufferSize = 8 * 1024 * 1024,
+        std::shared_ptr<Common::Memory::BufferPool> pool = nullptr);
     explicit UdpInputChannel(std::string host, std::uint16_t port, std::size_t receiveBufferSize = 8 * 1024 * 1024);
 
     /**
@@ -49,15 +56,15 @@ public:
     UdpInputChannel& operator=(UdpInputChannel&&) noexcept;
 
     /**
-     * @brief Reads a datagram and serializes an in-place envelope directly into slot.buffer.
+     * @brief Reads a datagram and serializes an in-place envelope directly into a pooled IngressFrame.
      */
-    Common::Net::BytesResult receiveSlot(::Backend::BufferSlot& slot, Timeout timeout) override;
+    Common::Net::BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout timeout) override;
 
     /**
-     * @brief Drains a batch of incoming UDP datagrams into destination buffers as envelopes.
+     * @brief Drains a batch of incoming UDP datagrams into IngressFrames as envelopes.
      */
     Common::Net::BatchResult receiveBatch(
-        Common::Compat::span<::Backend::BufferSlot> slots,
+        Common::Compat::span<::Backend::IngressFrame> frames,
         Timeout timeout) override;
 
     /**
@@ -85,6 +92,7 @@ private:
     Common::Io::UniqueFd m_socketFd;
     Common::Net::SocketAddress m_boundAddr;
     std::unique_ptr<Common::Net::ISocketPoller> m_poller;
+    ::Backend::StagedPoolWindow<32> m_poolWindow;
 };
 
 } // namespace Core::Net

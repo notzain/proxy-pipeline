@@ -25,7 +25,7 @@ std::unique_ptr<::Backend::IInputChannel> UdsBackend::createInputChannel(std::st
     std::string defaultPath = fmt::format("/tmp/proxy_uds_{}.sock", name);
     std::string path = config.getOr<std::string>(key, config.getOr<std::string>("uds.path", defaultPath));
 
-    return std::make_unique<UdsInputChannel>(std::string(name), std::move(path));
+    return std::make_unique<UdsInputChannel>(std::string(name), std::move(path), bufferPool());
 }
 
 std::unique_ptr<::Backend::IOutputChannel> UdsBackend::createOutputChannel(std::string_view name, const ::Backend::IConfig& config)

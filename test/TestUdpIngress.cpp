@@ -108,26 +108,24 @@ public:
     {
     }
 
-    BytesResult receiveSlot(::Backend::BufferSlot& slot, Timeout) override
+    BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout) override
     {
-        slot.size = 0;
+        frame.reset();
         if (m_index < m_messages.size()) {
             const auto& msg = m_messages[m_index++];
-            std::size_t count = std::min(slot.buffer.size(), msg.size());
-            std::memcpy(slot.buffer.data(), msg.data(), count);
-            slot.size = count;
-            return BytesResult::ok(count);
+            frame.assign(Common::Compat::span<const std::byte>(msg.data(), msg.size()));
+            return BytesResult::ok(msg.size());
         }
         return BytesResult::err(Common::Net::ReceiveTimeout { });
     }
 
     BatchResult receiveBatch(
-        Common::Compat::span<::Backend::BufferSlot> slots,
+        Common::Compat::span<::Backend::IngressFrame> frames,
         Timeout timeout) override
     {
         std::size_t count = 0;
-        while (count < slots.size()) {
-            BytesResult result = receiveSlot(slots[count], timeout);
+        while (count < frames.size()) {
+            BytesResult result = receiveFrame(frames[count], timeout);
             if (result.isOk()) {
                 count++;
             } else if (result.unwrapErr().is<Common::Net::ReceiveTimeout>()) {
@@ -327,18 +325,17 @@ TEST_CASE("Core::Net::UdpInputChannel receives external UDP datagrams as envelop
     REQUIRE(channel.getHost() == "127.0.0.1");
     REQUIRE(channel.getPort() == testPort);
 
-    SECTION("Receive single datagram into preallocated buffer")
+    SECTION("Receive single datagram into IngressFrame")
     {
         std::string expectedPayload = "<order><customer>Bob</customer><item>Gizmo</item><quantity>5</quantity></order>";
         sendTestUdpDatagram("127.0.0.1", testPort, expectedPayload);
 
-        std::array<std::byte, 2048> buffer;
-        Backend::BufferSlot slot { Common::Compat::span<std::byte>(buffer), 0 };
-        auto receiveResult = channel.receiveSlot(slot, std::chrono::milliseconds(500));
+        Backend::IngressFrame frame;
+        auto receiveResult = channel.receiveFrame(frame, std::chrono::milliseconds(500));
 
         REQUIRE(receiveResult.isOk());
         REQUIRE(receiveResult.unwrap() > expectedPayload.size());
-        auto view = Backend::MessageView::from(slot.filledSpan());
+        auto view = Backend::MessageView::from(frame.payload());
         REQUIRE(view.has_value());
         CHECK(view->protocol() == Backend::MetadataTraits<Core::Net::UdpMetadata>::protocol);
 
@@ -354,29 +351,27 @@ TEST_CASE("Core::Net::UdpInputChannel receives external UDP datagrams as envelop
 TEST_CASE("Core::Net::UdpInputChannel rejects truncated datagrams", "[net][udp][hardening]")
 {
     constexpr std::uint16_t testPort = 19877;
-    Core::Net::UdpInputChannel channel("127.0.0.1", testPort);
+    auto smallPool = std::make_shared<Common::Memory::BufferPool>(80, 4);
+    Core::Net::UdpInputChannel channel("udp_ingress", "127.0.0.1", testPort, 8 * 1024 * 1024, smallPool);
     REQUIRE(channel.getNativeSocket() >= 0);
 
     const std::string oversizedPayload(100, 'x');
     sendTestUdpDatagram("127.0.0.1", testPort, oversizedPayload);
 
-    std::array<std::byte, 80> buffer { };
-    Backend::BufferSlot slot { buffer, 0 };
-    auto result = channel.receiveSlot(slot, std::chrono::milliseconds(500));
+    Backend::IngressFrame frame;
+    auto result = channel.receiveFrame(frame, std::chrono::milliseconds(500));
 
     REQUIRE_FALSE(result.isOk());
     const auto* failure = std::get_if<Common::Net::ReceiveFailure>(&result.unwrapErr());
     REQUIRE(failure != nullptr);
     CHECK(failure->code == std::make_error_code(std::errc::message_size));
-    CHECK(slot.size == 0);
+    CHECK(frame.size() == 0);
 
     sendTestUdpDatagram("127.0.0.1", testPort, oversizedPayload);
-    std::array<Backend::BufferSlot, 1> slots {
-        Backend::BufferSlot { Common::Compat::span<std::byte>(buffer), 0 }
-    };
-    auto batchResult = channel.receiveBatch(slots, std::chrono::milliseconds(500));
+    std::array<Backend::IngressFrame, 1> frames;
+    auto batchResult = channel.receiveBatch(frames, std::chrono::milliseconds(500));
     REQUIRE_FALSE(batchResult.isOk());
-    CHECK(slots[0].size == 0);
+    CHECK(frames[0].size() == 0);
 }
 
 TEST_CASE("UDP channel moves preserve their names", "[net][udp][move]")

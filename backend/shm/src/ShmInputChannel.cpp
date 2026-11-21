@@ -40,11 +40,6 @@ bool ShmInputChannel::isValid() const noexcept
     return m_ring && m_ring->isValid();
 }
 
-bool ShmInputChannel::providesOwnMemory() const noexcept
-{
-    return true;
-}
-
 void ShmInputChannel::reset()
 {
     if (m_ring) {
@@ -52,21 +47,20 @@ void ShmInputChannel::reset()
     }
 }
 
-BytesResult ShmInputChannel::receiveSlot(::Backend::BufferSlot& slot, Timeout timeout)
+BytesResult ShmInputChannel::receiveFrame(::Backend::IngressFrame& frame, Timeout timeout)
 {
-    slot.size = 0;
+    frame.reset();
     if (!isValid()) {
         return BytesResult::err(Common::Net::ReceiveClosed { });
     }
 
     auto tryDequeue = [&]() -> std::size_t {
-        return m_ring->popSlot(slot);
+        return m_ring->popFrame(frame);
     };
 
     // Fast-path: non-blocking immediate dequeue
     std::size_t bytes = tryDequeue();
     if (bytes > 0) {
-        slot.size = bytes;
         return BytesResult::ok(bytes);
     }
     if (timeout.count() == 0) {
@@ -81,7 +75,6 @@ BytesResult ShmInputChannel::receiveSlot(::Backend::BufferSlot& slot, Timeout ti
         cpuPause();
         bytes = tryDequeue();
         if (bytes > 0) {
-            slot.size = bytes;
             return BytesResult::ok(bytes);
         }
     }
@@ -97,7 +90,6 @@ BytesResult ShmInputChannel::receiveSlot(::Backend::BufferSlot& slot, Timeout ti
 
         bytes = tryDequeue();
         if (bytes > 0) {
-            slot.size = bytes;
             return BytesResult::ok(bytes);
         }
     }
@@ -106,17 +98,17 @@ BytesResult ShmInputChannel::receiveSlot(::Backend::BufferSlot& slot, Timeout ti
 }
 
 BatchResult ShmInputChannel::receiveBatch(
-    Common::Compat::span<::Backend::BufferSlot> slots,
+    Common::Compat::span<::Backend::IngressFrame> frames,
     Timeout timeout)
 {
-    if (!isValid() || slots.empty()) {
-        return slots.empty()
+    if (!isValid() || frames.empty()) {
+        return frames.empty()
             ? BatchResult::err({ 0, Common::Net::ReceiveFailure { std::make_error_code(std::errc::invalid_argument) } })
             : BatchResult::err({ 0, Common::Net::ReceiveClosed { } });
     }
 
     auto tryDequeueBatch = [&]() -> std::size_t {
-        return m_ring->popBatch(slots);
+        return m_ring->popBatch(frames);
     };
 
     // Fast-path: speculative burst dequeue

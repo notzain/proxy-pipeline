@@ -44,10 +44,8 @@ public:
 
     ~VendorInputChannel() override;
 
-    [[nodiscard]] bool providesOwnMemory() const noexcept override;
-
-    Common::Net::BytesResult receiveSlot(
-        ::Backend::BufferSlot& slot,
+    Common::Net::BytesResult receiveFrame(
+        ::Backend::IngressFrame& frame,
         Timeout timeout) override;
 
     void setReceiver(std::shared_ptr<Sdk::VendorReceiver> receiver);

@@ -1,8 +1,9 @@
+#include "backend/message/IngressFrame.hpp"
+#include "backend/message/MessageView.hpp"
 #include "common/compat/Jthread.hpp"
 #include "common/compat/Span.hpp"
 #include "common/compat/StopToken.hpp"
 #include "common/queue/SpscQueue.hpp"
-#include "core/threading/MessageTask.hpp"
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
@@ -260,87 +261,81 @@ TEST_CASE("Common::Queue::SpscQueue tryPushInPlace returns nullopt when another 
     CHECK(drainAll(q, 2) == std::vector<int> { 1, 2 });
 }
 
-TEST_CASE("Common::Queue::SpscQueue Core::Threading::MessageTask round-trip via assign", "[spsc][inplace]")
+TEST_CASE("Common::Queue::SpscQueue Backend::IngressFrame round-trip via assign", "[spsc][inplace]")
 {
-    Common::Queue::SpscQueue<Core::Threading::MessageTask, 4> q;
+    Common::Queue::SpscQueue<Backend::IngressFrame, 4> q;
     const std::string payload = "zero-copy payload";
 
-    q.pushInPlace(1, [&](Common::Compat::span<Core::Threading::MessageTask> slots) {
+    q.pushInPlace(1, [&](Common::Compat::span<Backend::IngressFrame> slots) {
         slots[0].assign(
-            "chan",
             Common::Compat::span<const std::byte>(
                 reinterpret_cast<const std::byte*>(payload.data()),
                 payload.size()));
+        slots[0].setChannelIndex(3);
         return std::size_t { 1 };
     });
 
     std::string gotPayload;
-    std::string gotName;
-    q.drainContiguous(4, [&](Common::Compat::span<const Core::Threading::MessageTask> tasks) {
-        auto p = tasks[0].payload();
+    std::uint16_t gotChannelIdx = 0;
+    q.drainContiguous(4, [&](Common::Compat::span<const Backend::IngressFrame> frames) {
+        auto p = frames[0].payload();
         gotPayload.assign(reinterpret_cast<const char*>(p.data()), p.size());
-        gotName = tasks[0].channelName();
+        gotChannelIdx = frames[0].channelIndex();
     });
-    CHECK(gotName == "chan");
+    CHECK(gotChannelIdx == 3);
     CHECK(gotPayload == payload);
 }
 
-TEST_CASE("Core::Threading::MessageTask caches and reconstructs pre-parsed MessageView without re-parsing", "[spsc][task]")
+TEST_CASE("Backend::IngressFrame resolves MessageView cleanly across moves", "[spsc][frame]")
 {
     const std::string meta = "meta123";
     const std::string body = "payload456";
-    auto frame = Backend::MessageView::pack(
+    auto wire = Backend::MessageView::pack(
         Backend::ProtocolId { 17 },
         Common::Compat::span<const std::byte>(reinterpret_cast<const std::byte*>(meta.data()), meta.size()),
         Common::Compat::span<const std::byte>(reinterpret_cast<const std::byte*>(body.data()), body.size()),
         777888999ULL);
-    REQUIRE(frame.has_value());
+    REQUIRE(wire.has_value());
 
-    auto initialView = Backend::MessageView::from(*frame);
-    REQUIRE(initialView.has_value());
+    Backend::IngressFrame frame;
+    frame.assign(*wire);
 
-    Core::Threading::MessageTask task;
-    task.assign("ch_fast", *frame);
-    CHECK_FALSE(task.parsedView().has_value());
+    auto resolved = frame.resolveMessageView();
+    REQUIRE(resolved.has_value());
+    CHECK(resolved->protocol() == Backend::ProtocolId { 17 });
+    CHECK(resolved->timestampNs() == 777888999ULL);
+    CHECK(resolved->metadata().size() == meta.size());
+    CHECK(resolved->payload().size() == body.size());
 
-    task.setParsedEnvelope(*initialView);
-    auto cached = task.parsedView();
-    REQUIRE(cached.has_value());
-    CHECK(cached->protocol() == Backend::ProtocolId { 17 });
-    CHECK(cached->timestampNs() == 777888999ULL);
-    CHECK(cached->metadata().size() == meta.size());
-    CHECK(cached->payload().size() == body.size());
-
-    // Moving the task preserves pre-parsed envelope metadata and rebinds spans to moved inline buffer
-    Core::Threading::MessageTask movedTask(std::move(task));
-    auto movedCached = movedTask.parsedView();
-    REQUIRE(movedCached.has_value());
-    CHECK(movedCached->protocol() == Backend::ProtocolId { 17 });
-    CHECK(movedCached->timestampNs() == 777888999ULL);
-    std::string movedBody(reinterpret_cast<const char*>(movedCached->payload().data()), movedCached->payload().size());
+    // Moving the frame preserves the payload span for downstream resolution
+    Backend::IngressFrame movedFrame(std::move(frame));
+    auto movedResolved = movedFrame.resolveMessageView();
+    REQUIRE(movedResolved.has_value());
+    CHECK(movedResolved->protocol() == Backend::ProtocolId { 17 });
+    CHECK(movedResolved->timestampNs() == 777888999ULL);
+    std::string movedBody(reinterpret_cast<const char*>(movedResolved->payload().data()), movedResolved->payload().size());
     CHECK(movedBody == body);
 }
 
-TEST_CASE("Common::Queue::SpscQueue single-producer lockless pushBatch and MessageTask inline name storage", "[spsc][task]")
+TEST_CASE("Common::Queue::SpscQueue single-producer lockless pushBatch with Backend::IngressFrame", "[spsc][frame]")
 {
-    Common::Queue::SpscQueue<Core::Threading::MessageTask, 8> q;
-    const std::string longChannelName = "very_long_channel_name_exceeding_15_byte_sso_limit";
-    const std::string payload = "lockless-spsc-payload";
+    Common::Queue::SpscQueue<Backend::IngressFrame, 8> q;
+    const std::string msg0 = "lockless-spsc-payload-0";
+    const std::string msg1 = "lockless-spsc-payload-1";
 
-    REQUIRE(q.tryPushBatchSingleProducer(2, [&](Core::Threading::MessageTask& slot, std::size_t idx) {
-        std::string msg = payload + std::to_string(idx);
-        slot.assign(
-            longChannelName,
-            Common::Compat::span<const std::byte>(reinterpret_cast<const std::byte*>(msg.data()), msg.size()));
+    REQUIRE(q.tryPushBatchSingleProducer(2, [&](Backend::IngressFrame& slot, std::size_t idx) {
+        const auto& src = (idx == 0) ? msg0 : msg1;
+        slot.assign(Common::Compat::span<const std::byte>(reinterpret_cast<const std::byte*>(src.data()), src.size()));
+        slot.setChannelIndex(static_cast<std::uint16_t>(idx + 10));
     }));
 
     std::size_t count = 0;
-    q.drainContiguous(8, [&](Common::Compat::span<const Core::Threading::MessageTask> tasks) {
-        REQUIRE(tasks.size() == 2);
-        for (std::size_t i = 0; i < tasks.size(); ++i) {
-            CHECK(tasks[i].channelName() == longChannelName);
-            std::string got(reinterpret_cast<const char*>(tasks[i].payload().data()), tasks[i].payload().size());
-            CHECK(got == payload + std::to_string(i));
+    q.drainContiguous(8, [&](Common::Compat::span<const Backend::IngressFrame> frames) {
+        REQUIRE(frames.size() == 2);
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            CHECK(frames[i].channelIndex() == i + 10);
+            std::string got(reinterpret_cast<const char*>(frames[i].payload().data()), frames[i].payload().size());
+            CHECK(got == ((i == 0) ? msg0 : msg1));
             ++count;
         }
     });
