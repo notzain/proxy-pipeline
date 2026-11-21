@@ -9,6 +9,30 @@
 
 namespace Core::Threading::Detail {
 
+namespace {
+
+    /**
+     * @brief Resolves a MessageView for an incoming packet, using raw wrapping for leased views,
+     *        reusing a pre-parsed view when available, or parsing from the wire buffer.
+     */
+    std::optional<Backend::MessageView> resolveMessageView(
+        Common::Compat::span<const std::byte> rawMessage,
+        bool isRaw,
+        const std::optional<Backend::MessageView>* preParsed) noexcept
+    {
+        // Raw payloads (e.g. leased vendor memory) carry no wire header and are never parsed as envelopes,
+        // so a payload that happens to resemble a header cannot be misinterpreted.
+        if (isRaw) {
+            return Backend::MessageView(rawMessage);
+        }
+        if (preParsed && preParsed->has_value()) {
+            return *preParsed;
+        }
+        return Backend::MessageView::from(rawMessage);
+    }
+
+} // namespace
+
 void dispatchReceivedBatch(
     Handler::IHandler& handler,
     std::string_view channelName,
@@ -16,7 +40,8 @@ void dispatchReceivedBatch(
     Common::Compat::span<const ::Backend::PayloadFormat> formats,
     Common::Compat::span<::Backend::Lease> leases,
     std::size_t& invalidEnvelopeCount,
-    std::mutex* handlerMutex)
+    std::mutex* handlerMutex,
+    Common::Compat::span<const std::optional<::Backend::MessageView>> preParsedViews)
 {
     auto& registry = Telemetry::MetricsRegistry::instance();
     auto& s_msgCounter = registry.counter(
@@ -28,16 +53,14 @@ void dispatchReceivedBatch(
 
     Common::Memory::ParallelArray<32, Backend::MessageView, Backend::Lease> validBatch;
     const bool hasLeases = !leases.empty();
+    const bool hasPreParsed = (preParsedViews.size() == rawMessages.size());
     std::size_t batchBytes = 0;
 
     for (std::size_t i = 0; i < rawMessages.size(); ++i) {
         const auto rawMessage = rawMessages[i];
         const bool isRaw = !formats.empty() && formats[i] == Backend::PayloadFormat::Raw;
-        // Raw payloads (e.g. leased vendor memory) carry no wire header and are never parsed as envelopes,
-        // so a payload that happens to resemble a header cannot be misinterpreted.
-        auto optView = isRaw
-            ? std::optional<Backend::MessageView>(Backend::MessageView(rawMessage))
-            : Backend::MessageView::from(rawMessage);
+        const auto* preParsed = hasPreParsed ? &preParsedViews[i] : nullptr;
+        auto optView = resolveMessageView(rawMessage, isRaw, preParsed);
         if (!optView) {
             if (hasLeases) {
                 leases[i].reject();

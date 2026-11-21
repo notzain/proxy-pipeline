@@ -192,21 +192,6 @@ MessageView::MessageView(
     Common::Compat::span<const std::byte> metadata,
     Common::Compat::span<const std::byte> payload,
     ProtocolId protocol,
-    std::uint64_t timestampNs) noexcept
-    : m_rawBuffer(rawBuffer)
-    , m_metadata(metadata)
-    , m_payload(payload)
-    , m_timestampNs(timestampNs)
-    , m_protocol(protocol)
-    , m_version(EnvelopeVersion)
-{
-}
-
-MessageView::MessageView(
-    Common::Compat::span<const std::byte> rawBuffer,
-    Common::Compat::span<const std::byte> metadata,
-    Common::Compat::span<const std::byte> payload,
-    ProtocolId protocol,
     std::uint64_t timestampNs,
     std::uint8_t version) noexcept
     : m_rawBuffer(rawBuffer)

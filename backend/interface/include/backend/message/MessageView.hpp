@@ -165,7 +165,8 @@ public:
         Common::Compat::span<const std::byte> metadata,
         Common::Compat::span<const std::byte> payload,
         ProtocolId protocol,
-        std::uint64_t timestampNs) noexcept;
+        std::uint64_t timestampNs,
+        std::uint8_t version = EnvelopeVersion) noexcept;
 
     [[nodiscard]] Common::Compat::span<const std::byte> payload() const noexcept;
 
@@ -208,14 +209,6 @@ public:
     }
 
 private:
-    MessageView(
-        Common::Compat::span<const std::byte> rawBuffer,
-        Common::Compat::span<const std::byte> metadata,
-        Common::Compat::span<const std::byte> payload,
-        ProtocolId protocol,
-        std::uint64_t timestampNs,
-        std::uint8_t version) noexcept;
-
     Common::Compat::span<const std::byte> m_rawBuffer { };
     Common::Compat::span<const std::byte> m_metadata { };
     Common::Compat::span<const std::byte> m_payload { };

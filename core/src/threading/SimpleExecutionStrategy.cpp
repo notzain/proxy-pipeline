@@ -36,6 +36,10 @@ void SimpleExecutionStrategy::start(Handler::IHandler& handler)
                 if (stoken.stop_requested() || !m_running.load(std::memory_order_acquire)) {
                     return;
                 }
+                if (channel.isIngressPaused()) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    return;
+                }
 
                 // Reset slot state and bind caller buffer only if the channel writes into caller memory.
                 auto& slot = scratch.prepareSync(channel)[0];

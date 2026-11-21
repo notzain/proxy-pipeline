@@ -284,3 +284,39 @@ TEST_CASE("Common::Queue::SpscQueue Core::Threading::MessageTask round-trip via 
     CHECK(gotName == "chan");
     CHECK(gotPayload == payload);
 }
+
+TEST_CASE("Core::Threading::MessageTask caches and reconstructs pre-parsed MessageView without re-parsing", "[spsc][task]")
+{
+    const std::string meta = "meta123";
+    const std::string body = "payload456";
+    auto frame = Backend::MessageView::pack(
+        Backend::ProtocolId { 17 },
+        Common::Compat::span<const std::byte>(reinterpret_cast<const std::byte*>(meta.data()), meta.size()),
+        Common::Compat::span<const std::byte>(reinterpret_cast<const std::byte*>(body.data()), body.size()),
+        777888999ULL);
+    REQUIRE(frame.has_value());
+
+    auto initialView = Backend::MessageView::from(*frame);
+    REQUIRE(initialView.has_value());
+
+    Core::Threading::MessageTask task;
+    task.assign("ch_fast", *frame);
+    CHECK_FALSE(task.parsedView().has_value());
+
+    task.setParsedEnvelope(*initialView);
+    auto cached = task.parsedView();
+    REQUIRE(cached.has_value());
+    CHECK(cached->protocol() == Backend::ProtocolId { 17 });
+    CHECK(cached->timestampNs() == 777888999ULL);
+    CHECK(cached->metadata().size() == meta.size());
+    CHECK(cached->payload().size() == body.size());
+
+    // Moving the task preserves pre-parsed envelope metadata and rebinds spans to moved inline buffer
+    Core::Threading::MessageTask movedTask(std::move(task));
+    auto movedCached = movedTask.parsedView();
+    REQUIRE(movedCached.has_value());
+    CHECK(movedCached->protocol() == Backend::ProtocolId { 17 });
+    CHECK(movedCached->timestampNs() == 777888999ULL);
+    std::string movedBody(reinterpret_cast<const char*>(movedCached->payload().data()), movedCached->payload().size());
+    CHECK(movedBody == body);
+}

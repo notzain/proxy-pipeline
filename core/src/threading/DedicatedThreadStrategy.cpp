@@ -43,6 +43,10 @@ void DedicatedThreadStrategy::start(Handler::IHandler& handler)
             std::size_t invalidEnvelopeCount = 0;
 
             while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {
+                if (channelPtr->isIngressPaused()) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    continue;
+                }
                 // Synchronous dispatch: handler consumes the batch on this thread before the next poll.
                 auto slots = scratch.prepareSync(*channelPtr);
                 auto result = channelPtr->receiveBatch(slots, channelTimeout);

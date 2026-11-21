@@ -165,3 +165,22 @@ TEST_CASE("Output channel send transparently coordinates ingress pause and resum
     REQUIRE_FALSE(backend.channels().isAnyIngressPaused());
     REQUIRE_FALSE(input->isIngressPaused());
 }
+
+TEST_CASE("Base Backend::IInputChannel provides atomic pauseIngress and resumeIngress state", "[core][handler][backpressure]")
+{
+    class MinimalInputChannel : public Backend::IInputChannel {
+    public:
+        using Backend::IInputChannel::IInputChannel;
+        BytesResult receiveSlot(Backend::BufferSlot&, Timeout) override
+        {
+            return BytesResult::err(Common::Net::ReceiveTimeout { });
+        }
+    };
+
+    MinimalInputChannel ch("minimal_in");
+    CHECK_FALSE(ch.isIngressPaused());
+    ch.pauseIngress();
+    CHECK(ch.isIngressPaused());
+    ch.resumeIngress();
+    CHECK_FALSE(ch.isIngressPaused());
+}

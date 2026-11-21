@@ -68,7 +68,7 @@ private:
     std::vector<std::byte> m_storage;
 
     // Lock-free tagged Treiber stack of free block indices
-    std::vector<std::uint32_t> m_nextFree;
+    std::vector<std::atomic<std::uint32_t>> m_nextFree;
     alignas(64) std::atomic<std::uint64_t> m_head { packHead(0, InvalidIndex) };
     alignas(64) std::atomic<std::size_t> m_available { 0 };
 };

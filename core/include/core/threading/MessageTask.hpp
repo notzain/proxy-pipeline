@@ -1,12 +1,14 @@
 #pragma once
 
 #include "backend/memory/Lease.hpp"
+#include "backend/message/MessageView.hpp"
 #include "backend/message/PayloadFormat.hpp"
 #include "common/compat/Span.hpp"
 #include "common/memory/BufferSlice.hpp"
 #include "common/memory/DynamicBuffer.hpp"
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -70,6 +72,17 @@ public:
     [[nodiscard]] Backend::PayloadFormat format() const noexcept;
 
     /**
+     * @brief Caches pre-parsed envelope header fields (protocol, metadataLength, payloadLength, timestampNs, version)
+     *        when validated at ingress so worker threads can construct MessageView without re-parsing the header.
+     */
+    void setParsedEnvelope(const Backend::MessageView& parsed) noexcept;
+
+    /**
+     * @brief Reconstructs the pre-parsed MessageView pointing into this task's current payload buffer, if cached.
+     */
+    [[nodiscard]] std::optional<Backend::MessageView> parsedView() const noexcept;
+
+    /**
      * @brief Attaches the transport ownership lease travelling with this message.
      */
     void setLease(Backend::Lease lease) noexcept;
@@ -89,6 +102,12 @@ private:
     Common::Memory::DynamicBuffer m_spillBuffer;
     Common::Compat::span<const std::byte> m_leasedView { };
     bool m_leased { false };
+    bool m_hasParsedEnvelope { false };
+    std::uint8_t m_parsedVersion { Backend::EnvelopeVersion };
+    Backend::ProtocolId m_parsedProtocol { Backend::RawProtocol };
+    std::uint16_t m_parsedMetaLen { 0 };
+    std::uint32_t m_parsedPayloadLen { 0 };
+    std::uint64_t m_parsedTimestampNs { 0 };
     mutable Backend::Lease m_lease;
 };
 

@@ -7,15 +7,15 @@ BufferPool::BufferPool(std::size_t blockSize, std::size_t blockCount)
     : m_blockSize(blockSize)
     , m_blockCount(blockCount)
     , m_storage(blockSize * blockCount)
-    , m_nextFree(blockCount, InvalidIndex)
+    , m_nextFree(blockCount)
     , m_available(blockCount)
 {
     if (blockCount > 0) {
         for (std::size_t i = 0; i + 1 < blockCount; ++i) {
-            m_nextFree[i] = static_cast<std::uint32_t>(i + 1);
+            m_nextFree[i].store(static_cast<std::uint32_t>(i + 1), std::memory_order_relaxed);
         }
-        m_nextFree[blockCount - 1] = InvalidIndex;
-        m_head.store(packHead(0, 0), std::memory_order_relaxed);
+        m_nextFree[blockCount - 1].store(InvalidIndex, std::memory_order_relaxed);
+        m_head.store(packHead(0, 0), std::memory_order_release);
     }
 }
 
@@ -29,7 +29,7 @@ std::optional<BufferSlice> BufferPool::acquire()
         if (idx == InvalidIndex) {
             return std::nullopt;
         }
-        const std::uint32_t next = m_nextFree[idx];
+        const std::uint32_t next = m_nextFree[idx].load(std::memory_order_relaxed);
         const std::uint64_t desired = packHead(unpackTag(head) + 1U, next);
         if (m_head.compare_exchange_weak(head, desired, std::memory_order_acq_rel, std::memory_order_acquire)) {
             m_available.fetch_sub(1, std::memory_order_relaxed);
@@ -46,7 +46,7 @@ void BufferPool::release(std::size_t blockIndex) noexcept
 
     std::uint64_t head = m_head.load(std::memory_order_relaxed);
     while (true) {
-        m_nextFree[idx] = unpackIndex(head);
+        m_nextFree[idx].store(unpackIndex(head), std::memory_order_relaxed);
         const std::uint64_t desired = packHead(unpackTag(head) + 1U, idx);
         if (m_head.compare_exchange_weak(head, desired, std::memory_order_release, std::memory_order_relaxed)) {
             m_available.fetch_add(1, std::memory_order_relaxed);

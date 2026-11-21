@@ -3,6 +3,7 @@
 #include "backend/memory/BufferSlot.hpp"
 #include "common/compat/Span.hpp"
 #include "common/net/ReceiveResult.hpp"
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <string>
@@ -25,8 +26,8 @@ public:
     using BatchResult = Common::Net::BatchResult;
 
     explicit IInputChannel(std::string name = "");
-    IInputChannel(const IInputChannel&) = default;
-    IInputChannel& operator=(const IInputChannel&) = default;
+    IInputChannel(const IInputChannel&);
+    IInputChannel& operator=(const IInputChannel&);
     virtual ~IInputChannel() = default;
 
     /**
@@ -90,11 +91,12 @@ public:
     [[nodiscard]] virtual bool isIngressPaused() const noexcept;
 
 protected:
-    IInputChannel(IInputChannel&&) noexcept = default;
-    IInputChannel& operator=(IInputChannel&&) noexcept = default;
+    IInputChannel(IInputChannel&&) noexcept;
+    IInputChannel& operator=(IInputChannel&&) noexcept;
 
 private:
     std::string m_name;
+    std::atomic<bool> m_ingressPaused { false };
 };
 
 } // namespace Backend

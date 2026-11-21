@@ -23,13 +23,20 @@ namespace {
         std::size_t channelIdx,
         Common::Compat::span<const std::byte> rawPacket,
         ::Backend::PayloadFormat format,
-        std::size_t numWorkers) noexcept
+        std::size_t numWorkers,
+        std::optional<::Backend::MessageView>* outParsedView = nullptr) noexcept
     {
-        if (numWorkers <= 1) {
-            return 0;
+        if (outParsedView) {
+            outParsedView->reset();
         }
         if (format == ::Backend::PayloadFormat::Enveloped) {
             if (const auto optView = Backend::MessageView::from(rawPacket)) {
+                if (outParsedView) {
+                    *outParsedView = *optView;
+                }
+                if (numWorkers <= 1) {
+                    return 0;
+                }
                 const auto meta = optView->metadata();
                 if (!meta.empty()) {
                     // FNV-1a mix of channel index + protocol + opaque metadata bytes to pin flow to a consistent worker
@@ -41,6 +48,9 @@ namespace {
                     return static_cast<std::size_t>(hash % numWorkers);
                 }
             }
+        }
+        if (numWorkers <= 1) {
+            return 0;
         }
         return channelIdx % numWorkers;
     }
@@ -56,7 +66,7 @@ namespace {
     {
         const std::size_t drainCount = tasks.size();
         std::size_t batchStart = 0;
-        Common::Memory::ParallelArray<16, Common::Compat::span<const std::byte>, ::Backend::PayloadFormat, ::Backend::Lease> batch;
+        Common::Memory::ParallelArray<16, Common::Compat::span<const std::byte>, ::Backend::PayloadFormat, ::Backend::Lease, std::optional<::Backend::MessageView>> batch;
 
         // Group consecutive tasks from the same input channel so IHandler::processBatch() runs vectorized.
         while (batchStart < drainCount) {
@@ -68,10 +78,12 @@ namespace {
             std::size_t spanCount = batchEnd - batchStart;
             batch.clear();
             for (std::size_t k = 0; k < spanCount; ++k) {
+                const auto& task = tasks[batchStart + k];
                 batch.push_back(
-                    Common::Memory::ByteView(tasks[batchStart + k].payload()),
-                    tasks[batchStart + k].format(),
-                    std::move(tasks[batchStart + k].lease()));
+                    Common::Memory::ByteView(task.payload()),
+                    task.format(),
+                    std::move(task.lease()),
+                    task.parsedView());
             }
             Detail::dispatchReceivedBatch(
                 handler,
@@ -80,7 +92,8 @@ namespace {
                 batch.span<1>(),
                 batch.span<2>(),
                 invalidEnvelopeCount,
-                handlerMutex);
+                handlerMutex,
+                batch.span<3>());
             batchStart = batchEnd;
         }
     }
@@ -95,7 +108,8 @@ namespace {
         MessageTask& task,
         std::string_view channelName,
         ::Backend::BufferSlot& slot,
-        std::optional<Common::Memory::BufferSlice>& preSlice)
+        std::optional<Common::Memory::BufferSlice>& preSlice,
+        const std::optional<::Backend::MessageView>& preParsed = std::nullopt)
     {
         if (slot.isLeased()) {
             // Zero-copy external view (e.g. Vendor): transfer view + lease without touching buffers.
@@ -114,11 +128,14 @@ namespace {
                 task.assign(channelName, preSlice->span().subspan(0, pktSize));
             }
             preSlice.reset();
-            return;
+        } else {
+            // Pool was exhausted: copy from fallback scratch buffer.
+            task.assign(channelName, slot.filledSpan());
         }
 
-        // Pool was exhausted: copy from fallback scratch buffer.
-        task.assign(channelName, slot.filledSpan());
+        if (preParsed.has_value()) {
+            task.setParsedEnvelope(*preParsed);
+        }
     }
 
     /**
@@ -130,13 +147,18 @@ namespace {
         std::size_t channelIdx,
         Common::Compat::span<const ::Backend::BufferSlot> slots,
         std::size_t expectedWorkerIdx,
-        std::size_t numWorkers) noexcept
+        std::size_t numWorkers,
+        Common::Compat::span<std::optional<::Backend::MessageView>> parsedViews) noexcept
     {
         std::size_t runEnd = startIndex + 1;
         while (runEnd < totalReceived) {
             Common::Memory::ByteView nextSpan(slots[runEnd].filledSpan());
-            if (computeFlowWorkerIndex(channelIdx, nextSpan, slots[runEnd].format(), numWorkers) != expectedWorkerIdx) {
+            std::optional<::Backend::MessageView> nextParsed;
+            if (computeFlowWorkerIndex(channelIdx, nextSpan, slots[runEnd].format(), numWorkers, &nextParsed) != expectedWorkerIdx) {
                 break;
+            }
+            if (runEnd < parsedViews.size()) {
+                parsedViews[runEnd] = nextParsed;
             }
             ++runEnd;
         }
@@ -200,6 +222,10 @@ namespace {
                 ctx.ingressResumeCounter.increment();
             }
         }
+        if (ctx.channel.isIngressPaused()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return true;
+        }
 
         auto batchSlots = ctx.scratch.preparePooled(ctx.channel, ctx.bufferPool);
 
@@ -247,6 +273,10 @@ namespace {
             ctx.channel.resumeIngress();
             ctx.ingressResumeCounter.increment();
         }
+        if (ctx.channel.isIngressPaused()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return true;
+        }
 
         // Strict FIFO must inspect packet headers (IP/port) BEFORE choosing which worker SPSC queue to push to,
         // so we cannot write directly into a worker's SPSC ring before receiveBatch(). Instead, we pre-attach
@@ -267,16 +297,30 @@ namespace {
 
         // Coalesce consecutive packets that hash to the same worker into a single pushBatch() call.
         const std::size_t numWorkers = queues.size();
+        std::array<std::optional<::Backend::MessageView>, 16> parsedViews;
         std::size_t runStart = 0;
         while (runStart < received) {
             Common::Memory::ByteView firstSpan(batchSlots[runStart].filledSpan());
-            const std::size_t workerIdx = computeFlowWorkerIndex(ctx.channelIdx, firstSpan, batchSlots[runStart].format(), numWorkers);
-            const std::size_t runEnd = findContiguousFlowRun(runStart, received, ctx.channelIdx, batchSlots, workerIdx, numWorkers);
+            const std::size_t workerIdx = computeFlowWorkerIndex(
+                ctx.channelIdx,
+                firstSpan,
+                batchSlots[runStart].format(),
+                numWorkers,
+                runStart < parsedViews.size() ? &parsedViews[runStart] : nullptr);
+            const std::size_t runEnd = findContiguousFlowRun(
+                runStart,
+                received,
+                ctx.channelIdx,
+                batchSlots,
+                workerIdx,
+                numWorkers,
+                Common::Compat::span<std::optional<::Backend::MessageView>>(parsedViews.data(), parsedViews.size()));
             const std::size_t runCount = runEnd - runStart;
 
             auto populateTasks = [&](MessageTask& slot, std::size_t idx) {
                 const std::size_t pktIdx = runStart + idx;
-                populateTaskFromSlot(slot, ctx.channelName, batchSlots[pktIdx], ctx.scratch.slice(pktIdx));
+                const auto& preParsed = pktIdx < parsedViews.size() ? parsedViews[pktIdx] : std::nullopt;
+                populateTaskFromSlot(slot, ctx.channelName, batchSlots[pktIdx], ctx.scratch.slice(pktIdx), preParsed);
             };
             if (!queues[workerIdx]->tryPushBatch(runCount, populateTasks)) {
                 ctx.enqueueBlockingFallbackCounter.increment();
@@ -363,18 +407,24 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
             if (m_sharedQueue) {
                 std::array<MessageTask, 16> batchTasks;
                 std::uint32_t idleSpins = 0;
-                while (!stoken.stop_requested()) {
+                auto drainSharedOnce = [&]() -> std::size_t {
                     std::size_t loaded = 0;
                     std::size_t count = m_sharedQueue->popBatch(16, [&](MessageTask&& task) {
                         batchTasks[loaded++] = std::move(task);
                     });
                     if (count > 0) {
-                        idleSpins = 0;
                         drainWorkerTasks(
                             handler,
                             Common::Compat::span<const MessageTask>(batchTasks.data(), count),
                             invalidEnvelopeCount,
                             m_serializeHandlerAccess ? &m_handlerMutex : nullptr);
+                    }
+                    return count;
+                };
+
+                while (!stoken.stop_requested()) {
+                    if (drainSharedOnce() > 0) {
+                        idleSpins = 0;
                     } else {
                         if (++idleSpins < 64) {
                             std::this_thread::yield();
@@ -383,6 +433,7 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
                         }
                     }
                 }
+                while (drainSharedOnce() > 0) { }
                 return;
             }
 
@@ -398,6 +449,16 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
                     },
                     stoken);
             }
+            while (myQueue.tryDrainContiguous(
+                       16,
+                       [this, &handler, &invalidEnvelopeCount](Common::Compat::span<const MessageTask> tasks) {
+                           drainWorkerTasks(
+                               handler,
+                               tasks,
+                               invalidEnvelopeCount,
+                               m_serializeHandlerAccess ? &m_handlerMutex : nullptr);
+                       })
+                > 0) { }
         });
     }
 

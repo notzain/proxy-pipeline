@@ -9,6 +9,36 @@ IInputChannel::IInputChannel(std::string name)
 {
 }
 
+IInputChannel::IInputChannel(const IInputChannel& other)
+    : m_name(other.m_name)
+    , m_ingressPaused(other.m_ingressPaused.load(std::memory_order_acquire))
+{
+}
+
+IInputChannel& IInputChannel::operator=(const IInputChannel& other)
+{
+    if (this != &other) {
+        m_name = other.m_name;
+        m_ingressPaused.store(other.m_ingressPaused.load(std::memory_order_acquire), std::memory_order_release);
+    }
+    return *this;
+}
+
+IInputChannel::IInputChannel(IInputChannel&& other) noexcept
+    : m_name(std::move(other.m_name))
+    , m_ingressPaused(other.m_ingressPaused.load(std::memory_order_acquire))
+{
+}
+
+IInputChannel& IInputChannel::operator=(IInputChannel&& other) noexcept
+{
+    if (this != &other) {
+        m_name = std::move(other.m_name);
+        m_ingressPaused.store(other.m_ingressPaused.load(std::memory_order_acquire), std::memory_order_release);
+    }
+    return *this;
+}
+
 std::string_view IInputChannel::name() const noexcept
 {
     return m_name;
@@ -49,15 +79,17 @@ Common::Net::BatchResult IInputChannel::receiveBatch(
 
 void IInputChannel::pauseIngress() noexcept
 {
+    m_ingressPaused.store(true, std::memory_order_release);
 }
 
 void IInputChannel::resumeIngress() noexcept
 {
+    m_ingressPaused.store(false, std::memory_order_release);
 }
 
 bool IInputChannel::isIngressPaused() const noexcept
 {
-    return false;
+    return m_ingressPaused.load(std::memory_order_acquire);
 }
 
 } // namespace Backend

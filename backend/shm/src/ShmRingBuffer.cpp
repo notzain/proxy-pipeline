@@ -94,7 +94,7 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
         return;
     }
 
-    int openFlags = O_RDWR;
+    int openFlags = O_RDWR | O_CREAT;
 #ifdef O_CLOEXEC
     openFlags |= O_CLOEXEC;
 #endif
@@ -102,13 +102,7 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
     openFlags |= O_NOFOLLOW;
 #endif
 
-    bool isNewlyCreated = false;
-    m_fd = ::open(m_path.c_str(), openFlags | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
-    if (m_fd >= 0) {
-        isNewlyCreated = true;
-    } else if (errno == EEXIST) {
-        m_fd = ::open(m_path.c_str(), openFlags);
-    }
+    m_fd = ::open(m_path.c_str(), openFlags, S_IRUSR | S_IWUSR);
     if (m_fd < 0) {
         PROXY_LOG_ERROR("Failed to open shared memory file '{filePath}': {errorMessage}", m_path, std::strerror(errno));
         return;
@@ -156,6 +150,7 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
         return;
     }
 
+    const bool isNewlyCreated = (st.st_size == 0);
     if (isNewlyCreated) {
         if (::ftruncate(m_fd, static_cast<off_t>(totalBytes)) != 0) {
             PROXY_LOG_ERROR("Failed to truncate shared memory file '{filePath}': {errorMessage}",
@@ -185,20 +180,21 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
     m_slots = reinterpret_cast<ShmSlot*>(static_cast<char*>(m_mappedMemory) + sizeof(ShmHeader));
 
     if (isNewlyCreated) {
-        m_header->magic = ShmHeader::Magic;
         m_header->version = ShmHeader::Version;
         m_header->capacity = static_cast<uint32_t>(capacity);
         m_header->slotPayloadSize = static_cast<uint32_t>(MaxPayloadBytes);
-        m_header->writeIndex.store(0, std::memory_order_relaxed);
-        m_header->readIndex.store(0, std::memory_order_relaxed);
+        m_header->writeIndex.store(0, std::memory_order_release);
+        m_header->readIndex.store(0, std::memory_order_release);
 
         for (uint32_t i = 0; i < capacity; ++i) {
-            m_slots[i].sequence.store(i, std::memory_order_relaxed);
+            m_slots[i].sequence.store(i, std::memory_order_release);
             m_slots[i].length = 0;
         }
 
         ShmSignaler::init(&m_header->notEmptySync);
         ShmSignaler::init(&m_header->notFullSync);
+        std::atomic_thread_fence(std::memory_order_release);
+        m_header->magic = ShmHeader::Magic;
     } else if (m_header->magic != ShmHeader::Magic
         || m_header->version != ShmHeader::Version
         || m_header->capacity != capacity

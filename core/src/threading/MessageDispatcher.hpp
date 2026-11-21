@@ -1,11 +1,13 @@
 #pragma once
 
 #include "backend/memory/Lease.hpp"
+#include "backend/message/MessageView.hpp"
 #include "backend/message/PayloadFormat.hpp"
 #include "common/compat/Span.hpp"
 #include "core/handler/IHandler.hpp"
 #include <cstddef>
 #include <mutex>
+#include <optional>
 #include <string_view>
 
 namespace Core::Threading::Detail {
@@ -24,6 +26,7 @@ namespace Core::Threading::Detail {
  * @param leases Ownership leases parallel to `rawMessages`, or empty if the transport owns its buffers.
  * @param invalidEnvelopeCount Running counter of malformed envelopes for rate-limited logging.
  * @param handlerMutex Optional mutex serializing handler access.
+ * @param preParsedViews Optional span of pre-parsed MessageViews parallel to `rawMessages` to avoid double parsing.
  */
 void dispatchReceivedBatch(
     Handler::IHandler& handler,
@@ -32,6 +35,7 @@ void dispatchReceivedBatch(
     Common::Compat::span<const ::Backend::PayloadFormat> formats,
     Common::Compat::span<::Backend::Lease> leases,
     std::size_t& invalidEnvelopeCount,
-    std::mutex* handlerMutex);
+    std::mutex* handlerMutex,
+    Common::Compat::span<const std::optional<::Backend::MessageView>> preParsedViews = { });
 
 } // namespace Core::Threading::Detail

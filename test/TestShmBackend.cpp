@@ -2,6 +2,8 @@
 #include "backend/shm/ShmInputChannel.hpp"
 #include "backend/shm/ShmOutputChannel.hpp"
 #include "backend/shm/ShmRingBuffer.hpp"
+#include "common/compat/Jthread.hpp"
+#include "common/compat/Latch.hpp"
 #include "common/io/UniqueFd.hpp"
 #include "common/memory/ByteView.hpp"
 #include "core/config/Configuration.hpp"
@@ -283,4 +285,31 @@ TEST_CASE("ShmBackend: Factory and Dynamic Channel Creation", "[shm]")
 
     std::filesystem::remove("/tmp/test_shm_alpha.dat");
     std::filesystem::remove("/tmp/test_shm_beta.dat");
+}
+
+TEST_CASE("ShmRingBuffer: Concurrent multi-thread creation and lock-first initialization race", "[shm][concurrency]")
+{
+    const std::string testPath = "/tmp/test_shm_concurrent_init_race.dat";
+    std::filesystem::remove(testPath);
+
+    constexpr std::size_t NumOpeners = 8;
+    Common::Compat::latch startGate(NumOpeners);
+    std::atomic<std::size_t> validCount { 0 };
+
+    {
+        std::vector<Common::Compat::jthread> threads;
+        threads.reserve(NumOpeners);
+        for (std::size_t i = 0; i < NumOpeners; ++i) {
+            threads.emplace_back([&]() {
+                startGate.arrive_and_wait();
+                ShmRingBuffer ring(testPath, 16);
+                if (ring.isValid()) {
+                    validCount.fetch_add(1, std::memory_order_relaxed);
+                }
+            });
+        }
+    }
+
+    CHECK(validCount.load() == NumOpeners);
+    std::filesystem::remove(testPath);
 }

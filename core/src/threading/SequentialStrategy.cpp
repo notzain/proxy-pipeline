@@ -42,6 +42,10 @@ void SequentialStrategy::start(Handler::IHandler& handler)
                 if (stoken.stop_requested() || !m_running.load(std::memory_order_acquire)) {
                     return;
                 }
+                if (channel.isIngressPaused()) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    return;
+                }
 
                 auto slots = scratch.prepareSync(channel);
                 auto result = channel.receiveBatch(slots, channelTimeout);
