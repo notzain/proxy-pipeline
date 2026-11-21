@@ -44,8 +44,8 @@ public:
 
     ~VendorInputChannel() override;
 
-    Common::Net::BytesResult receiveFrame(
-        ::Backend::IngressFrame& frame,
+    Common::Net::BatchResult receiveBatch(
+        Common::Compat::span<::Backend::IngressFrame> frames,
         Timeout timeout) override;
 
     void setReceiver(std::shared_ptr<Sdk::VendorReceiver> receiver);

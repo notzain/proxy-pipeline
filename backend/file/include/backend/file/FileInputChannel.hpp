@@ -8,6 +8,7 @@
 
 namespace Proxy::Backend::File {
 
+using Common::Net::BatchResult;
 using Common::Net::BytesResult;
 
 /**
@@ -21,7 +22,9 @@ public:
         std::shared_ptr<Common::Memory::BufferPool> pool = nullptr);
     ~FileInputChannel() override = default;
 
-    BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout timeout) override;
+    BatchResult receiveBatch(
+        Common::Compat::span<::Backend::IngressFrame> frames,
+        Timeout timeout) override;
 
 private:
     std::filesystem::path m_watchDir;

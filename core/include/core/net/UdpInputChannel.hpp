@@ -56,11 +56,6 @@ public:
     UdpInputChannel& operator=(UdpInputChannel&&) noexcept;
 
     /**
-     * @brief Reads a datagram and serializes an in-place envelope directly into a pooled IngressFrame.
-     */
-    Common::Net::BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout timeout) override;
-
-    /**
      * @brief Drains a batch of incoming UDP datagrams into IngressFrames as envelopes.
      */
     Common::Net::BatchResult receiveBatch(

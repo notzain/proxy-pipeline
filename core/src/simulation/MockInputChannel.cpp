@@ -83,49 +83,6 @@ bool MockInputChannel::isReady(const TimedMessage& msg) const
     return m_clock->nowNs() >= msg.scheduledTimeNs;
 }
 
-Common::Net::BytesResult MockInputChannel::receiveFrame(::Backend::IngressFrame& frame, Timeout timeout)
-{
-    frame.reset();
-    auto startTime = std::chrono::steady_clock::now();
-
-    while (true) {
-        {
-            std::lock_guard lock(m_mutex);
-            if (!m_queue.empty() && isReady(m_queue.front())) {
-                if (m_poolWindow.prepare(1) == 0) {
-                    return BytesResult::err(Common::Net::ReceiveTimeout { });
-                }
-                auto& staged = m_poolWindow[0];
-                const auto& data = m_queue.front().data;
-                if (data.size() > staged.writable.size() || data.size() > ::Backend::MaxEnvelopeFrameBytes) {
-                    m_queue.pop_front();
-                    return BytesResult::err(
-                        Common::Net::ReceiveFailure { std::make_error_code(std::errc::message_size) });
-                }
-                const std::size_t copyLen = data.size();
-                std::memcpy(staged.writable.data(), data.data(), copyLen);
-                frame.assign(staged.writable.subspan(0, copyLen), std::move(staged.lease), ::Backend::PayloadFormat::Enveloped);
-                m_poolWindow.consumeFirst(1);
-                m_queue.pop_front();
-                return BytesResult::ok(copyLen);
-            }
-        }
-
-        if (timeout.count() <= 0) {
-            break;
-        }
-
-        auto elapsed = std::chrono::duration_cast<Timeout>(std::chrono::steady_clock::now() - startTime);
-        if (elapsed >= timeout) {
-            break;
-        }
-
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
-    }
-
-    return BytesResult::err(Common::Net::ReceiveTimeout { });
-}
-
 Common::Net::BatchResult MockInputChannel::receiveBatch(
     Common::Compat::span<::Backend::IngressFrame> frames,
     Timeout timeout)

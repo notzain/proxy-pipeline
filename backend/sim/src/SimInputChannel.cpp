@@ -124,16 +124,6 @@ void SimInputChannel::emitEvent(Common::Compat::span<const std::byte> payload, s
     ::sendto(m_eventFd, json.data(), json.size(), 0, reinterpret_cast<sockaddr*>(&dest), sizeof(dest));
 }
 
-BytesResult SimInputChannel::receiveFrame(::Backend::IngressFrame& frame, Timeout timeout)
-{
-    frame.reset();
-    BatchResult result = receiveBatch(Common::Compat::span<::Backend::IngressFrame>(&frame, 1), timeout);
-    if (!result.isOk()) {
-        return BytesResult::err(result.unwrapErr().cause);
-    }
-    return BytesResult::ok(frame.size());
-}
-
 BatchResult SimInputChannel::receiveBatch(
     Common::Compat::span<::Backend::IngressFrame> frames,
     Timeout timeout)

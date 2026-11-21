@@ -51,8 +51,6 @@ public:
     TcpInputChannel(TcpInputChannel&&) noexcept;
     TcpInputChannel& operator=(TcpInputChannel&&) noexcept;
 
-    Common::Net::BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout timeout) override;
-
     Common::Net::BatchResult receiveBatch(
         Common::Compat::span<::Backend::IngressFrame> frames,
         Timeout timeout) override;

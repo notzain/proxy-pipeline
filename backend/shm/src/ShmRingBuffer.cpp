@@ -387,8 +387,7 @@ std::size_t ShmRingBuffer::popFrame(::Backend::IngressFrame& frame, bool* wasFul
     Common::Compat::span<const std::byte> payloadView(
         reinterpret_cast<const std::byte*>(shmSlot->payload),
         length);
-    ::Backend::SettlementToken token(&slotLease, &ShmSlotLease::settle);
-    frame.assign(payloadView, ::Backend::Lease(std::move(token)), ::Backend::PayloadFormat::Enveloped);
+    frame.assign(payloadView, ::Backend::Lease(&slotLease, &ShmSlotLease::settle), ::Backend::PayloadFormat::Enveloped);
     return length;
 }
 

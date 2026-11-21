@@ -18,49 +18,6 @@ InProcInputChannel::InProcInputChannel(
 
 InProcInputChannel::~InProcInputChannel() = default;
 
-Common::Net::BytesResult InProcInputChannel::receiveFrame(::Backend::IngressFrame& frame, Timeout)
-{
-    frame.reset();
-    if (!m_ring) {
-        return Common::Net::BytesResult::err(Common::Net::ReceiveClosed { });
-    }
-
-    if (m_poolWindow.prepare(1) == 0) {
-        return Common::Net::BytesResult::err(Common::Net::ReceiveTimeout { });
-    }
-    auto& staged = m_poolWindow[0];
-
-    std::size_t copiedBytes = 0;
-    bool found = false;
-    bool oversized = false;
-
-    std::size_t drained = m_ring->drain(1, [&](Common::Compat::span<const std::vector<std::byte>> slice) {
-        if (!slice.empty()) {
-            const auto& msg = slice[0];
-            if (msg.size() > staged.writable.size() || msg.size() > ::Backend::MaxEnvelopeFrameBytes) {
-                oversized = true;
-                found = true;
-                return;
-            }
-            copiedBytes = std::min(staged.writable.size(), msg.size());
-            std::memcpy(staged.writable.data(), msg.data(), copiedBytes);
-            found = true;
-        }
-    });
-
-    if (drained > 0 && found) {
-        if (oversized) {
-            return Common::Net::BytesResult::err(
-                Common::Net::ReceiveFailure { std::make_error_code(std::errc::message_size) });
-        }
-        frame.assign(staged.writable.subspan(0, copiedBytes), std::move(staged.lease), ::Backend::PayloadFormat::Enveloped);
-        m_poolWindow.consumeFirst(1);
-        return Common::Net::BytesResult::ok(copiedBytes);
-    }
-
-    return Common::Net::BytesResult::err(Common::Net::ReceiveTimeout { });
-}
-
 Common::Net::BatchResult InProcInputChannel::receiveBatch(
     Common::Compat::span<::Backend::IngressFrame> frames,
     Timeout)

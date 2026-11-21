@@ -47,56 +47,6 @@ void ShmInputChannel::reset()
     }
 }
 
-BytesResult ShmInputChannel::receiveFrame(::Backend::IngressFrame& frame, Timeout timeout)
-{
-    frame.reset();
-    if (!isValid()) {
-        return BytesResult::err(Common::Net::ReceiveClosed { });
-    }
-
-    auto tryDequeue = [&]() -> std::size_t {
-        return m_ring->popFrame(frame);
-    };
-
-    // Fast-path: non-blocking immediate dequeue
-    std::size_t bytes = tryDequeue();
-    if (bytes > 0) {
-        return BytesResult::ok(bytes);
-    }
-    if (timeout.count() == 0) {
-        return BytesResult::err(Common::Net::ReceiveTimeout { });
-    }
-
-    auto start = std::chrono::steady_clock::now();
-    auto deadline = start + timeout;
-
-    // Adaptive spin for ultra-low latency before falling back to cross-process signaling wait
-    for (int spin = 0; spin < 64; ++spin) {
-        cpuPause();
-        bytes = tryDequeue();
-        if (bytes > 0) {
-            return BytesResult::ok(bytes);
-        }
-    }
-
-    // Kernel bypass event signaling wait (futex / pshared cond)
-    while (std::chrono::steady_clock::now() < deadline) {
-        auto remaining = std::chrono::duration_cast<Timeout>(deadline - std::chrono::steady_clock::now());
-        if (remaining.count() <= 0) {
-            break;
-        }
-        auto waitDuration = std::min(remaining, Timeout(10));
-        ShmSignaler::wait(m_ring->notEmptySync(), waitDuration);
-
-        bytes = tryDequeue();
-        if (bytes > 0) {
-            return BytesResult::ok(bytes);
-        }
-    }
-
-    return BytesResult::err(Common::Net::ReceiveTimeout { });
-}
-
 BatchResult ShmInputChannel::receiveBatch(
     Common::Compat::span<::Backend::IngressFrame> frames,
     Timeout timeout)

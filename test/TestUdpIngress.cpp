@@ -108,31 +108,15 @@ public:
     {
     }
 
-    BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout) override
-    {
-        frame.reset();
-        if (m_index < m_messages.size()) {
-            const auto& msg = m_messages[m_index++];
-            frame.assign(Common::Compat::span<const std::byte>(msg.data(), msg.size()));
-            return BytesResult::ok(msg.size());
-        }
-        return BytesResult::err(Common::Net::ReceiveTimeout { });
-    }
-
     BatchResult receiveBatch(
         Common::Compat::span<::Backend::IngressFrame> frames,
-        Timeout timeout) override
+        Timeout) override
     {
         std::size_t count = 0;
-        while (count < frames.size()) {
-            BytesResult result = receiveFrame(frames[count], timeout);
-            if (result.isOk()) {
-                count++;
-            } else if (result.unwrapErr().is<Common::Net::ReceiveTimeout>()) {
-                break;
-            } else {
-                return BatchResult::err({ count, result.unwrapErr() });
-            }
+        while (count < frames.size() && m_index < m_messages.size()) {
+            const auto& msg = m_messages[m_index++];
+            frames[count].assign(Common::Compat::span<const std::byte>(msg.data(), msg.size()));
+            ++count;
         }
         return count > 0
             ? BatchResult::ok(count)

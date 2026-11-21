@@ -186,9 +186,9 @@ public:
     void attachLease(Common::Memory::Borrow<Lease> lease) noexcept;
 
     /**
-     * @brief Returns a non-owning observer pointer to the attached SettlementToken, if present.
+     * @brief Returns a non-owning observer pointer to the attached active Lease, if present.
      */
-    [[nodiscard]] Common::Memory::ObserverPtr<SettlementToken> token() const noexcept;
+    [[nodiscard]] Common::Memory::ObserverPtr<Lease> token() const noexcept;
 
     /**
      * @brief Deserializes protocol metadata `T` safely by value without unaligned pointer casts.

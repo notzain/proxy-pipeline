@@ -40,13 +40,13 @@ public:
     [[nodiscard]] std::string_view name() const noexcept;
 
     /**
-     * @brief Receives one zero-copy message frame (`payload()` span + `lease()`).
+     * @brief Convenience wrapper receiving one zero-copy message frame via `receiveBatch()`.
      *
      * @param frame Target frame populated with the received payload view, format, and ownership lease.
      * @param timeout Maximum duration to wait for data.
      * @return A typed result distinguishing data byte count, timeout, closure, and channel errors.
      */
-    virtual BytesResult receiveFrame(IngressFrame& frame, Timeout timeout) = 0;
+    BytesResult receiveFrame(IngressFrame& frame, Timeout timeout);
 
     /**
      * @brief Drains a batch of incoming messages into `IngressFrame` descriptors.
@@ -60,7 +60,8 @@ public:
      */
     virtual BatchResult receiveBatch(
         Common::Compat::span<IngressFrame> frames,
-        Timeout timeout);
+        Timeout timeout)
+        = 0;
 
     /**
      * @brief Signals this input channel to pause message ingestion from the underlying transport.

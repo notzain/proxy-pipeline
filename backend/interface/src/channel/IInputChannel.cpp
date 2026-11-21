@@ -44,32 +44,14 @@ std::string_view IInputChannel::name() const noexcept
     return m_name;
 }
 
-Common::Net::BatchResult IInputChannel::receiveBatch(
-    Common::Compat::span<IngressFrame> frames,
-    Timeout timeout)
+Common::Net::BytesResult IInputChannel::receiveFrame(IngressFrame& frame, Timeout timeout)
 {
-    if (frames.empty()) {
-        return Common::Net::BatchResult::err({ 0, Common::Net::ReceiveFailure { std::make_error_code(std::errc::invalid_argument) } });
+    frame.reset();
+    Common::Net::BatchResult result = receiveBatch(Common::Compat::span<IngressFrame>(&frame, 1), timeout);
+    if (result.isOk()) {
+        return Common::Net::BytesResult::ok(frame.size());
     }
-
-    Common::Net::BytesResult firstResult = receiveFrame(frames[0], timeout);
-    if (!firstResult.isOk()) {
-        return Common::Net::BatchResult::err({ 0, firstResult.unwrapErr() });
-    }
-    std::size_t count = 1;
-
-    constexpr Timeout zeroTimeout { 0 };
-    while (count < frames.size()) {
-        Common::Net::BytesResult nextResult = receiveFrame(frames[count], zeroTimeout);
-        if (!nextResult.isOk()) {
-            if (!nextResult.unwrapErr().is<Common::Net::ReceiveTimeout>()) {
-                return Common::Net::BatchResult::err({ count, nextResult.unwrapErr() });
-            }
-            break;
-        }
-        ++count;
-    }
-    return Common::Net::BatchResult::ok(count);
+    return Common::Net::BytesResult::err(result.unwrapErr().cause);
 }
 
 void IInputChannel::pauseIngress() noexcept

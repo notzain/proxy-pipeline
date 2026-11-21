@@ -189,63 +189,56 @@ void TcpInputChannel::pollAndRead(Timeout timeout)
     }
 }
 
-Common::Net::BytesResult TcpInputChannel::receiveFrame(::Backend::IngressFrame& frame, Timeout timeout)
-{
-    frame.reset();
-    if (!ensureListening()) {
-        return Common::Net::BytesResult::err(Common::Net::ReceiveTimeout { });
-    }
-
-    // Check if parser already has a completed frame
-    auto parsedFrame = m_parser->nextFrame();
-    if (!parsedFrame) {
-        pollAndRead(timeout);
-        parsedFrame = m_parser->nextFrame();
-    }
-
-    if (!parsedFrame) {
-        return Common::Net::BytesResult::err(Common::Net::ReceiveTimeout { });
-    }
-
-    if (m_poolWindow.prepare(1) == 0) {
-        return Common::Net::BytesResult::err(Common::Net::ReceiveTimeout { });
-    }
-    auto& staged = m_poolWindow[0];
-
-    constexpr std::size_t preambleSize = sizeof(Backend::EnvelopeHeader) + sizeof(TcpMetadata);
-    const std::size_t totalBytes = preambleSize + parsedFrame->payload.size();
-    if (staged.writable.size() < totalBytes) {
-        return Common::Net::BytesResult::err(Common::Net::ReceiveFailure { std::make_error_code(std::errc::no_buffer_space) });
-    }
-
-    // 1. Write Envelope Header
-    Backend::writeEnvelopeHeader(
-        staged.writable,
-        Backend::MetadataTraits<TcpMetadata>::protocol,
-        static_cast<std::uint16_t>(sizeof(TcpMetadata)),
-        static_cast<std::uint32_t>(parsedFrame->payload.size()));
-
-    // 2. Write TcpMetadata
-    std::memcpy(staged.writable.data() + sizeof(Backend::EnvelopeHeader), &m_clientMetadata, sizeof(TcpMetadata));
-
-    // 3. Write Application Payload
-    std::memcpy(staged.writable.data() + preambleSize, parsedFrame->payload.data(), parsedFrame->payload.size());
-
-    frame.assign(staged.writable.subspan(0, totalBytes), std::move(staged.lease), ::Backend::PayloadFormat::Enveloped);
-    m_poolWindow.consumeFirst(1);
-    return Common::Net::BytesResult::ok(totalBytes);
-}
-
 Common::Net::BatchResult TcpInputChannel::receiveBatch(
     Common::Compat::span<::Backend::IngressFrame> frames,
     Timeout timeout)
 {
+    if (frames.empty()) {
+        return Common::Net::BatchResult::err(Common::Net::ReceiveBatchFailure {
+            .receivedCount = 0,
+            .cause = Common::Net::ReceiveFailure { std::make_error_code(std::errc::invalid_argument) } });
+    }
+
+    if (!ensureListening()) {
+        return Common::Net::BatchResult::err(Common::Net::ReceiveBatchFailure {
+            .receivedCount = 0,
+            .cause = Common::Net::ReceiveTimeout { } });
+    }
+
     std::size_t received = 0;
     for (auto& frame : frames) {
-        auto res = receiveFrame(frame, received == 0 ? timeout : Timeout::zero());
-        if (res.isErr()) {
+        frame.reset();
+        auto parsedFrame = m_parser->nextFrame();
+        if (!parsedFrame) {
+            pollAndRead(received == 0 ? timeout : Timeout::zero());
+            parsedFrame = m_parser->nextFrame();
+        }
+        if (!parsedFrame) {
             break;
         }
+        if (m_poolWindow.prepare(1) == 0) {
+            break;
+        }
+        auto& staged = m_poolWindow[0];
+
+        constexpr std::size_t preambleSize = sizeof(Backend::EnvelopeHeader) + sizeof(TcpMetadata);
+        const std::size_t totalBytes = preambleSize + parsedFrame->payload.size();
+        if (staged.writable.size() < totalBytes) {
+            return Common::Net::BatchResult::err(Common::Net::ReceiveBatchFailure {
+                .receivedCount = received,
+                .cause = Common::Net::ReceiveFailure { std::make_error_code(std::errc::no_buffer_space) } });
+        }
+
+        Backend::writeEnvelopeHeader(
+            staged.writable,
+            Backend::MetadataTraits<TcpMetadata>::protocol,
+            static_cast<std::uint16_t>(sizeof(TcpMetadata)),
+            static_cast<std::uint32_t>(parsedFrame->payload.size()));
+        std::memcpy(staged.writable.data() + sizeof(Backend::EnvelopeHeader), &m_clientMetadata, sizeof(TcpMetadata));
+        std::memcpy(staged.writable.data() + preambleSize, parsedFrame->payload.data(), parsedFrame->payload.size());
+
+        frame.assign(staged.writable.subspan(0, totalBytes), std::move(staged.lease), ::Backend::PayloadFormat::Enveloped);
+        m_poolWindow.consumeFirst(1);
         ++received;
     }
 

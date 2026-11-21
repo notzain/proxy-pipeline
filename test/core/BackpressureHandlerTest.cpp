@@ -169,9 +169,9 @@ TEST_CASE("Base Backend::IInputChannel provides atomic pauseIngress and resumeIn
     class MinimalInputChannel : public Backend::IInputChannel {
     public:
         using Backend::IInputChannel::IInputChannel;
-        BytesResult receiveFrame(Backend::IngressFrame&, Timeout) override
+        BatchResult receiveBatch(Common::Compat::span<Backend::IngressFrame>, Timeout) override
         {
-            return BytesResult::err(Common::Net::ReceiveTimeout { });
+            return BatchResult::err({ 0, Common::Net::ReceiveTimeout { } });
         }
     };
 

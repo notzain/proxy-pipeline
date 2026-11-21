@@ -49,18 +49,6 @@ public:
         }
     }
 
-    BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout) override
-    {
-        frame.reset();
-        std::lock_guard lock(m_mutex);
-        if (m_index < m_messages.size()) {
-            const auto& msg = m_messages[m_index++];
-            frame.assign(Common::Compat::span<const std::byte>(reinterpret_cast<const std::byte*>(msg.data()), msg.size()));
-            return BytesResult::ok(msg.size());
-        }
-        return BytesResult::err(Common::Net::ReceiveTimeout { });
-    }
-
     BatchResult receiveBatch(
         Common::Compat::span<::Backend::IngressFrame> frames,
         Timeout) override
@@ -93,10 +81,12 @@ public:
     {
     }
 
-    BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout) override
+    BatchResult receiveBatch(Common::Compat::span<::Backend::IngressFrame> frames, Timeout) override
     {
-        frame.reset();
-        return BytesResult::err(m_error);
+        for (auto& frame : frames) {
+            frame.reset();
+        }
+        return BatchResult::err({ 0, m_error });
     }
 
 private:
@@ -105,15 +95,19 @@ private:
 
 class PartialFailureInputChannel : public Backend::IInputChannel {
 public:
-    BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout) override
+    BatchResult receiveBatch(Common::Compat::span<::Backend::IngressFrame> frames, Timeout) override
     {
-        if (m_received) {
-            frame.reset();
-            return BytesResult::err(Common::Net::ReceiveFailure { std::make_error_code(std::errc::io_error) });
+        std::size_t received = 0;
+        for (auto& frame : frames) {
+            if (m_received) {
+                frame.reset();
+                return BatchResult::err({ received, Common::Net::ReceiveFailure { std::make_error_code(std::errc::io_error) } });
+            }
+            frame.assign(Common::Compat::span<const std::byte>(&m_byte, 1));
+            m_received = true;
+            ++received;
         }
-        frame.assign(Common::Compat::span<const std::byte>(&m_byte, 1));
-        m_received = true;
-        return BytesResult::ok(1);
+        return BatchResult::ok(received);
     }
 
 private:

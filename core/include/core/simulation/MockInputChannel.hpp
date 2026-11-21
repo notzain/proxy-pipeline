@@ -78,7 +78,6 @@ public:
     [[nodiscard]] bool isIngressPaused() const noexcept override;
 
     // Backend::IInputChannel interface implementation
-    Common::Net::BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout timeout) override;
     Common::Net::BatchResult receiveBatch(
         Common::Compat::span<::Backend::IngressFrame> frames,
         Timeout timeout) override;

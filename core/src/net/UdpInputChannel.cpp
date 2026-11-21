@@ -160,48 +160,6 @@ void UdpInputChannel::openAndBindSocket()
     PROXY_LOG_INFO("Bound and listening on UDP {host}:{port}", m_host, m_port);
 }
 
-Common::Net::BytesResult UdpInputChannel::receiveFrame(::Backend::IngressFrame& frame, Timeout timeout)
-{
-    frame.reset();
-    if (!m_socketFd) {
-        openAndBindSocket();
-        if (!m_socketFd) {
-            return BytesResult::err(Common::Net::ReceiveFailure { std::make_error_code(std::errc::bad_file_descriptor) });
-        }
-    }
-
-    if (!m_poller) {
-        return BytesResult::err(Common::Net::ReceiveFailure { std::make_error_code(std::errc::not_connected) });
-    }
-
-    if (m_poolWindow.prepare(1) == 0) {
-        return BytesResult::err(Common::Net::ReceiveTimeout { });
-    }
-    auto& staged = m_poolWindow[0];
-    const auto destination = staged.writable;
-    if (destination.size() <= EnvelopePreambleSize) {
-        return BytesResult::err(Common::Net::ReceiveFailure { std::make_error_code(std::errc::invalid_argument) });
-    }
-
-    Common::Net::SocketAddress clientAddr;
-    const std::size_t frameSize = std::min(destination.size(), Backend::MaxEnvelopeFrameBytes);
-    Common::Net::BytesResult receiveResult = m_poller->receive(
-        m_socketFd.get(),
-        destination.subspan(EnvelopePreambleSize, frameSize - EnvelopePreambleSize),
-        timeout,
-        &clientAddr);
-
-    if (!receiveResult.isOk()) {
-        return receiveResult;
-    }
-
-    const std::size_t totalBytes = EnvelopePreambleSize + receiveResult.unwrap();
-    writeEnvelopePreamble(destination, receiveResult.unwrap(), clientAddr, m_boundAddr);
-    frame.assign(destination.subspan(0, totalBytes), std::move(staged.lease), ::Backend::PayloadFormat::Enveloped);
-    m_poolWindow.consumeFirst(1);
-    return BytesResult::ok(totalBytes);
-}
-
 Common::Net::BatchResult UdpInputChannel::receiveBatch(
     Common::Compat::span<::Backend::IngressFrame> frames,
     Timeout timeout)

@@ -606,7 +606,7 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         CHECK(mockManager->finalizedIds.empty());
     }
 
-    SECTION("Foreign SettlementToken is not downcast to VendorRelayNode and falls back to payload copy")
+    SECTION("Foreign Lease is not downcast to VendorRelayNode and falls back to payload copy")
     {
         Backend::Vendor::VendorOutputChannel outputChannel("vendor_out", mockManager, mockSender);
 
@@ -617,14 +617,13 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
             bool* settled;
         } foreignState { &customContext, &customSettled };
 
-        Backend::SettlementToken foreignToken(
+        Backend::Lease lease(
             &foreignState,
             [](void* ctx, Backend::Settlement /*outcome*/) noexcept {
                 auto* s = static_cast<ForeignState*>(ctx);
                 *s->settled = true;
             });
 
-        Backend::Lease lease(std::move(foreignToken));
         const std::string payload = "Foreign Token Payload";
         Backend::MessageView view { Common::Memory::ByteView(payload) };
         view.attachLease(lease);

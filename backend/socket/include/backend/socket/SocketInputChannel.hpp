@@ -25,7 +25,6 @@ public:
         std::shared_ptr<Common::Memory::BufferPool> pool = nullptr);
     ~SocketInputChannel() override;
 
-    BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout timeout) override;
     BatchResult receiveBatch(
         Common::Compat::span<::Backend::IngressFrame> frames,
         Timeout timeout) override;

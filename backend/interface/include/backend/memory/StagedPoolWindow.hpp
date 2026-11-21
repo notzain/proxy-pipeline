@@ -51,7 +51,7 @@ public:
             }
             m_slots[m_stagedCount++] = StagedSlot {
                 .writable = claimed->writable,
-                .lease = Lease(SettlementToken(claimed->leaseContext, &StagedPoolWindow::settleBlock))
+                .lease = Lease(claimed->leaseContext, &StagedPoolWindow::settleBlock)
             };
         }
         return m_stagedCount;

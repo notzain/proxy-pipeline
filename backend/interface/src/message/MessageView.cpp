@@ -238,12 +238,12 @@ void MessageView::attachLease(Common::Memory::Borrow<Lease> lease) noexcept
     m_lease = lease;
 }
 
-Common::Memory::ObserverPtr<SettlementToken> MessageView::token() const noexcept
+Common::Memory::ObserverPtr<Lease> MessageView::token() const noexcept
 {
-    if (!m_lease) {
+    if (!m_lease || !m_lease->active()) {
         return { };
     }
-    return m_lease->token();
+    return m_lease;
 }
 
 } // namespace Backend

@@ -26,7 +26,6 @@ public:
     ShmInputChannel(std::string name, std::string path, std::size_t capacity = 1024);
     ~ShmInputChannel() override;
 
-    BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout timeout) override;
     BatchResult receiveBatch(
         Common::Compat::span<::Backend::IngressFrame> frames,
         Timeout timeout) override;

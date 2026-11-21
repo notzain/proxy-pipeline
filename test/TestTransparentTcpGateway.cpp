@@ -49,7 +49,7 @@ public:
         return messages.size();
     }
 
-    Common::Net::BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout timeout) override
+    Common::Net::BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout timeout)
     {
         frame.reset();
         auto start = std::chrono::steady_clock::now();
@@ -97,11 +97,6 @@ public:
         : ::Backend::IInputChannel("internal_bus")
         , m_bus(std::move(bus))
     {
-    }
-
-    Common::Net::BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout timeout) override
-    {
-        return m_bus->receiveFrame(frame, timeout);
     }
 
     Common::Net::BatchResult receiveBatch(Common::Compat::span<::Backend::IngressFrame> frames, Timeout timeout) override

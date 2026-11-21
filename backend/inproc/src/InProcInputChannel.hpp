@@ -20,8 +20,6 @@ public:
         std::shared_ptr<Common::Memory::BufferPool> pool = nullptr);
     ~InProcInputChannel() override;
 
-    Common::Net::BytesResult receiveFrame(::Backend::IngressFrame& frame, Timeout timeout) override;
-
     Common::Net::BatchResult receiveBatch(
         Common::Compat::span<::Backend::IngressFrame> frames,
         Timeout timeout) override;
