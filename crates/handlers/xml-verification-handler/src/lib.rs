@@ -4,7 +4,8 @@ use proxy_core::backend::Backend;
 use proxy_core::channel::OutputChannel;
 use proxy_core::config::Config;
 use proxy_core::envelope::MessageView;
-use proxy_core::handler::Handler;
+use proxy_core::error::ProxyError;
+use proxy_core::handler::{ConfigurableHandler, Handler};
 use proxy_core::result::{DropError, MessageResult};
 use proxy_core::should_log_event_count;
 use proxy_core::traits::{HandlerProtocol, HandlerRole};
@@ -16,10 +17,9 @@ use tracing::{debug, info, warn};
 use xsd_libxml2::CompiledSchema;
 
 /// Generic, XSD 1.0 compliant schema validator backed by `libxml2` thread-local contexts.
-#[derive(Default)]
 pub struct XmlVerificationHandler {
     xsd_path: Option<PathBuf>,
-    schema: Option<CompiledSchema>,
+    schema: CompiledSchema,
     output_channel: Option<Box<dyn OutputChannel>>,
     worker_pool: Option<rayon::ThreadPool>,
     rejected_count: AtomicU64,
@@ -28,8 +28,20 @@ pub struct XmlVerificationHandler {
 }
 
 impl XmlVerificationHandler {
-    pub fn is_schema_loaded(&self) -> bool {
-        self.schema.is_some()
+    pub fn with_schema(schema: CompiledSchema) -> Self {
+        Self {
+            xsd_path: None,
+            schema,
+            output_channel: None,
+            worker_pool: None,
+            rejected_count: AtomicU64::new(0),
+            primary_caller: Mutex::new(None),
+            external_pool_detected: AtomicBool::new(false),
+        }
+    }
+
+    pub fn xsd_path(&self) -> Option<&PathBuf> {
+        self.xsd_path.as_ref()
     }
 
     pub fn set_output_channel(&mut self, channel: Box<dyn OutputChannel>) {
@@ -38,10 +50,6 @@ impl XmlVerificationHandler {
 
     /// Generic validation of XML data against the pre-compiled XSD Schema.
     pub fn validate_payload(&self, xml_bytes: &[u8]) -> Result<(), String> {
-        let Some(schema) = &self.schema else {
-            return Err("No XSD schema loaded".to_string());
-        };
-
         // Fast-path framing check matching C++ XmlSchemaValidator:
         // allows leading/trailing whitespace while ensuring '<...>' tag framing.
         let trimmed = xml_bytes.trim_ascii();
@@ -49,41 +57,37 @@ impl XmlVerificationHandler {
             return Err("Malformed XML framing".to_string());
         }
 
-        schema.validate(xml_bytes).map_err(|e| e.to_string())
+        self.schema.validate(xml_bytes).map_err(|e| e.to_string())
     }
 }
 
-impl Handler for XmlVerificationHandler {
-    fn role(&self) -> HandlerRole {
-        HandlerRole::Processor
-    }
-
-    fn protocol(&self) -> HandlerProtocol {
-        HandlerProtocol::NONE
-    }
-
-    fn on_configure(&mut self, config: &Config, backend: &Arc<dyn Backend>) -> Result<(), String> {
-        let schema_content = if let Some(inline) = config.get::<String>("xml.xsd_content") {
+impl ConfigurableHandler for XmlVerificationHandler {
+    fn from_config(config: &Config, backend: &Arc<dyn Backend>) -> Result<Self, ProxyError> {
+        let (xsd_path, schema_content) = if let Some(inline) = config.get::<String>("xml.xsd_content")
+        {
             info!("Compiling inline XSD schema from 'xml.xsd_content'");
-            self.xsd_path = None;
-            inline
+            (None, inline)
         } else if let Some(xsd_path_str) = config.get::<String>("xml.xsd_path") {
             let p = PathBuf::from(&xsd_path_str);
             if !p.exists() {
-                return Err(format!("XSD file does not exist: {}", p.display()));
+                return Err(ProxyError::Handler(format!(
+                    "XSD file does not exist: {}",
+                    p.display()
+                )));
             }
-            let content = fs::read_to_string(&p)
-                .map_err(|e| format!("Failed to read XSD file '{}': {}", p.display(), e))?;
+            let content = fs::read_to_string(&p).map_err(|e| {
+                ProxyError::Handler(format!("Failed to read XSD file '{}': {}", p.display(), e))
+            })?;
             info!(xsd = %p.display(), "Compiling generic XSD schema");
-            self.xsd_path = Some(p);
-            content
+            (Some(p), content)
         } else {
-            return Err("Missing mandatory configuration: 'xml.xsd_content' or 'xml.xsd_path'".to_string());
+            return Err(ProxyError::Handler(
+                "Missing mandatory configuration: 'xml.xsd_content' or 'xml.xsd_path'".to_string(),
+            ));
         };
 
         let schema = CompiledSchema::parse(schema_content.as_bytes())
-            .map_err(|e| format!("Failed to parse generic XSD schema: {}", e))?;
-        self.schema = Some(schema);
+            .map_err(|e| ProxyError::Handler(format!("Failed to parse generic XSD schema: {}", e)))?;
 
         // Bind output channel matching C++ PipelineHandler
         let out_channels: Vec<String> = config
@@ -95,30 +99,50 @@ impl Handler for XmlVerificationHandler {
             })
             .unwrap_or_default();
 
-        let out_name = out_channels
-            .first()
-            .ok_or_else(|| "XmlVerificationHandler requires 1 output channel".to_string())?;
+        let out_name = out_channels.first().ok_or_else(|| {
+            ProxyError::Handler("XmlVerificationHandler requires 1 output channel".to_string())
+        })?;
 
         info!(backend = %backend.name(), channel = %out_name, "Binding output channel for XmlVerificationHandler");
-        let channel = backend
-            .create_output_channel(out_name, config)
-            .map_err(|e| format!("Failed to create output channel '{}': {}", out_name, e))?;
-        self.output_channel = Some(channel);
+        let channel = backend.create_output_channel(out_name, config)?;
 
         let hw = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
         let default_workers = hw.min(4).max(1);
         let worker_threads = config.get_or("xml.worker_threads", default_workers);
-        if worker_threads > 1 {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(worker_threads)
-                .build()
-                .map_err(|e| format!("Failed to create XML worker pool: {}", e))?;
-            self.worker_pool = Some(pool);
-        }
+        let worker_pool = if worker_threads > 1 {
+            Some(
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(worker_threads)
+                    .build()
+                    .map_err(|e| {
+                        ProxyError::Handler(format!("Failed to create XML worker pool: {}", e))
+                    })?,
+            )
+        } else {
+            None
+        };
 
-        Ok(())
+        Ok(Self {
+            xsd_path,
+            schema,
+            output_channel: Some(channel),
+            worker_pool,
+            rejected_count: AtomicU64::new(0),
+            primary_caller: Mutex::new(None),
+            external_pool_detected: AtomicBool::new(false),
+        })
+    }
+}
+
+impl Handler for XmlVerificationHandler {
+    fn role(&self) -> HandlerRole {
+        HandlerRole::Processor
+    }
+
+    fn protocol(&self) -> HandlerProtocol {
+        HandlerProtocol::NONE
     }
 
     fn on_message_received(&self, channel_name: &str, message: &MessageView<'_>) -> MessageResult {
@@ -273,10 +297,7 @@ mod tests {
 </xs:schema>"#;
 
         let schema = CompiledSchema::parse(xsd.as_bytes()).expect("Valid XSD schema");
-        let handler = XmlVerificationHandler {
-            schema: Some(schema),
-            ..Default::default()
-        };
+        let handler = XmlVerificationHandler::with_schema(schema);
 
         let valid_xml = b"<order><customer>DefenseOps</customer><item>Radar</item><quantity>5</quantity></order>";
         assert!(handler.validate_payload(valid_xml).is_ok());
@@ -307,10 +328,7 @@ mod tests {
 </xs:schema>"#;
 
         let schema = CompiledSchema::parse(xsd.as_bytes()).expect("Valid XSD schema");
-        let handler = XmlVerificationHandler {
-            schema: Some(schema),
-            ..Default::default()
-        };
+        let handler = XmlVerificationHandler::with_schema(schema);
 
         let valid_xml: &[u8] = b"<order><customer>Alpha</customer><item>Radar</item><quantity>10</quantity></order>";
         let invalid_xml: &[u8] = b"<order><customer>Beta</customer><item>Radar</item><quantity>-1</quantity></order>";

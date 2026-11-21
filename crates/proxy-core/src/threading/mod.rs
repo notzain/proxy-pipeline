@@ -8,23 +8,51 @@ pub use pool::ThreadPoolStrategy;
 pub use sequential::SequentialStrategy;
 
 use crate::channel::{InputChannel, OutputChannel};
-use crate::handler::Handler;
+use crate::error::ProxyError;
+use crate::handler::{DispatchMetrics, Handler};
+use crate::telemetry::MetricsRegistry;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-/// Execution strategy contract matching `Core::Threading::IExecutionStrategy`.
-pub trait ExecutionStrategy: Send + Sync {
-    /// Strategy identifier name (e.g. "sequential", "dedicated", "thread_pool").
-    fn name(&self) -> &str;
+/// Closed set of execution strategies for dispatching ingress channels to a `Handler`.
+pub enum ExecutionStrategy {
+    Sequential(SequentialStrategy),
+    Dedicated(DedicatedThreadStrategy),
+    ThreadPool(ThreadPoolStrategy),
+}
+
+impl Default for ExecutionStrategy {
+    fn default() -> Self {
+        Self::Dedicated(DedicatedThreadStrategy::default())
+    }
+}
+
+impl ExecutionStrategy {
+    /// Strategy identifier name (`"sequential"`, `"dedicated"`, or `"thread_pool"`).
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Sequential(_) => "sequential",
+            Self::Dedicated(_) => "dedicated",
+            Self::ThreadPool(_) => "thread_pool",
+        }
+    }
 
     /// Executes the ingress and processing loop for the given channels and handler.
-    fn execute(
+    pub fn execute(
         &self,
         input_channels: Vec<Box<dyn InputChannel>>,
         reject_channel: Option<Box<dyn OutputChannel>>,
         handler: Arc<dyn Handler>,
         running: Arc<AtomicBool>,
-    ) -> Result<(), Box<dyn std::error::Error>>;
+        registry: &MetricsRegistry,
+    ) -> Result<(), ProxyError> {
+        let metrics = DispatchMetrics::from_registry(registry);
+        match self {
+            Self::Sequential(s) => s.execute(input_channels, reject_channel, handler, running, &metrics),
+            Self::Dedicated(s) => s.execute(input_channels, reject_channel, handler, running, &metrics),
+            Self::ThreadPool(s) => s.execute(input_channels, reject_channel, handler, running, &metrics),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -127,7 +155,7 @@ mod tests {
         buf
     }
 
-    fn run_strategy_smoke(strategy: &dyn ExecutionStrategy) {
+    fn run_strategy_smoke(strategy: &ExecutionStrategy) {
         let running = Arc::new(AtomicBool::new(true));
         let remaining = Arc::new(AtomicUsize::new(3));
         let f1 = Arc::new(AtomicU32::new(0));
@@ -149,9 +177,10 @@ mod tests {
             ack_count: AtomicUsize::new(0),
             drop_count: AtomicUsize::new(0),
         });
+        let registry = MetricsRegistry::new();
 
         strategy
-            .execute(vec![input], None, handler.clone(), running)
+            .execute(vec![input], None, handler.clone(), running, &registry)
             .expect("strategy execute failed");
 
         assert_eq!(handler.ack_count.load(Ordering::SeqCst), 2);
@@ -163,8 +192,8 @@ mod tests {
 
     #[test]
     fn test_all_strategies_dispatch_and_settle() {
-        run_strategy_smoke(&SequentialStrategy::default());
-        run_strategy_smoke(&DedicatedThreadStrategy::default());
-        run_strategy_smoke(&ThreadPoolStrategy::new(2, 64));
+        run_strategy_smoke(&ExecutionStrategy::Sequential(SequentialStrategy::default()));
+        run_strategy_smoke(&ExecutionStrategy::Dedicated(DedicatedThreadStrategy::default()));
+        run_strategy_smoke(&ExecutionStrategy::ThreadPool(ThreadPoolStrategy::new(2, 64)));
     }
 }

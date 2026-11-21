@@ -1,97 +1,19 @@
 //! High-performance fixed-block lock-free buffer pool.
 //!
-//! Pre-allocates a stationary arena of blocks (default: 4096 blocks * 64 KB) wrapped in `UnsafeCell`.
-//! Acquiring and releasing blocks is zero-allocation and lock-free using a 64-bit tagged Treiber stack.
+//! Pre-allocates `block_count` fixed-size buffers (default: 4096 blocks * 64 KB) backed by
+//! a lock-free bounded `crossbeam_channel`. Pure safe Rust with zero `unsafe`.
 
-use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use crossbeam_channel::{bounded, Receiver, Sender};
 use std::sync::Arc;
 
 pub const DEFAULT_BLOCK_SIZE: usize = 65536;
 pub const DEFAULT_BLOCK_COUNT: usize = 4096;
-const INVALID_INDEX: u32 = u32::MAX;
 
 struct PoolInner {
     block_size: usize,
     block_count: usize,
-    storage: Box<[UnsafeCell<u8>]>,
-    next_free: Box<[AtomicU32]>,
-    head: AtomicU64,
-    available: AtomicUsize,
-}
-
-// Safety: Each block_index is exclusively owned while popped from the Treiber stack.
-unsafe impl Send for PoolInner {}
-unsafe impl Sync for PoolInner {}
-
-impl PoolInner {
-    #[inline]
-    fn pack_head(tag: u32, index: u32) -> u64 {
-        ((tag as u64) << 32) | (index as u64)
-    }
-
-    #[inline]
-    fn unpack_index(packed: u64) -> u32 {
-        (packed & 0xFFFF_FFFF) as u32
-    }
-
-    #[inline]
-    fn unpack_tag(packed: u64) -> u32 {
-        (packed >> 32) as u32
-    }
-
-    fn pop_free_index(&self) -> Option<u32> {
-        let mut head = self.head.load(Ordering::Acquire);
-        loop {
-            let idx = Self::unpack_index(head);
-            if idx == INVALID_INDEX {
-                return None;
-            }
-            let next = self.next_free[idx as usize].load(Ordering::Relaxed);
-            let desired = Self::pack_head(Self::unpack_tag(head).wrapping_add(1), next);
-            match self.head.compare_exchange_weak(
-                head,
-                desired,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    self.available.fetch_sub(1, Ordering::Relaxed);
-                    return Some(idx);
-                }
-                Err(observed) => head = observed,
-            }
-        }
-    }
-
-    #[inline]
-    fn release(&self, block_index: usize) {
-        debug_assert!(block_index < self.block_count);
-        let idx = block_index as u32;
-        let mut head = self.head.load(Ordering::Relaxed);
-        loop {
-            self.next_free[idx as usize].store(Self::unpack_index(head), Ordering::Relaxed);
-            let desired = Self::pack_head(Self::unpack_tag(head).wrapping_add(1), idx);
-            match self.head.compare_exchange_weak(
-                head,
-                desired,
-                Ordering::Release,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => {
-                    self.available.fetch_add(1, Ordering::Relaxed);
-                    return;
-                }
-                Err(observed) => head = observed,
-            }
-        }
-    }
-
-    #[inline]
-    fn block_ptr(&self, idx: usize) -> *mut u8 {
-        let offset = idx * self.block_size;
-        self.storage[offset].get()
-    }
+    tx: Sender<Box<[u8]>>,
+    rx: Receiver<Box<[u8]>>,
 }
 
 /// Thread-safe pre-allocated pool of fixed-size byte buffers.
@@ -108,38 +30,18 @@ impl Default for BufferPool {
 
 impl BufferPool {
     pub fn new(block_size: usize, block_count: usize) -> Self {
-        let total_bytes = block_size * block_count;
-        let storage: Box<[UnsafeCell<u8>]> = (0..total_bytes)
-            .map(|_| UnsafeCell::new(0u8))
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-
-        let next_free: Box<[AtomicU32]> = (0..block_count)
-            .map(|i| {
-                let next = if i + 1 < block_count {
-                    (i + 1) as u32
-                } else {
-                    INVALID_INDEX
-                };
-                AtomicU32::new(next)
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-
-        let initial_head = if block_count > 0 {
-            PoolInner::pack_head(0, 0)
-        } else {
-            PoolInner::pack_head(0, INVALID_INDEX)
-        };
+        let (tx, rx) = bounded(block_count.max(1));
+        for _ in 0..block_count {
+            let block = vec![0u8; block_size].into_boxed_slice();
+            let _ = tx.try_send(block);
+        }
 
         Self {
             inner: Arc::new(PoolInner {
                 block_size,
                 block_count,
-                storage,
-                next_free,
-                head: AtomicU64::new(initial_head),
-                available: AtomicUsize::new(block_count),
+                tx,
+                rx,
             }),
         }
     }
@@ -147,10 +49,10 @@ impl BufferPool {
     /// Acquires a pooled RAII buffer. Returns `None` if the pool is exhausted.
     #[inline]
     pub fn acquire(&self) -> Option<PooledBuffer> {
-        let index = self.inner.pop_free_index()? as usize;
+        let data = self.inner.rx.try_recv().ok()?;
         Some(PooledBuffer {
             pool: self.inner.clone(),
-            block_index: index,
+            data: Some(data),
             len: 0,
         })
     }
@@ -167,41 +69,37 @@ impl BufferPool {
 
     #[inline]
     pub fn available(&self) -> usize {
-        self.inner.available.load(Ordering::Relaxed)
+        self.inner.rx.len()
     }
 }
 
 /// RAII handle to a buffer block loaned from `BufferPool`.
 ///
-/// Automatically returns the block index to the pool when dropped.
+/// Automatically returns the block to the pool when dropped.
 pub struct PooledBuffer {
     pool: Arc<PoolInner>,
-    block_index: usize,
+    data: Option<Box<[u8]>>,
     len: usize,
 }
 
 impl PooledBuffer {
     #[inline]
     pub fn copy_from(&mut self, src: &[u8]) {
-        let max_len = src.len().min(self.pool.block_size);
-        let ptr = self.pool.block_ptr(self.block_index);
-        // Safety: Each block_index is exclusively owned while checked out of the pool.
-        unsafe {
-            std::ptr::copy_nonoverlapping(src.as_ptr(), ptr, max_len);
-        }
+        let buf = self.data.as_mut().expect("PooledBuffer active until Drop");
+        let max_len = src.len().min(buf.len());
+        buf[..max_len].copy_from_slice(&src[..max_len]);
         self.len = max_len;
     }
 
     #[inline]
     pub fn as_slice(&self) -> &[u8] {
-        let ptr = self.pool.block_ptr(self.block_index) as *const u8;
-        unsafe { std::slice::from_raw_parts(ptr, self.len) }
+        let buf = self.data.as_ref().expect("PooledBuffer active until Drop");
+        &buf[..self.len]
     }
 
     #[inline]
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
-        let ptr = self.pool.block_ptr(self.block_index);
-        unsafe { std::slice::from_raw_parts_mut(ptr, self.pool.block_size) }
+        self.data.as_mut().expect("PooledBuffer active until Drop")
     }
 
     #[inline]
@@ -220,14 +118,12 @@ impl PooledBuffer {
     }
 }
 
-// Safety: PooledBuffer holds exclusive access to its block_index in `storage`.
-unsafe impl Send for PooledBuffer {}
-unsafe impl Sync for PooledBuffer {}
-
 impl Drop for PooledBuffer {
     #[inline]
     fn drop(&mut self) {
-        self.pool.release(self.block_index);
+        if let Some(data) = self.data.take() {
+            let _ = self.pool.tx.try_send(data);
+        }
     }
 }
 

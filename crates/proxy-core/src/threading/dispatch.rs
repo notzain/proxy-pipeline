@@ -1,27 +1,9 @@
 use crate::channel::OutputChannel;
 use crate::diagnostics::should_log_event_count;
 use crate::frame::IngressFrame;
-use crate::handler::Handler;
+use crate::handler::{DispatchMetrics, Handler};
 use crate::lease::Settlement;
-use crate::telemetry::{Counter, MetricsRegistry};
-use std::sync::{Arc, Mutex, OnceLock};
 use tracing::warn;
-
-fn ingress_counters() -> (
-    &'static Arc<Counter>,
-    &'static Arc<Counter>,
-    &'static Arc<Counter>,
-) {
-    static MSG_INGRESS: OnceLock<Arc<Counter>> = OnceLock::new();
-    static BYTES_INGRESS: OnceLock<Arc<Counter>> = OnceLock::new();
-    static MSG_DROPPED: OnceLock<Arc<Counter>> = OnceLock::new();
-    let reg = MetricsRegistry::global();
-    (
-        MSG_INGRESS.get_or_init(|| reg.counter("messages_ingress_total")),
-        BYTES_INGRESS.get_or_init(|| reg.counter("bytes_ingress_total")),
-        MSG_DROPPED.get_or_init(|| reg.counter("messages_dropped_total")),
-    )
-}
 
 /// Validates envelopes (or wraps raw payloads), records ingress telemetry,
 /// dispatches the valid batch to `handler.process_frames()`, and settles all frames.
@@ -33,13 +15,12 @@ pub fn dispatch_frames(
     frames: &mut [IngressFrame],
     reject_channel: Option<&dyn OutputChannel>,
     invalid_envelope_count: &mut u64,
-    handler_mutex: Option<&Mutex<()>>,
+    metrics: &DispatchMetrics,
 ) {
     if frames.is_empty() {
         return;
     }
 
-    let (msg_ingress, bytes_ingress, msg_dropped) = ingress_counters();
     let mut batch_bytes: usize = 0;
 
     let mut stack_valid_indices = [0usize; 64];
@@ -65,7 +46,7 @@ pub fn dispatch_frames(
             Err(e) => {
                 frame.settle(Settlement::Reject);
                 *invalid_envelope_count += 1;
-                msg_dropped.increment();
+                metrics.messages_dropped.increment();
                 if should_log_event_count(*invalid_envelope_count) {
                     warn!(
                         channel = %channel_name,
@@ -82,8 +63,8 @@ pub fn dispatch_frames(
         return;
     }
 
-    msg_ingress.add(valid_count as u64);
-    bytes_ingress.add(batch_bytes as u64);
+    metrics.messages_ingress.add(valid_count as u64);
+    metrics.bytes_ingress.add(batch_bytes as u64);
 
     let valid_indices: &[usize] = if use_stack {
         &stack_valid_indices[..valid_count]
@@ -91,12 +72,7 @@ pub fn dispatch_frames(
         &heap_valid_indices
     };
 
-    if let Some(mtx) = handler_mutex {
-        let _guard = mtx.lock().unwrap();
-        handler.process_frames(channel_name, frames, valid_indices, reject_channel);
-    } else {
-        handler.process_frames(channel_name, frames, valid_indices, reject_channel);
-    }
+    handler.process_frames(channel_name, frames, valid_indices, reject_channel, metrics);
 }
 
 #[cfg(test)]
@@ -108,7 +84,7 @@ mod tests {
     use crate::result::{DropError, MessageResult};
     use std::io::IoSlice;
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use zerocopy::IntoBytes;
 
     struct TrackedSettler(Arc<AtomicU32>);
@@ -207,6 +183,7 @@ mod tests {
             batch_calls: AtomicUsize::new(0),
         };
         let mut invalid_count = 0;
+        let metrics = DispatchMetrics::default();
 
         dispatch_frames(
             &handler,
@@ -214,11 +191,13 @@ mod tests {
             &mut frames,
             Some(&dlq),
             &mut invalid_count,
-            None,
+            &metrics,
         );
 
         assert_eq!(handler.batch_calls.load(Ordering::SeqCst), 1);
         assert_eq!(invalid_count, 1);
+        assert_eq!(metrics.messages_ingress.value(), 2);
+        assert_eq!(metrics.messages_dropped.value(), 1);
         assert_eq!(s1.load(Ordering::SeqCst), 1); // Ack
         assert_eq!(s2.load(Ordering::SeqCst), 2); // Reject (dropped by handler)
         assert_eq!(s3.load(Ordering::SeqCst), 2); // Reject (malformed envelope)

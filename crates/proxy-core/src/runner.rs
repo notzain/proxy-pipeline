@@ -1,10 +1,16 @@
 use crate::backend::Backend;
 use crate::channel::{ChannelError, InputChannel, OutputChannel};
 use crate::config::Config;
-use crate::handler::Handler;
+use crate::envelope::MessageView;
+use crate::error::ProxyError;
+use crate::frame::IngressFrame;
+use crate::handler::{DispatchMetrics, Handler};
+use crate::result::MessageResult;
+use crate::telemetry::MetricsRegistry;
 use crate::threading::{
     DedicatedThreadStrategy, ExecutionStrategy, SequentialStrategy, ThreadPoolStrategy,
 };
+use crate::traits::{HandlerProtocol, HandlerRole};
 use std::env;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -16,7 +22,7 @@ fn signal_registry() -> &'static Mutex<Vec<Weak<AtomicBool>>> {
     REG.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn ensure_global_signal_handler() -> Result<(), Box<dyn std::error::Error>> {
+fn ensure_global_signal_handler() -> Result<(), ProxyError> {
     static INIT: OnceLock<Result<(), String>> = OnceLock::new();
     let res = INIT.get_or_init(|| {
         ctrlc::set_handler(move || {
@@ -33,21 +39,74 @@ fn ensure_global_signal_handler() -> Result<(), Box<dyn std::error::Error>> {
         })
         .map_err(|e| e.to_string())
     });
-    res.clone().map_err(|e| std::io::Error::other(e).into())
+    res.clone().map_err(ProxyError::Signal)
 }
 
-/// Orchestrates configuration loading, channel binding, lifecycle signals, and execution strategies.
+/// Adapter that serializes all `Handler` invocations via a `Mutex<()>` when
+/// `execution.serialize_handler_access` is enabled.
+struct SerializedHandler {
+    inner: Arc<dyn Handler>,
+    lock: Mutex<()>,
+}
+
+impl Handler for SerializedHandler {
+    fn role(&self) -> HandlerRole {
+        self.inner.role()
+    }
+
+    fn protocol(&self) -> HandlerProtocol {
+        self.inner.protocol()
+    }
+
+    fn on_message_received(&self, channel_name: &str, message: &MessageView<'_>) -> MessageResult {
+        let _guard = self.lock.lock().unwrap();
+        self.inner.on_message_received(channel_name, message)
+    }
+
+    fn on_batch_received(
+        &self,
+        channel_name: &str,
+        messages: &[MessageView<'_>],
+        out_results: &mut [MessageResult],
+    ) {
+        let _guard = self.lock.lock().unwrap();
+        self.inner
+            .on_batch_received(channel_name, messages, out_results);
+    }
+
+    fn process_frames(
+        &self,
+        channel_name: &str,
+        frames: &mut [IngressFrame],
+        valid_indices: &[usize],
+        reject_channel: Option<&dyn OutputChannel>,
+        metrics: &DispatchMetrics,
+    ) {
+        let _guard = self.lock.lock().unwrap();
+        self.inner
+            .process_frames(channel_name, frames, valid_indices, reject_channel, metrics);
+    }
+
+    fn step(&self) {
+        let _guard = self.lock.lock().unwrap();
+        self.inner.step();
+    }
+}
+
+/// Orchestrates configuration loading, channel binding, lifecycle signals, telemetry, and execution strategies.
 pub struct HandlerRunner {
     config: Config,
     backend: Arc<dyn Backend>,
-    strategy: Box<dyn ExecutionStrategy>,
+    strategy: ExecutionStrategy,
+    serialize_handler_access: bool,
     input_channels: Vec<Box<dyn InputChannel>>,
     reject_channel: Option<Box<dyn OutputChannel>>,
     running: Arc<AtomicBool>,
+    metrics: Arc<MetricsRegistry>,
 }
 
 impl HandlerRunner {
-    pub fn new(backend: Arc<dyn Backend>) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(backend: Arc<dyn Backend>) -> Result<Self, ProxyError> {
         let config = if let Some(config_path) = env::args().nth(1) {
             Config::from_json_file(&config_path)?
         } else {
@@ -56,18 +115,15 @@ impl HandlerRunner {
         Self::with_config(backend, config)
     }
 
-    pub fn with_config(
-        backend: Arc<dyn Backend>,
-        config: Config,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn with_config(backend: Arc<dyn Backend>, config: Config) -> Result<Self, ProxyError> {
         let serialize_handler_access = config.get_or("execution.serialize_handler_access", false);
         let model_name = config
             .get::<String>("execution.model")
             .or_else(|| config.get::<String>("execution_model"))
             .unwrap_or_else(|| "dedicated".to_string());
 
-        let strategy: Box<dyn ExecutionStrategy> = match model_name.as_str() {
-            "sequential" => Box::new(SequentialStrategy::default()),
+        let strategy = match model_name.as_str() {
+            "sequential" => ExecutionStrategy::Sequential(SequentialStrategy::default()),
             "thread_pool" | "pool" => {
                 let workers = config
                     .get::<usize>("execution.pool_size")
@@ -76,14 +132,13 @@ impl HandlerRunner {
                     .unwrap_or(0);
                 let cap = config.get_or("execution.queue_capacity", 4096);
                 let strict_fifo = config.get_or("execution.strict_fifo", true);
-                Box::new(ThreadPoolStrategy::with_options(
+                ExecutionStrategy::ThreadPool(ThreadPoolStrategy::with_options(
                     workers,
                     cap,
                     strict_fifo,
-                    serialize_handler_access,
                 ))
             }
-            _ => Box::new(DedicatedThreadStrategy::new(serialize_handler_access)),
+            _ => ExecutionStrategy::Dedicated(DedicatedThreadStrategy::default()),
         };
 
         info!(
@@ -95,9 +150,11 @@ impl HandlerRunner {
             config,
             backend,
             strategy,
+            serialize_handler_access,
             input_channels: Vec::new(),
             reject_channel: None,
             running: Arc::new(AtomicBool::new(true)),
+            metrics: Arc::new(MetricsRegistry::new()),
         };
 
         runner.setup_signals()?;
@@ -105,7 +162,7 @@ impl HandlerRunner {
         Ok(runner)
     }
 
-    fn setup_signals(&self) -> Result<(), Box<dyn std::error::Error>> {
+    fn setup_signals(&self) -> Result<(), ProxyError> {
         ensure_global_signal_handler()?;
         let mut flags = signal_registry().lock().unwrap();
         flags.retain(|w| w.strong_count() > 0);
@@ -130,9 +187,11 @@ impl HandlerRunner {
             self.input_channels.push(channel);
         }
 
-        if let Some(rej_name) = self.config.get::<String>("reject_channel").or_else(|| {
-            self.config.get::<String>("handler.reject_channel")
-        }) {
+        if let Some(rej_name) = self
+            .config
+            .get::<String>("reject_channel")
+            .or_else(|| self.config.get::<String>("handler.reject_channel"))
+        {
             info!(backend = %self.backend.name(), channel = %rej_name, "Binding reject / DLQ channel");
             let channel = self.backend.create_output_channel(&rej_name, &self.config)?;
             self.reject_channel = Some(channel);
@@ -149,8 +208,12 @@ impl HandlerRunner {
         &self.backend
     }
 
+    pub fn metrics(&self) -> &Arc<MetricsRegistry> {
+        &self.metrics
+    }
+
     /// Sets or overrides the execution strategy.
-    pub fn set_strategy(&mut self, strategy: Box<dyn ExecutionStrategy>) {
+    pub fn set_strategy(&mut self, strategy: ExecutionStrategy) {
         self.strategy = strategy;
     }
 
@@ -164,25 +227,31 @@ impl HandlerRunner {
         self.running.store(false, Ordering::SeqCst);
     }
 
+    fn wrap_handler(&self, handler: Arc<dyn Handler>) -> Arc<dyn Handler> {
+        if self.serialize_handler_access {
+            Arc::new(SerializedHandler {
+                inner: handler,
+                lock: Mutex::new(()),
+            })
+        } else {
+            handler
+        }
+    }
+
     /// Executes the configured strategy asynchronously on a background thread.
-    pub fn start_async(
-        mut self,
-        handler: Arc<dyn Handler>,
-    ) -> JoinHandle<Result<(), String>> {
+    pub fn start_async(mut self, handler: Arc<dyn Handler>) -> JoinHandle<Result<(), ProxyError>> {
+        let wrapped = self.wrap_handler(handler);
         let inputs = std::mem::take(&mut self.input_channels);
         let dlq = self.reject_channel.take();
         let strategy = self.strategy;
         let running = self.running;
+        let metrics = self.metrics;
 
-        thread::spawn(move || {
-            strategy
-                .execute(inputs, dlq, handler, running)
-                .map_err(|e| e.to_string())
-        })
+        thread::spawn(move || strategy.execute(inputs, dlq, wrapped, running, &metrics))
     }
 
     /// Executes the configured strategy dispatching received messages to the handler.
-    pub fn run(mut self, handler: Arc<dyn Handler>) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn run(mut self, handler: Arc<dyn Handler>) -> Result<(), ProxyError> {
         info!(
             strategy = self.strategy.name(),
             inputs = self.input_channels.len(),
@@ -190,11 +259,12 @@ impl HandlerRunner {
             "HandlerRunner event loop starting"
         );
 
+        let wrapped = self.wrap_handler(handler);
         let inputs = std::mem::take(&mut self.input_channels);
         let dlq = self.reject_channel.take();
 
         self.strategy
-            .execute(inputs, dlq, handler, self.running.clone())?;
+            .execute(inputs, dlq, wrapped, self.running.clone(), &self.metrics)?;
 
         info!("HandlerRunner exiting cleanly");
         Ok(())
@@ -205,15 +275,13 @@ impl HandlerRunner {
 #[macro_export]
 macro_rules! run_handler {
     ($handler_ty:ty, $backend_ty:ty) => {
-        fn main() -> Result<(), Box<dyn std::error::Error>> {
+        fn main() -> Result<(), $crate::ProxyError> {
             $crate::init_default();
             let backend: std::sync::Arc<dyn $crate::backend::Backend> =
                 std::sync::Arc::new(<$backend_ty>::default());
             let runner = $crate::HandlerRunner::new(backend.clone())?;
-            let mut handler = <$handler_ty>::default();
-            if let Err(e) = $crate::Handler::on_configure(&mut handler, runner.config(), &backend) {
-                return Err(std::io::Error::other(e).into());
-            }
+            let handler =
+                <$handler_ty as $crate::ConfigurableHandler>::from_config(runner.config(), &backend)?;
             runner.run(std::sync::Arc::new(handler))?;
             Ok(())
         }

@@ -132,6 +132,9 @@ impl CompiledSchema {
 
         TL_CTX.with(|cell| {
             let mut tl = cell.borrow_mut();
+            if tl.parser_ctxt.is_null() {
+                return Err("Failed to create XML parser context");
+            }
             unsafe {
                 if tl.cached_schema != self.schema || tl.valid_ctxt.is_null() {
                     if !tl.valid_ctxt.is_null() {

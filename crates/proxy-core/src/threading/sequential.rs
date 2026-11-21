@@ -1,8 +1,8 @@
 use super::dispatch::dispatch_frames;
-use super::ExecutionStrategy;
 use crate::channel::{ChannelError, InputChannel, OutputChannel};
+use crate::error::ProxyError;
 use crate::frame::IngressFrame;
-use crate::handler::Handler;
+use crate::handler::{DispatchMetrics, Handler};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,18 +23,15 @@ impl Default for SequentialStrategy {
     }
 }
 
-impl ExecutionStrategy for SequentialStrategy {
-    fn name(&self) -> &str {
-        "sequential"
-    }
-
-    fn execute(
+impl SequentialStrategy {
+    pub(crate) fn execute(
         &self,
         mut input_channels: Vec<Box<dyn InputChannel>>,
         reject_channel: Option<Box<dyn OutputChannel>>,
         handler: Arc<dyn Handler>,
         running: Arc<AtomicBool>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+        metrics: &DispatchMetrics,
+    ) -> Result<(), ProxyError> {
         const BATCH_SIZE: usize = 64;
 
         let mut frames: [IngressFrame; BATCH_SIZE] = std::array::from_fn(|_| IngressFrame::empty());
@@ -61,7 +58,7 @@ impl ExecutionStrategy for SequentialStrategy {
                             &mut frames[..count],
                             dlq,
                             &mut invalid_envelope_count,
-                            None,
+                            metrics,
                         );
                     }
                     Ok(_) | Err(ChannelError::Timeout) => {}

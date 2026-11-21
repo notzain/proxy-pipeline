@@ -1,18 +1,18 @@
-pub mod diagnostics;
-pub mod frame;
-pub mod lease;
-pub mod pool;
-pub mod pool_window;
-pub mod telemetry;
-
 pub mod backend;
 pub mod channel;
 pub mod config;
+pub mod diagnostics;
 pub mod envelope;
+pub mod error;
+pub mod frame;
 pub mod handler;
+pub mod lease;
 pub mod logging;
+pub mod pool;
+pub mod pool_window;
 pub mod result;
 pub mod runner;
+pub mod telemetry;
 pub mod threading;
 pub mod traits;
 
@@ -24,9 +24,10 @@ pub use envelope::{
     EnvelopeError, EnvelopeHeader, EnvelopeView, MessageView, PayloadFormat,
     MAX_ENVELOPE_FRAME_BYTES,
 };
+pub use error::ProxyError;
 pub use frame::{FrameBacking, IngressFrame};
-pub use handler::Handler;
-pub use lease::{DeleterFn, Lease, Settlement, Settler, SettlerFn};
+pub use handler::{ConfigurableHandler, Handler};
+pub use lease::{Lease, Settlement, Settler};
 pub use logging::init_default;
 pub use pool::{BufferPool, PooledBuffer};
 pub use pool_window::StagedPoolWindow;

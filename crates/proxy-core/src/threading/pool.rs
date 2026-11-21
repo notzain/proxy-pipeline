@@ -1,14 +1,14 @@
 use super::dispatch::dispatch_frames;
-use super::ExecutionStrategy;
 use crate::channel::{ChannelError, InputChannel, OutputChannel};
 use crate::envelope::{EnvelopeView, PayloadFormat};
+use crate::error::ProxyError;
 use crate::frame::IngressFrame;
-use crate::handler::Handler;
+use crate::handler::{DispatchMetrics, Handler};
 use crossbeam_channel::{bounded, Receiver, SendTimeoutError, Sender};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{error, info};
 
 /// Thread pool strategy powered by **Crossbeam** lock-free bounded channels,
@@ -18,7 +18,6 @@ pub struct ThreadPoolStrategy {
     worker_threads: usize,
     queue_capacity: usize,
     strict_fifo: bool,
-    serialize_handler_access: bool,
     step_interval: Duration,
 }
 
@@ -28,7 +27,6 @@ impl Default for ThreadPoolStrategy {
             worker_threads: 0,
             queue_capacity: 4096,
             strict_fifo: true,
-            serialize_handler_access: false,
             step_interval: Duration::from_millis(50),
         }
     }
@@ -43,23 +41,16 @@ impl ThreadPoolStrategy {
         }
     }
 
-    pub fn with_options(
-        worker_threads: usize,
-        queue_capacity: usize,
-        strict_fifo: bool,
-        serialize_handler_access: bool,
-    ) -> Self {
+    pub fn with_options(worker_threads: usize, queue_capacity: usize, strict_fifo: bool) -> Self {
         Self {
             worker_threads,
             queue_capacity,
             strict_fifo,
-            serialize_handler_access,
             ..Self::default()
         }
     }
 
     /// FNV-1a mix of channel index + protocol + opaque metadata bytes to pin flow to a consistent worker.
-    /// Matches `Core::Threading::computeFlowWorkerIndex`.
     pub fn compute_flow_worker_index(
         channel_idx: usize,
         frame: &IngressFrame,
@@ -108,7 +99,7 @@ impl ThreadPoolStrategy {
         handler: &dyn Handler,
         reject_channel: Option<&dyn OutputChannel>,
         invalid_envelope_count: &mut u64,
-        handler_mutex: Option<&Mutex<()>>,
+        metrics: &DispatchMetrics,
     ) {
         let total = frames.len();
         let mut batch_start = 0;
@@ -132,26 +123,21 @@ impl ThreadPoolStrategy {
                 &mut frames[batch_start..batch_end],
                 reject_channel,
                 invalid_envelope_count,
-                handler_mutex,
+                metrics,
             );
 
             batch_start = batch_end;
         }
     }
-}
 
-impl ExecutionStrategy for ThreadPoolStrategy {
-    fn name(&self) -> &str {
-        "thread_pool"
-    }
-
-    fn execute(
+    pub(crate) fn execute(
         &self,
         input_channels: Vec<Box<dyn InputChannel>>,
         reject_channel: Option<Box<dyn OutputChannel>>,
         handler: Arc<dyn Handler>,
         running: Arc<AtomicBool>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+        metrics: &DispatchMetrics,
+    ) -> Result<(), ProxyError> {
         const BATCH_SIZE: usize = 64;
 
         let num_workers = if self.worker_threads > 0 {
@@ -166,7 +152,6 @@ impl ExecutionStrategy for ThreadPoolStrategy {
             threads = num_workers,
             capacity = self.queue_capacity,
             strict_fifo = self.strict_fifo,
-            serialize_handler_access = self.serialize_handler_access,
             "Initialized thread pool strategy with zero-copy IngressFrame queues"
         );
 
@@ -194,23 +179,13 @@ impl ExecutionStrategy for ThreadPoolStrategy {
         }
 
         let shared_reject: Arc<Option<Box<dyn OutputChannel>>> = Arc::new(reject_channel);
-        let handler_mutex: Option<Arc<Mutex<()>>> = if self.serialize_handler_access {
-            Some(Arc::new(Mutex::new(())))
-        } else {
-            None
-        };
         let senders_arc = Arc::new(senders);
-
         let mut ingress_handles = Vec::with_capacity(input_channels.len());
-        let mut parked_channels: Vec<Box<dyn InputChannel>> =
-            Vec::with_capacity(input_channels.len());
-        let (done_tx, done_rx) = bounded::<Box<dyn InputChannel>>(input_channels.len().max(1));
 
         for (channel_idx, mut channel) in input_channels.into_iter().enumerate() {
             let r = running.clone();
             let txs = senders_arc.clone();
             let strict_fifo = self.strict_fifo;
-            let ch_done_tx = done_tx.clone();
 
             ingress_handles.push(thread::spawn(move || {
                 let poll_timeout = Some(Duration::from_millis(10));
@@ -244,22 +219,19 @@ impl ExecutionStrategy for ThreadPoolStrategy {
                         }
                     }
                 }
-                // Return channel to coordinator so StagedPoolWindow / ShmRingBuffer outlives all workers!
-                let _ = ch_done_tx.send(channel);
             }));
         }
 
         // Drop our extra sender references so receivers observe disconnect when ingress threads exit.
         drop(senders_arc);
-        drop(done_tx);
 
         let mut worker_handles = Vec::with_capacity(num_workers);
         for rx in receivers {
             let r_worker = running.clone();
             let h_worker = handler.clone();
             let rej_worker = shared_reject.clone();
-            let mtx_worker = handler_mutex.clone();
             let names_worker = channel_names.clone();
+            let m_worker = metrics.clone();
 
             worker_handles.push(thread::spawn(move || {
                 let mut invalid_envelope_count: u64 = 0;
@@ -287,7 +259,7 @@ impl ExecutionStrategy for ThreadPoolStrategy {
                         h_worker.as_ref(),
                         rej_worker.as_deref(),
                         &mut invalid_envelope_count,
-                        mtx_worker.as_deref(),
+                        &m_worker,
                     );
                 }
 
@@ -309,43 +281,31 @@ impl ExecutionStrategy for ThreadPoolStrategy {
                         h_worker.as_ref(),
                         rej_worker.as_deref(),
                         &mut invalid_envelope_count,
-                        mtx_worker.as_deref(),
+                        &m_worker,
                     );
                 }
             }));
         }
 
-        // Dedicated periodic step() thread (runs even if input_channels is empty).
-        let r_step = running.clone();
-        let h_step = handler.clone();
-        let mtx_step = handler_mutex.clone();
-        let step_interval = self.step_interval;
-        let step_handle = thread::spawn(move || {
-            while r_step.load(Ordering::Relaxed) {
-                thread::sleep(step_interval.min(Duration::from_millis(10)));
-                if !r_step.load(Ordering::Relaxed) {
-                    break;
-                }
-                if let Some(m) = mtx_step.as_deref() {
-                    let _guard = m.lock().unwrap();
-                    h_step.step();
-                } else {
-                    h_step.step();
-                }
+        // Run deterministic step() ticks on the coordinator thread.
+        let mut last_step = Instant::now();
+        while running.load(Ordering::Relaxed) {
+            thread::sleep(self.step_interval.min(Duration::from_millis(10)));
+            if !running.load(Ordering::Relaxed) {
+                break;
             }
-        });
+            if last_step.elapsed() >= self.step_interval {
+                handler.step();
+                last_step = Instant::now();
+            }
+        }
 
         for handle in ingress_handles {
             let _ = handle.join();
         }
-        while let Ok(ch) = done_rx.recv() {
-            parked_channels.push(ch);
-        }
         for handle in worker_handles {
             let _ = handle.join();
         }
-        let _ = step_handle.join();
-        drop(parked_channels);
 
         Ok(())
     }

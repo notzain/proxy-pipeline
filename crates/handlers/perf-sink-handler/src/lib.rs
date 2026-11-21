@@ -1,7 +1,8 @@
 use proxy_core::backend::Backend;
 use proxy_core::config::Config;
 use proxy_core::envelope::MessageView;
-use proxy_core::handler::Handler;
+use proxy_core::error::ProxyError;
+use proxy_core::handler::{ConfigurableHandler, Handler};
 use proxy_core::result::MessageResult;
 use proxy_core::traits::{HandlerProtocol, HandlerRole};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -50,6 +51,23 @@ impl Default for PerfSinkHandler {
     }
 }
 
+impl ConfigurableHandler for PerfSinkHandler {
+    fn from_config(config: &Config, _backend: &Arc<dyn Backend>) -> Result<Self, ProxyError> {
+        let report_interval_ms = config.get_or("perf.interval_ms", 1000);
+        let target_count = config.get_or("perf.target_count", 0);
+        info!(
+            interval_ms = report_interval_ms,
+            target_count,
+            "PerfSinkHandler configured with end-to-end benchmark tracking"
+        );
+        Ok(Self {
+            report_interval_ms,
+            target_count,
+            ..Self::default()
+        })
+    }
+}
+
 impl Handler for PerfSinkHandler {
     fn role(&self) -> HandlerRole {
         HandlerRole::ExternalEgress
@@ -57,19 +75,6 @@ impl Handler for PerfSinkHandler {
 
     fn protocol(&self) -> HandlerProtocol {
         HandlerProtocol::NONE
-    }
-
-    fn on_configure(&mut self, config: &Config, _backend: &Arc<dyn Backend>) -> Result<(), String> {
-        self.report_interval_ms = config.get_or("perf.interval_ms", 1000);
-        self.target_count = config.get_or("perf.target_count", 0);
-        *self.last_window_report.lock().unwrap() = Instant::now();
-        *self.benchmark_start.lock().unwrap() = None;
-        info!(
-            interval_ms = self.report_interval_ms,
-            target_count = self.target_count,
-            "PerfSinkHandler configured with end-to-end benchmark tracking"
-        );
-        Ok(())
     }
 
     fn on_message_received(&self, _channel_name: &str, message: &MessageView<'_>) -> MessageResult {

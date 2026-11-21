@@ -89,19 +89,22 @@ impl Histogram {
     }
 }
 
-/// Global thread-safe telemetry registry.
+/// Thread-safe telemetry registry.
+#[derive(Default)]
 pub struct MetricsRegistry {
     counters: Mutex<HashMap<String, Arc<Counter>>>,
     histograms: Mutex<HashMap<String, Arc<Histogram>>>,
 }
 
 impl MetricsRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Global shared registry convenience instance.
     pub fn global() -> &'static MetricsRegistry {
         static INSTANCE: OnceLock<MetricsRegistry> = OnceLock::new();
-        INSTANCE.get_or_init(|| MetricsRegistry {
-            counters: Mutex::new(HashMap::new()),
-            histograms: Mutex::new(HashMap::new()),
-        })
+        INSTANCE.get_or_init(MetricsRegistry::new)
     }
 
     /// Retrieves or registers a named counter.

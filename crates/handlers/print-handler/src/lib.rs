@@ -1,7 +1,8 @@
 use proxy_core::backend::Backend;
 use proxy_core::config::Config;
 use proxy_core::envelope::MessageView;
-use proxy_core::handler::Handler;
+use proxy_core::error::ProxyError;
+use proxy_core::handler::{ConfigurableHandler, Handler};
 use proxy_core::result::MessageResult;
 use std::sync::Arc;
 use tracing::info;
@@ -37,13 +38,15 @@ impl PrintHandler {
     }
 }
 
-impl Handler for PrintHandler {
-    fn on_configure(&mut self, config: &Config, _backend: &Arc<dyn Backend>) -> Result<(), String> {
-        self.print_payload = config.get_or("handler.print_payload", true);
-        info!(print_payload = self.print_payload, "Configured PrintHandler");
-        Ok(())
+impl ConfigurableHandler for PrintHandler {
+    fn from_config(config: &Config, _backend: &Arc<dyn Backend>) -> Result<Self, ProxyError> {
+        let print_payload = config.get_or("handler.print_payload", true);
+        info!(print_payload, "Configured PrintHandler");
+        Ok(Self { print_payload })
     }
+}
 
+impl Handler for PrintHandler {
     fn on_message_received(&self, channel_name: &str, message: &MessageView<'_>) -> MessageResult {
         if self.print_payload {
             let formatted = format_payload_fast(message);

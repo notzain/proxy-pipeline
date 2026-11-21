@@ -3,14 +3,13 @@ use memmap2::{MmapMut, MmapOptions};
 use proxy_core::channel::{ChannelError, ChannelSendStatus, InputChannel, OutputChannel};
 use proxy_core::envelope::PayloadFormat;
 use proxy_core::frame::IngressFrame;
-use proxy_core::lease::{Lease, Settlement};
-use std::cell::UnsafeCell;
-use std::ffi::c_void;
+use proxy_core::lease::{Lease, Settlement, Settler};
 use std::fs::{File, OpenOptions};
 use std::io::IoSlice;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::info;
 
@@ -66,44 +65,54 @@ impl Drop for FileLock {
     }
 }
 
-#[repr(C)]
+struct ShmMmap {
+    _file: File,
+    mmap: MmapMut,
+}
+
+// Safety: `MmapMut` points to a shared memory mapping whose slots are synchronized atomically.
+unsafe impl Send for ShmMmap {}
+unsafe impl Sync for ShmMmap {}
+
+impl ShmMmap {
+    #[inline]
+    fn slot_ptr(&self, slot_idx: usize) -> *mut u8 {
+        unsafe { self.mmap.as_ptr().add(HEADER_SIZE + (slot_idx * SLOT_SIZE)) as *mut u8 }
+    }
+
+    #[inline]
+    fn not_full_sync(&self) -> *mut ShmSyncBlock {
+        unsafe {
+            let hdr = self.mmap.as_ptr() as *mut RawShmHeader;
+            std::ptr::addr_of_mut!((*hdr).not_full_sync)
+        }
+    }
+}
+
 struct ShmSlotLease {
-    not_full_sync: *mut ShmSyncBlock,
-    slot_base: *mut u8,
+    shared: Arc<ShmMmap>,
+    slot_idx: usize,
     release_sequence: u64,
     notify_not_full: bool,
 }
 
-unsafe impl Send for ShmSlotLease {}
-unsafe impl Sync for ShmSlotLease {}
-
-impl ShmSlotLease {
-    unsafe extern "C" fn settle(context: *mut c_void, _outcome: Settlement) {
-        if context.is_null() {
-            return;
-        }
-        let lease = &*(context as *const ShmSlotLease);
-        if lease.slot_base.is_null() {
-            return;
-        }
-        (*(lease.slot_base as *const AtomicU64)).store(lease.release_sequence, Ordering::Release);
-        if lease.notify_not_full && !lease.not_full_sync.is_null() {
-            ShmSignaler::notify_one(lease.not_full_sync);
+impl Settler for ShmSlotLease {
+    fn settle(&self, _outcome: Settlement) {
+        let slot_base = self.shared.slot_ptr(self.slot_idx);
+        unsafe {
+            (*(slot_base as *const AtomicU64)).store(self.release_sequence, Ordering::Release);
+            if self.notify_not_full {
+                ShmSignaler::notify_one(self.shared.not_full_sync());
+            }
         }
     }
 }
 
 pub struct ShmRingBuffer {
     pub path: PathBuf,
-    _file: File,
-    mmap: MmapMut,
+    shared: Arc<ShmMmap>,
     capacity: usize,
-    slot_leases: Box<[UnsafeCell<ShmSlotLease>]>,
 }
-
-// Safety: `slot_leases` entries are exclusively owned while a slot is claimed and before settlement.
-unsafe impl Send for ShmRingBuffer {}
-unsafe impl Sync for ShmRingBuffer {}
 
 impl ShmRingBuffer {
     pub fn open_or_create<P: AsRef<Path>>(path: P, capacity: usize) -> Result<Self, ChannelError> {
@@ -198,51 +207,36 @@ impl ShmRingBuffer {
             cap
         };
 
-        let mut slot_leases_vec = Vec::with_capacity(actual_capacity);
-        for _ in 0..actual_capacity {
-            slot_leases_vec.push(UnsafeCell::new(ShmSlotLease {
-                not_full_sync: std::ptr::null_mut(),
-                slot_base: std::ptr::null_mut(),
-                release_sequence: 0,
-                notify_not_full: false,
-            }));
-        }
-
         info!(path = %path.display(), capacity = actual_capacity, file_size, "Mapped SHM ringbuffer");
 
         Ok(Self {
             path,
-            _file: file,
-            mmap,
+            shared: Arc::new(ShmMmap { _file: file, mmap }),
             capacity: actual_capacity,
-            slot_leases: slot_leases_vec.into_boxed_slice(),
         })
     }
 
     #[inline]
     fn header(&self) -> &RawShmHeader {
-        unsafe { &*(self.mmap.as_ptr() as *const RawShmHeader) }
+        unsafe { &*(self.shared.mmap.as_ptr() as *const RawShmHeader) }
     }
 
     #[inline]
     pub fn not_empty_sync(&self) -> *mut ShmSyncBlock {
         unsafe {
-            let hdr = self.mmap.as_ptr() as *mut RawShmHeader;
+            let hdr = self.shared.mmap.as_ptr() as *mut RawShmHeader;
             std::ptr::addr_of_mut!((*hdr).not_empty_sync)
         }
     }
 
     #[inline]
     pub fn not_full_sync(&self) -> *mut ShmSyncBlock {
-        unsafe {
-            let hdr = self.mmap.as_ptr() as *mut RawShmHeader;
-            std::ptr::addr_of_mut!((*hdr).not_full_sync)
-        }
+        self.shared.not_full_sync()
     }
 
     #[inline]
     fn slot_ptr(&self, slot_idx: usize) -> *mut u8 {
-        unsafe { self.mmap.as_ptr().add(HEADER_SIZE + (slot_idx * SLOT_SIZE)) as *mut u8 }
+        self.shared.slot_ptr(slot_idx)
     }
 
     pub fn push(&self, data: &[u8]) -> Result<usize, ChannelError> {
@@ -549,20 +543,14 @@ impl ShmRingBuffer {
                         });
                     }
 
-                    let not_full = self.not_full_sync();
-                    let lease_ptr = self.slot_leases[slot_idx].get();
+                    let lease = Lease::from_settler(ShmSlotLease {
+                        shared: self.shared.clone(),
+                        slot_idx,
+                        release_sequence: pos + (self.capacity as u64),
+                        notify_not_full: was_full,
+                    });
                     unsafe {
-                        (*lease_ptr).not_full_sync = not_full;
-                        (*lease_ptr).slot_base = slot_base;
-                        (*lease_ptr).release_sequence = pos + (self.capacity as u64);
-                        (*lease_ptr).notify_not_full = was_full;
-
                         let payload_ptr = slot_base.add(12) as *const u8;
-                        let lease = Lease::from_raw(
-                            lease_ptr as *mut c_void,
-                            ShmSlotLease::settle,
-                            None,
-                        );
                         frame.assign_raw_parts(payload_ptr, len, lease, PayloadFormat::Enveloped);
                     }
                     return Ok(Some(len));

@@ -2,33 +2,47 @@ use crate::backend::Backend;
 use crate::channel::OutputChannel;
 use crate::config::Config;
 use crate::envelope::MessageView;
+use crate::error::ProxyError;
 use crate::frame::IngressFrame;
 use crate::lease::Settlement;
 use crate::result::MessageResult;
 use crate::telemetry::{now_epoch_ns, Counter, Histogram, MetricsRegistry};
 use crate::traits::{HandlerProtocol, HandlerRole};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use tracing::{debug, warn};
 
-fn latency_histogram() -> &'static Arc<Histogram> {
-    static HIST: OnceLock<Arc<Histogram>> = OnceLock::new();
-    HIST.get_or_init(|| MetricsRegistry::global().latency_histogram("message_processing_duration_us"))
+/// Pre-resolved telemetry handles for the hot dispatch path (avoids global singletons and map locks).
+#[derive(Clone)]
+pub struct DispatchMetrics {
+    pub messages_ingress: Arc<Counter>,
+    pub bytes_ingress: Arc<Counter>,
+    pub messages_dropped: Arc<Counter>,
+    pub processing_latency_us: Arc<Histogram>,
+    pub dlq_overflow_dropped: Arc<Counter>,
 }
 
-fn dlq_overflow_counter() -> &'static Arc<Counter> {
-    static CNT: OnceLock<Arc<Counter>> = OnceLock::new();
-    CNT.get_or_init(|| MetricsRegistry::global().counter("dlq_overflow_dropped_total"))
+impl DispatchMetrics {
+    pub fn from_registry(registry: &MetricsRegistry) -> Self {
+        Self {
+            messages_ingress: registry.counter("messages_ingress_total"),
+            bytes_ingress: registry.counter("bytes_ingress_total"),
+            messages_dropped: registry.counter("messages_dropped_total"),
+            processing_latency_us: registry.latency_histogram("message_processing_duration_us"),
+            dlq_overflow_dropped: registry.counter("dlq_overflow_dropped_total"),
+        }
+    }
+}
+
+impl Default for DispatchMetrics {
+    fn default() -> Self {
+        Self::from_registry(&MetricsRegistry::new())
+    }
 }
 
 /// Core handler trait matching `Core::Handler::IHandler`.
 ///
 /// Handlers must be `Send + Sync` to support concurrent dispatching across execution strategies.
 pub trait Handler: Send + Sync {
-    /// Configure hook called during initialization with full backend access.
-    fn on_configure(&mut self, _config: &Config, _backend: &Arc<dyn Backend>) -> Result<(), String> {
-        Ok(())
-    }
-
     /// Declares the high-level operational role of this handler in pipeline topology.
     fn role(&self) -> HandlerRole {
         HandlerRole::Processor
@@ -66,6 +80,7 @@ pub trait Handler: Send + Sync {
         frames: &mut [IngressFrame],
         valid_indices: &[usize],
         reject_channel: Option<&dyn OutputChannel>,
+        metrics: &DispatchMetrics,
     ) {
         if valid_indices.is_empty() {
             return;
@@ -93,7 +108,6 @@ pub trait Handler: Send + Sync {
                 &mut heap_views
             };
 
-            let latency_hist = latency_histogram();
             let now_ns = now_epoch_ns();
             for (k, &idx) in valid_indices.iter().enumerate() {
                 let view = frames[idx]
@@ -101,7 +115,9 @@ pub trait Handler: Send + Sync {
                     .expect("validated frame must parse");
                 let ts_ns = view.timestamp_ns();
                 if ts_ns > 0 && now_ns >= ts_ns {
-                    latency_hist.observe((now_ns - ts_ns) as f64 / 1000.0);
+                    metrics
+                        .processing_latency_us
+                        .observe((now_ns - ts_ns) as f64 / 1000.0);
                 }
                 views[k] = view;
             }
@@ -121,7 +137,7 @@ pub trait Handler: Send + Sync {
                             .map(|v| v.frame())
                             .unwrap_or_else(|_| frames[idx].payload());
                         if let Err(e) = dlq.send(frame_bytes) {
-                            dlq_overflow_counter().increment();
+                            metrics.dlq_overflow_dropped.increment();
                             warn!(
                                 reject_channel = %dlq.name(),
                                 error = %e,
@@ -142,4 +158,12 @@ pub trait Handler: Send + Sync {
 
     /// Periodic hook called at a deterministic interval by the execution strategy.
     fn step(&self) {}
+}
+
+/// Fallible constructor trait for handlers built from `Config` and a `Backend`.
+///
+/// Replaces C++-style two-phase `Default + on_configure` so handlers are always fully initialized
+/// upon construction.
+pub trait ConfigurableHandler: Handler + Sized {
+    fn from_config(config: &Config, backend: &Arc<dyn Backend>) -> Result<Self, ProxyError>;
 }
