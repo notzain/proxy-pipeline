@@ -69,32 +69,21 @@ public:
         }
 
         std::lock_guard<std::mutex> lock(m_producerMutex);
+        return pushBatchUnlocked(count, std::forward<ProducerFn>(producerFn), stoken);
+    }
 
-        std::size_t currentTail = m_tail.load(std::memory_order_relaxed);
-        while (!stoken.stop_requested()) {
-            std::size_t currentHead = m_head.load(std::memory_order_acquire);
-            if (currentTail - currentHead + count <= Capacity) {
-                break;
-            }
-            std::uint32_t currentVer = m_headVersion.load(std::memory_order_acquire);
-            currentHead = m_head.load(std::memory_order_acquire);
-            if (currentTail - currentHead + count > Capacity) {
-                Common::Compat::atomic_wait(m_headVersion, currentVer, std::memory_order_relaxed);
-            }
-        }
-
-        if (stoken.stop_requested()) {
+    /**
+     * @brief Pushes a batch of elements into the ring buffer without acquiring the producer lock.
+     *
+     * Strictly for true Single-Producer Single-Consumer topology (e.g. a single channel poller thread).
+     */
+    template <typename ProducerFn>
+    bool pushBatchSingleProducer(std::size_t count, ProducerFn&& producerFn, Common::Compat::stop_token stoken = { })
+    {
+        if (count == 0 || count > Capacity) {
             return false;
         }
-
-        for (std::size_t i = 0; i < count; ++i) {
-            producerFn(m_ring[(currentTail + i) & Mask], i);
-        }
-
-        m_tail.store(currentTail + count, std::memory_order_release);
-        m_tailVersion.fetch_add(1, std::memory_order_release);
-        Common::Compat::atomic_notify_one(m_tailVersion);
-        return true;
+        return pushBatchUnlocked(count, std::forward<ProducerFn>(producerFn), stoken);
     }
 
     /**
@@ -115,20 +104,21 @@ public:
             return false;
         }
 
-        const std::size_t currentTail = m_tail.load(std::memory_order_relaxed);
-        const std::size_t currentHead = m_head.load(std::memory_order_acquire);
-        if (currentTail - currentHead + count > Capacity) {
+        return tryPushBatchUnlocked(count, std::forward<ProducerFn>(producerFn));
+    }
+
+    /**
+     * @brief Attempts to enqueue a batch without acquiring the producer lock or waiting for free capacity.
+     *
+     * Strictly for true Single-Producer Single-Consumer topology (e.g. a single channel poller thread).
+     */
+    template <typename ProducerFn>
+    bool tryPushBatchSingleProducer(std::size_t count, ProducerFn&& producerFn)
+    {
+        if (count == 0 || count > Capacity) {
             return false;
         }
-
-        for (std::size_t i = 0; i < count; ++i) {
-            producerFn(m_ring[(currentTail + i) & Mask], i);
-        }
-
-        m_tail.store(currentTail + count, std::memory_order_release);
-        m_tailVersion.fetch_add(1, std::memory_order_release);
-        Common::Compat::atomic_notify_one(m_tailVersion);
-        return true;
+        return tryPushBatchUnlocked(count, std::forward<ProducerFn>(producerFn));
     }
 
     /**
@@ -297,6 +287,55 @@ public:
     }
 
 private:
+    template <typename ProducerFn>
+    bool pushBatchUnlocked(std::size_t count, ProducerFn&& producerFn, Common::Compat::stop_token stoken)
+    {
+        std::size_t currentTail = m_tail.load(std::memory_order_relaxed);
+        while (!stoken.stop_requested()) {
+            std::size_t currentHead = m_head.load(std::memory_order_acquire);
+            if (currentTail - currentHead + count <= Capacity) {
+                break;
+            }
+            std::uint32_t currentVer = m_headVersion.load(std::memory_order_acquire);
+            currentHead = m_head.load(std::memory_order_acquire);
+            if (currentTail - currentHead + count > Capacity) {
+                Common::Compat::atomic_wait(m_headVersion, currentVer, std::memory_order_relaxed);
+            }
+        }
+
+        if (stoken.stop_requested()) {
+            return false;
+        }
+
+        for (std::size_t i = 0; i < count; ++i) {
+            producerFn(m_ring[(currentTail + i) & Mask], i);
+        }
+
+        m_tail.store(currentTail + count, std::memory_order_release);
+        m_tailVersion.fetch_add(1, std::memory_order_release);
+        Common::Compat::atomic_notify_one(m_tailVersion);
+        return true;
+    }
+
+    template <typename ProducerFn>
+    bool tryPushBatchUnlocked(std::size_t count, ProducerFn&& producerFn)
+    {
+        const std::size_t currentTail = m_tail.load(std::memory_order_relaxed);
+        const std::size_t currentHead = m_head.load(std::memory_order_acquire);
+        if (currentTail - currentHead + count > Capacity) {
+            return false;
+        }
+
+        for (std::size_t i = 0; i < count; ++i) {
+            producerFn(m_ring[(currentTail + i) & Mask], i);
+        }
+
+        m_tail.store(currentTail + count, std::memory_order_release);
+        m_tailVersion.fetch_add(1, std::memory_order_release);
+        Common::Compat::atomic_notify_one(m_tailVersion);
+        return true;
+    }
+
     template <typename FillFn>
     std::size_t pushInPlaceLocked(std::size_t maxCount, FillFn&& fillFn, Common::Compat::stop_token stoken)
     {

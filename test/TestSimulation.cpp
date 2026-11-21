@@ -113,15 +113,14 @@ TEST_CASE("Core::Simulation::MockInputChannel and MockOutputChannel pipeline sim
     REQUIRE(inChannel.pendingCount() == 2);
 
     // At time 1'000'000ULL, only Message 1 is ready
-    std::array<std::byte, 256> recvBuf { };
-    Backend::BufferSlot slot { recvBuf, 0 };
-    auto msg1 = inChannel.receiveSlot(slot, std::chrono::milliseconds(0));
+    Backend::IngressFrame frame;
+    auto msg1 = inChannel.receiveFrame(frame, std::chrono::milliseconds(0));
     REQUIRE(msg1.isOk());
-    std::string text1(reinterpret_cast<const char*>(recvBuf.data()), slot.size);
+    std::string text1(reinterpret_cast<const char*>(frame.payload().data()), frame.size());
     REQUIRE(text1 == "Message 1");
 
     // Message 2 should not be returned yet because clock has not advanced
-    auto msg2Pending = inChannel.receiveSlot(slot, std::chrono::milliseconds(0));
+    auto msg2Pending = inChannel.receiveFrame(frame, std::chrono::milliseconds(0));
     REQUIRE_FALSE(msg2Pending.isOk());
     CHECK(msg2Pending.unwrapErr().is<Common::Net::ReceiveTimeout>());
 
@@ -130,9 +129,9 @@ TEST_CASE("Core::Simulation::MockInputChannel and MockOutputChannel pipeline sim
     REQUIRE(clock.nowNs() == 1'050'000ULL);
 
     // Now Message 2 is visible
-    auto msg2 = inChannel.receiveSlot(slot, std::chrono::milliseconds(0));
+    auto msg2 = inChannel.receiveFrame(frame, std::chrono::milliseconds(0));
     REQUIRE(msg2.isOk());
-    std::string text2(reinterpret_cast<const char*>(recvBuf.data()), slot.size);
+    std::string text2(reinterpret_cast<const char*>(frame.payload().data()), frame.size());
     REQUIRE(text2 == "Message 2");
 
     // Test MockOutputChannel recording

@@ -1,15 +1,11 @@
 #include "core/threading/DedicatedThreadStrategy.hpp"
-#include "IngressBatchScratch.hpp"
 #include "MessageDispatcher.hpp"
+#include "backend/message/IngressFrame.hpp"
 #include "common/compat/Span.hpp"
-#include "common/memory/ByteView.hpp"
-#include "common/memory/MutableByteView.hpp"
-#include "common/memory/ParallelArray.hpp"
 #include "core/handler/IHandler.hpp"
 #include "log/Log.hpp"
 #include <array>
 #include <chrono>
-#include <utility>
 
 namespace Core::Threading {
 
@@ -37,28 +33,22 @@ void DedicatedThreadStrategy::start(Handler::IHandler& handler)
         m_workerThreads.emplace_back([this, &handler, channelName = channel.name(), channelPtr, channelTimeout](Common::Compat::stop_token stoken) {
             PROXY_LOG_DEBUG("Poller thread started for channel '{channel}'", channelName);
 
-            // Thread-private 32-slot scratch buffer; never allocated if this channel provides its own memory.
-            Detail::IngressBatchScratch<32> scratch;
-            Common::Memory::ParallelArray<32, Common::Compat::span<const std::byte>, ::Backend::PayloadFormat, ::Backend::Lease> batch;
+            std::array<::Backend::IngressFrame, 128> frames;
             std::size_t invalidEnvelopeCount = 0;
 
             while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {
-                // Synchronous dispatch: handler consumes the batch on this thread before the next poll.
-                auto slots = scratch.prepareSync(*channelPtr);
-                auto result = channelPtr->receiveBatch(slots, channelTimeout);
+                if (channelPtr->isIngressPaused()) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    continue;
+                }
+                auto result = channelPtr->receiveBatch(frames, channelTimeout);
 
                 const std::size_t batchCount = result.isOk() ? result.unwrap() : result.unwrapErr().receivedCount;
                 if (batchCount > 0) {
-                    batch.clear();
-                    for (std::size_t i = 0; i < batchCount; ++i) {
-                        batch.push_back(slots[i].filledSpan(), slots[i].format(), std::move(slots[i].lease));
-                    }
-                    Detail::dispatchReceivedBatch(
+                    Detail::dispatchFrames(
                         handler,
                         channelName,
-                        batch.span<0>(),
-                        batch.span<1>(),
-                        batch.span<2>(),
+                        Common::Compat::span<const ::Backend::IngressFrame>(frames.data(), batchCount),
                         invalidEnvelopeCount,
                         m_serializeHandlerAccess ? &m_handlerMutex : nullptr);
                 }

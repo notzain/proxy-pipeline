@@ -43,7 +43,7 @@ std::unique_ptr<::Backend::IInputChannel> InProcBackend::createInputChannel(
     const ::Backend::IConfig&)
 {
     auto ring = getOrCreateRing(name);
-    return std::make_unique<InProcInputChannel>(std::string(name), std::move(ring));
+    return std::make_unique<InProcInputChannel>(std::string(name), std::move(ring), bufferPool());
 }
 
 std::unique_ptr<::Backend::IOutputChannel> InProcBackend::createOutputChannel(

@@ -154,8 +154,8 @@ int main(int argc, char* argv[])
         Proxy::Handler::XmlVerificationHandler verifier(backend);
         Core::Config::Configuration directConfig;
         directConfig.set("xml.xsd_path", xsdPath.string());
-        directConfig.set("input_channels", "[\"direct_in\"]");
-        directConfig.set("output_channels", "[\"direct_out\"]");
+        directConfig.set("input_channels", std::vector<std::string> { "direct_in" });
+        directConfig.set("output_channels", std::vector<std::string> { "direct_out" });
         verifier.configure(directConfig);
 
         Common::Memory::ByteView rawXmlSpan(validXmlMsg);
@@ -235,26 +235,22 @@ int main(int argc, char* argv[])
                                                                 xsdPath.string()))
                           .value();
 
-        std::unique_ptr<::Backend::IBackend> backend = std::make_unique<Proxy::Backend::Socket::SocketBackend>();
-        backend->configure(config);
-
-        // Instantiate components
-        auto verifierIn = backend->createInputChannel("udp_raw", config);
-        auto verifierOut = backend->createOutputChannel("udp_verified", config);
-        Proxy::Handler::XmlVerificationHandler verifier(*backend);
+        std::unique_ptr<::Backend::IBackend> verifierBackend = std::make_unique<Proxy::Backend::Socket::SocketBackend>();
+        verifierBackend->configure(config);
+        Proxy::Handler::XmlVerificationHandler verifier(*verifierBackend);
         verifier.configure(config);
         Core::Handler::HandlerRunner verifierRunner(verifier);
         verifierRunner.setExecutionModel(model);
-        backend->channels().registerInputChannel(std::move(verifierIn));
-        verifier.setOutputChannel(backend->channels().registerOutputChannel(std::move(verifierOut)));
 
-        auto receiverIn = backend->createInputChannel("udp_verified", config);
-        Proxy::Benchmark::BenchmarkReceiver receiver(*backend, socketMessages);
+        std::unique_ptr<::Backend::IBackend> receiverBackend = std::make_unique<Proxy::Backend::Socket::SocketBackend>();
+        receiverBackend->configure(config);
+        auto receiverIn = receiverBackend->createInputChannel("udp_verified", config);
+        Proxy::Benchmark::BenchmarkReceiver receiver(*receiverBackend, socketMessages);
         Core::Handler::HandlerRunner receiverRunner(receiver);
         receiverRunner.setExecutionModel(model);
-        backend->channels().registerInputChannel(std::move(receiverIn));
+        receiverBackend->channels().registerInputChannel(std::move(receiverIn));
 
-        auto senderOut = backend->createOutputChannel("udp_raw", config);
+        auto senderOut = verifierBackend->createOutputChannel("udp_raw", config);
 
         // Start verifier and receiver concurrently
         verifierRunner.startAsync(true);
@@ -280,15 +276,15 @@ int main(int argc, char* argv[])
 
         // Wait for messages to arrive (dynamically scaled with message count)
         receiver.waitForCompletion(std::chrono::seconds(std::max<long>(5, static_cast<long>(numMessages / 5000 + 5))));
+        auto endAll = std::chrono::steady_clock::now();
+
         receiverRunner.stop();
         receiverRunner.wait();
-
-        auto endAll = std::chrono::steady_clock::now();
         verifierRunner.stop();
         verifierRunner.wait();
 
         const auto& recvTimestamps = receiver.getReceiveTimestamps();
-        auto totalDuration = (!recvTimestamps.empty() && recvTimestamps.size() < numMessages)
+        auto totalDuration = !recvTimestamps.empty()
             ? (recvTimestamps.back() - startAll)
             : (endAll - startAll);
         if (totalDuration.count() <= 0) {
@@ -351,26 +347,22 @@ int main(int argc, char* argv[])
                                                                 xsdPath.string()))
                           .value();
 
-        std::unique_ptr<::Backend::IBackend> backend = std::make_unique<Proxy::Backend::Uds::UdsBackend>();
-        backend->configure(config);
-
-        // Instantiate components: create receiver's input channel first so its socket path is bound
-        auto receiverIn = backend->createInputChannel("uds_verified", config);
-        Proxy::Benchmark::BenchmarkReceiver receiver(*backend, udsMessages);
+        std::unique_ptr<::Backend::IBackend> receiverBackend = std::make_unique<Proxy::Backend::Uds::UdsBackend>();
+        receiverBackend->configure(config);
+        auto receiverIn = receiverBackend->createInputChannel("uds_verified", config);
+        Proxy::Benchmark::BenchmarkReceiver receiver(*receiverBackend, udsMessages);
         Core::Handler::HandlerRunner receiverRunner(receiver);
         receiverRunner.setExecutionModel(model);
-        backend->channels().registerInputChannel(std::move(receiverIn));
+        receiverBackend->channels().registerInputChannel(std::move(receiverIn));
 
-        auto verifierIn = backend->createInputChannel("uds_raw", config);
-        auto verifierOut = backend->createOutputChannel("uds_verified", config);
-        Proxy::Handler::XmlVerificationHandler verifier(*backend);
+        std::unique_ptr<::Backend::IBackend> verifierBackend = std::make_unique<Proxy::Backend::Uds::UdsBackend>();
+        verifierBackend->configure(config);
+        Proxy::Handler::XmlVerificationHandler verifier(*verifierBackend);
         verifier.configure(config);
         Core::Handler::HandlerRunner verifierRunner(verifier);
         verifierRunner.setExecutionModel(model);
-        backend->channels().registerInputChannel(std::move(verifierIn));
-        verifier.setOutputChannel(backend->channels().registerOutputChannel(std::move(verifierOut)));
 
-        auto senderOut = backend->createOutputChannel("uds_raw", config);
+        auto senderOut = verifierBackend->createOutputChannel("uds_raw", config);
 
         // Start verifier and receiver concurrently
         verifierRunner.startAsync(true);
@@ -396,15 +388,15 @@ int main(int argc, char* argv[])
 
         // Wait for messages to arrive (dynamically scaled with message count)
         receiver.waitForCompletion(std::chrono::seconds(std::max<long>(5, static_cast<long>(numMessages / 5000 + 5))));
+        auto endAll = std::chrono::steady_clock::now();
+
         receiverRunner.stop();
         receiverRunner.wait();
-
-        auto endAll = std::chrono::steady_clock::now();
         verifierRunner.stop();
         verifierRunner.wait();
 
         const auto& recvTimestamps = receiver.getReceiveTimestamps();
-        auto totalDuration = (!recvTimestamps.empty() && recvTimestamps.size() < numMessages)
+        auto totalDuration = !recvTimestamps.empty()
             ? (recvTimestamps.back() - startAll)
             : (endAll - startAll);
         if (totalDuration.count() <= 0) {
@@ -471,25 +463,22 @@ int main(int argc, char* argv[])
                                                                 xsdPath.string()))
                           .value();
 
-        std::unique_ptr<::Backend::IBackend> backend = std::make_unique<Proxy::Backend::Shm::ShmBackend>();
-        backend->configure(config);
-
-        auto receiverIn = backend->createInputChannel("shm_verified", config);
-        Proxy::Benchmark::BenchmarkReceiver receiver(*backend, shmMessages);
+        std::unique_ptr<::Backend::IBackend> receiverBackend = std::make_unique<Proxy::Backend::Shm::ShmBackend>();
+        receiverBackend->configure(config);
+        auto receiverIn = receiverBackend->createInputChannel("shm_verified", config);
+        Proxy::Benchmark::BenchmarkReceiver receiver(*receiverBackend, shmMessages);
         Core::Handler::HandlerRunner receiverRunner(receiver);
         receiverRunner.setExecutionModel(model);
-        backend->channels().registerInputChannel(std::move(receiverIn));
+        receiverBackend->channels().registerInputChannel(std::move(receiverIn));
 
-        auto verifierIn = backend->createInputChannel("shm_raw", config);
-        auto verifierOut = backend->createOutputChannel("shm_verified", config);
-        Proxy::Handler::XmlVerificationHandler verifier(*backend);
+        std::unique_ptr<::Backend::IBackend> verifierBackend = std::make_unique<Proxy::Backend::Shm::ShmBackend>();
+        verifierBackend->configure(config);
+        Proxy::Handler::XmlVerificationHandler verifier(*verifierBackend);
         verifier.configure(config);
         Core::Handler::HandlerRunner verifierRunner(verifier);
         verifierRunner.setExecutionModel(model);
-        backend->channels().registerInputChannel(std::move(verifierIn));
-        verifier.setOutputChannel(backend->channels().registerOutputChannel(std::move(verifierOut)));
 
-        auto senderOut = backend->createOutputChannel("shm_raw", config);
+        auto senderOut = verifierBackend->createOutputChannel("shm_raw", config);
 
         verifierRunner.startAsync(true);
         receiverRunner.startAsync(false);
@@ -520,15 +509,15 @@ int main(int argc, char* argv[])
         receiver.waitForCompletion(
             std::chrono::seconds(std::max<long>(5, static_cast<long>(numMessages / 5000 + 5))),
             std::chrono::milliseconds(2000));
+        auto endAll = std::chrono::steady_clock::now();
+
         receiverRunner.stop();
         receiverRunner.wait();
-
-        auto endAll = std::chrono::steady_clock::now();
         verifierRunner.stop();
         verifierRunner.wait();
 
         const auto& recvTimestamps = receiver.getReceiveTimestamps();
-        auto totalDuration = (!recvTimestamps.empty() && recvTimestamps.size() < numMessages)
+        auto totalDuration = !recvTimestamps.empty()
             ? (recvTimestamps.back() - startAll)
             : (endAll - startAll);
         if (totalDuration.count() <= 0) {
@@ -574,27 +563,25 @@ int main(int argc, char* argv[])
 
         Core::Config::Configuration config;
         config.set("xml.xsd_path", xsdPath.string());
-        config.set("input_channels", "[\"inproc_raw\"]");
-        config.set("output_channels", "[\"inproc_verified\"]");
-        Proxy::Backend::InProc::InProcBackend backend;
-        backend.configure(config);
+        config.set("input_channels", std::vector<std::string> { "inproc_raw" });
+        config.set("output_channels", std::vector<std::string> { "inproc_verified" });
+        Proxy::Backend::InProc::InProcBackend verifierBackend;
+        verifierBackend.configure(config);
 
-        auto receiverIn = backend.createInputChannel("inproc_verified", config);
-        Proxy::Benchmark::BenchmarkReceiver receiver(backend, inprocMessages);
-        Core::Handler::HandlerRunner receiverRunner(receiver);
-        receiverRunner.setExecutionModel(model);
-        backend.channels().registerInputChannel(std::move(receiverIn));
-
-        auto verifierIn = backend.createInputChannel("inproc_raw", config);
-        auto verifierOut = backend.createOutputChannel("inproc_verified", config);
-        Proxy::Handler::XmlVerificationHandler verifier(backend);
+        Proxy::Handler::XmlVerificationHandler verifier(verifierBackend);
         verifier.configure(config);
         Core::Handler::HandlerRunner verifierRunner(verifier);
         verifierRunner.setExecutionModel(model);
-        backend.channels().registerInputChannel(std::move(verifierIn));
-        verifier.setOutputChannel(backend.channels().registerOutputChannel(std::move(verifierOut)));
 
-        auto senderOut = backend.createOutputChannel("inproc_raw", config);
+        Proxy::Backend::InProc::InProcBackend receiverBackend;
+        receiverBackend.configure(config);
+        auto receiverIn = verifierBackend.createInputChannel("inproc_verified", config);
+        Proxy::Benchmark::BenchmarkReceiver receiver(receiverBackend, inprocMessages);
+        Core::Handler::HandlerRunner receiverRunner(receiver);
+        receiverRunner.setExecutionModel(model);
+        receiverBackend.channels().registerInputChannel(std::move(receiverIn));
+
+        auto senderOut = verifierBackend.createOutputChannel("inproc_raw", config);
 
         verifierRunner.startAsync(true);
         receiverRunner.startAsync(false);
@@ -625,15 +612,15 @@ int main(int argc, char* argv[])
         receiver.waitForCompletion(
             std::chrono::seconds(std::max<long>(5, static_cast<long>(numMessages / 5000 + 5))),
             std::chrono::milliseconds(500));
+        auto endAll = std::chrono::steady_clock::now();
+
         receiverRunner.stop();
         receiverRunner.wait();
-
-        auto endAll = std::chrono::steady_clock::now();
         verifierRunner.stop();
         verifierRunner.wait();
 
         const auto& recvTimestamps = receiver.getReceiveTimestamps();
-        auto totalDuration = (!recvTimestamps.empty() && recvTimestamps.size() < numMessages)
+        auto totalDuration = !recvTimestamps.empty()
             ? (recvTimestamps.back() - startAll)
             : (endAll - startAll);
         if (totalDuration.count() <= 0) {

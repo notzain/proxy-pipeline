@@ -1,12 +1,9 @@
 #include "core/threading/SimpleExecutionStrategy.hpp"
-#include "IngressBatchScratch.hpp"
 #include "MessageDispatcher.hpp"
+#include "backend/message/IngressFrame.hpp"
 #include "common/compat/Span.hpp"
-#include "common/memory/ByteView.hpp"
-#include "common/memory/MutableByteView.hpp"
 #include "core/handler/IHandler.hpp"
 #include "log/Log.hpp"
-#include <array>
 #include <chrono>
 #include <thread>
 
@@ -27,8 +24,7 @@ void SimpleExecutionStrategy::start(Handler::IHandler& handler)
     PROXY_LOG_INFO("Starting deterministic polling loop", channelCount);
 
     m_workerThread = Common::Compat::jthread([this, &handler, channelCount, channelTimeout](Common::Compat::stop_token stoken) {
-        // Single-slot scratch buffer reused across polls; skipped if the channel owns its memory (e.g. Vendor).
-        Detail::IngressBatchScratch<1> scratch;
+        ::Backend::IngressFrame frame;
         std::size_t invalidEnvelopeCount = 0;
 
         while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {
@@ -36,23 +32,20 @@ void SimpleExecutionStrategy::start(Handler::IHandler& handler)
                 if (stoken.stop_requested() || !m_running.load(std::memory_order_acquire)) {
                     return;
                 }
+                if (channel.isIngressPaused()) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    return;
+                }
 
-                // Reset slot state and bind caller buffer only if the channel writes into caller memory.
-                auto& slot = scratch.prepareSync(channel)[0];
-                auto result = channel.receiveSlot(slot, channelTimeout);
+                auto result = channel.receiveFrame(frame, channelTimeout);
 
                 if (result.isOk()) {
                     const std::size_t receivedBytes = result.unwrap();
-                    if (receivedBytes > 0 || slot.isLeased()) {
-                        auto msgSpan = slot.filledSpan();
-                        std::array<Common::Compat::span<const std::byte>, 1> batch { msgSpan };
-                        const std::array<::Backend::PayloadFormat, 1> formats { slot.format() };
-                        Detail::dispatchReceivedBatch(
+                    if (receivedBytes > 0 || frame.hasLease()) {
+                        Detail::dispatchFrames(
                             handler,
                             channel.name(),
-                            Common::Compat::span<const Common::Compat::span<const std::byte>>(batch.data(), batch.size()),
-                            Common::Compat::span<const ::Backend::PayloadFormat>(formats.data(), formats.size()),
-                            Common::Compat::span<::Backend::Lease>(&slot.lease, 1),
+                            Common::Compat::span<const ::Backend::IngressFrame>(&frame, 1),
                             invalidEnvelopeCount,
                             nullptr);
                     }

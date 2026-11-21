@@ -165,7 +165,8 @@ public:
         Common::Compat::span<const std::byte> metadata,
         Common::Compat::span<const std::byte> payload,
         ProtocolId protocol,
-        std::uint64_t timestampNs) noexcept;
+        std::uint64_t timestampNs,
+        std::uint8_t version = EnvelopeVersion) noexcept;
 
     [[nodiscard]] Common::Compat::span<const std::byte> payload() const noexcept;
 
@@ -185,9 +186,9 @@ public:
     void attachLease(Common::Memory::Borrow<Lease> lease) noexcept;
 
     /**
-     * @brief Returns a non-owning observer pointer to the attached SettlementToken, if present.
+     * @brief Returns a non-owning observer pointer to the attached active Lease, if present.
      */
-    [[nodiscard]] Common::Memory::ObserverPtr<SettlementToken> token() const noexcept;
+    [[nodiscard]] Common::Memory::ObserverPtr<Lease> token() const noexcept;
 
     /**
      * @brief Deserializes protocol metadata `T` safely by value without unaligned pointer casts.
@@ -208,14 +209,6 @@ public:
     }
 
 private:
-    MessageView(
-        Common::Compat::span<const std::byte> rawBuffer,
-        Common::Compat::span<const std::byte> metadata,
-        Common::Compat::span<const std::byte> payload,
-        ProtocolId protocol,
-        std::uint64_t timestampNs,
-        std::uint8_t version) noexcept;
-
     Common::Compat::span<const std::byte> m_rawBuffer { };
     Common::Compat::span<const std::byte> m_metadata { };
     Common::Compat::span<const std::byte> m_payload { };

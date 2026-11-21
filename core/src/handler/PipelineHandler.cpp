@@ -8,14 +8,14 @@ namespace Core::Handler {
 
 bool PipelineHandler::configureChannels(const Config::Configuration& config)
 {
-    auto inChannels = config.getOr<std::vector<std::string>>("input_channels", {});
+    auto inChannels = config.getOr<std::vector<std::string>>("input_channels", { });
     if (inChannels.size() != 1) {
         PROXY_LOG_ERROR("PipelineHandler requires exactly 1 channel in 'input_channels' (found {})",
             inChannels.size());
         return false;
     }
 
-    auto outChannels = config.getOr<std::vector<std::string>>("output_channels", {});
+    auto outChannels = config.getOr<std::vector<std::string>>("output_channels", { });
     if (outChannels.size() != 1) {
         PROXY_LOG_ERROR("PipelineHandler requires exactly 1 channel in 'output_channels' (found {})",
             outChannels.size());
@@ -48,6 +48,16 @@ Backend::IInputChannel& PipelineHandler::inputChannel() noexcept
 Backend::IOutputChannel& PipelineHandler::outputChannel() noexcept
 {
     return *m_outputChannel;
+}
+
+bool PipelineHandler::hasOutputChannel() const noexcept
+{
+    return m_outputChannel != nullptr;
+}
+
+void PipelineHandler::setOutputChannel(Common::Memory::ObserverPtr<Backend::IOutputChannel> channel) noexcept
+{
+    m_outputChannel = channel;
 }
 
 } // namespace Core::Handler

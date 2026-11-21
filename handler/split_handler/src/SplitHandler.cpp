@@ -20,6 +20,12 @@ Backend::MessageResult SplitHandler::onMessageReceived(std::string_view channelN
         }
     }
     PROXY_LOG_DEBUG("Successfully forwarded message to {} output channels", forwarded);
+    if (forwarded == 0 && !outputChannels().empty()) {
+        return Backend::Dropped {
+            .reason = "Egress output channel send failure",
+            .errorCode = 503
+        };
+    }
     return Backend::Forwarded { };
 }
 
@@ -37,9 +43,18 @@ void SplitHandler::onBatchReceived(
 
     PROXY_LOG_DEBUG("Channel '{}' received batch of {} messages, splitting...", channelName, messages.size());
 
+    std::size_t maxSent = 0;
     for (auto outChan : outputChannels()) {
         if (outChan) {
-            outChan->sendBatch(messages);
+            maxSent = std::max(maxSent, outChan->sendBatch(messages));
+        }
+    }
+    if (!outputChannels().empty() && maxSent < count) {
+        for (std::size_t i = maxSent; i < count; ++i) {
+            outResults[i] = Backend::Dropped {
+                .reason = "Egress output channel send failure",
+                .errorCode = 503
+            };
         }
     }
 }

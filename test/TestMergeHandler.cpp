@@ -48,4 +48,45 @@ TEST_CASE("MergeHandler configuration requires array of strings", "[handler][mer
         REQUIRE(emptyArrConfig.has_value());
         CHECK_FALSE(merger.configure(*emptyArrConfig));
     }
+
+    SECTION("Returns Dropped(503) when downstream output channel send fails")
+    {
+        class FailingOutputChannel : public Backend::IOutputChannel {
+        public:
+            explicit FailingOutputChannel(std::string name)
+                : Backend::IOutputChannel(std::move(name))
+            {
+            }
+            bool send(Common::Compat::span<const std::byte>) override
+            {
+                return false;
+            }
+        };
+
+        Proxy::Handler::MergeHandler merger(backend);
+        auto config = Core::Config::Configuration::fromJson(R"({
+            "input_channels": ["ch_in_1"],
+            "output_channels": ["ch_out_fail"]
+        })");
+        REQUIRE(config.has_value());
+        backend.channels().registerOutputChannel(std::make_unique<FailingOutputChannel>("ch_out_fail"));
+        REQUIRE(merger.configure(*config));
+
+        const std::string payload = "test_msg";
+        auto frame = Backend::MessageView::packRaw(
+            Common::Compat::span<const std::byte>(reinterpret_cast<const std::byte*>(payload.data()), payload.size()))
+                         .value();
+        auto view = Backend::MessageView::from(frame);
+        REQUIRE(view.has_value());
+
+        auto singleResult = merger.onMessageReceived("ch_in_1", *view);
+        REQUIRE(singleResult.is<Backend::Dropped>());
+        CHECK(singleResult.get<Backend::Dropped>()->get().errorCode == 503);
+
+        std::array<Backend::MessageView, 2> batchViews { *view, *view };
+        std::array<Backend::MessageResult, 2> batchResults;
+        merger.onBatchReceived("ch_in_1", batchViews, batchResults);
+        CHECK(batchResults[0].is<Backend::Dropped>());
+        CHECK(batchResults[1].is<Backend::Dropped>());
+    }
 }

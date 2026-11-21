@@ -1,6 +1,7 @@
 #pragma once
 
-#include "backend/memory/BufferSlot.hpp"
+#include "backend/message/IngressFrame.hpp"
+#include "backend/shm/ShmSlotLease.hpp"
 #include "backend/shm/sync/ShmSignaler.hpp"
 #include "common/compat/Span.hpp"
 #include <atomic>
@@ -8,6 +9,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace Proxy::Backend::Shm {
 
@@ -111,15 +113,33 @@ public:
     std::size_t popInto(Common::Compat::span<std::byte> destination, bool* wasFull = nullptr);
 
     /**
-     * @brief Vectorized reception draining up to slots.size() messages from the ring buffer.
+     * @brief Vectorized zero-copy reception draining up to frames.size() messages from the ring buffer.
      *
-     * @param slots Target buffer slots to populate with messages.
+     * Populates each `IngressFrame` with a zero-copy view pointing directly to `ShmSlot::payload`
+     * and an attached `Lease` (`ShmSlotLease`) that releases the ring slot's sequence counter upon
+     * handler settlement (or destruction).
+     *
+     * @param frames Target frame descriptors to populate with zero-copy views and settlement leases.
      * @param wasFull Optional out-parameter set to true if the ring buffer was completely full prior to this pop.
      * @return Number of messages successfully received.
      */
     std::size_t popBatch(
-        Common::Compat::span<::Backend::BufferSlot> slots,
+        Common::Compat::span<::Backend::IngressFrame> frames,
         bool* wasFull = nullptr);
+
+    /**
+     * @brief Populates @p frame with a zero-copy view and settlement lease for the next available ring slot.
+     *
+     * @param frame Target frame descriptor receiving the zero-copy view and settlement lease.
+     * @param wasFull Optional out-parameter set to true if the ring buffer was completely full prior to this pop.
+     * @return Number of bytes in the message, or 0 if queue is empty.
+     */
+    std::size_t popFrame(::Backend::IngressFrame& frame, bool* wasFull = nullptr);
+
+    /**
+     * @brief Releases a claimed ring slot back to producers and signals `notFullSync` if the ring was full.
+     */
+    void releaseSlot(ShmSlot& slot, std::uint64_t releaseSequence, bool notifyNotFull) noexcept;
 
     /**
      * @brief Returns current number of unread messages in the ring buffer.
@@ -160,12 +180,14 @@ private:
     ShmHeader* m_header { nullptr };
     ShmSlot* m_slots { nullptr };
     std::size_t m_capacity { 0 };
+    std::vector<ShmSlotLease> m_slotLeases;
     std::atomic<bool> m_corrupted { false };
     std::atomic<uint64_t> m_invalidSlotCount { 0 };
 
     void mapMemory(std::size_t capacity);
     void unmapMemory();
     void logInvalidSlot(std::string_view message, std::size_t length, std::size_t capacity);
+    [[nodiscard]] ShmSlot* claimNextReadSlot(std::uint64_t& outPos, std::size_t& outSlotIdx, bool& outWasFull) noexcept;
 };
 
 } // namespace Proxy::Backend::Shm

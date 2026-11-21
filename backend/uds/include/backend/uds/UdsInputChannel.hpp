@@ -1,6 +1,8 @@
 #pragma once
 
 #include "backend/channel/IInputChannel.hpp"
+#include "backend/memory/StagedPoolWindow.hpp"
+#include "common/memory/BufferPool.hpp"
 #include "common/net/ISocketPoller.hpp"
 #include <memory>
 #include <string>
@@ -15,18 +17,21 @@ using Common::Net::BytesResult;
  */
 class UdsInputChannel : public ::Backend::IInputChannel {
 public:
-    UdsInputChannel(std::string name, std::string socketPath);
+    UdsInputChannel(
+        std::string name,
+        std::string socketPath,
+        std::shared_ptr<Common::Memory::BufferPool> pool = nullptr);
     ~UdsInputChannel() override;
 
-    BytesResult receiveSlot(::Backend::BufferSlot& slot, Timeout timeout) override;
     BatchResult receiveBatch(
-        Common::Compat::span<::Backend::BufferSlot> slots,
+        Common::Compat::span<::Backend::IngressFrame> frames,
         Timeout timeout) override;
 
 private:
     std::string m_socketPath;
     int m_socketFd { -1 };
     std::unique_ptr<Common::Net::ISocketPoller> m_poller;
+    ::Backend::StagedPoolWindow<64> m_poolWindow;
 
     void closeSocket();
     void openAndBindSocket();

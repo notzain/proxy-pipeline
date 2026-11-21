@@ -1,5 +1,5 @@
 #include "backend/vendor/VendorInputChannel.hpp"
-#include "backend/memory/SettlementToken.hpp"
+#include "backend/memory/Lease.hpp"
 #include "backend/vendor/VendorBackend.hpp"
 #include "backend/vendor/VendorRelayNode.hpp"
 #include "common/diagnostics/RateLimitedLogging.hpp"
@@ -41,69 +41,64 @@ std::size_t VendorInputChannel::capacity() const noexcept
     return m_relayPool.capacity();
 }
 
-bool VendorInputChannel::providesOwnMemory() const noexcept
-{
-    return true;
-}
-
-Common::Net::BytesResult VendorInputChannel::receiveSlot(
-    ::Backend::BufferSlot& slot,
+Common::Net::BatchResult VendorInputChannel::receiveBatch(
+    Common::Compat::span<::Backend::IngressFrame> frames,
     Timeout timeout)
 {
-    slot.reset();
-
-    if (!m_receiver) {
-        return Common::Net::BytesResult::err(Common::Net::ReceiveClosed { });
+    if (frames.empty()) {
+        return Common::Net::BatchResult::err({ 0, Common::Net::ReceiveFailure { std::make_error_code(std::errc::invalid_argument) } });
     }
-
+    if (!m_receiver) {
+        return Common::Net::BatchResult::err({ 0, Common::Net::ReceiveClosed { } });
+    }
     if (!m_manager) {
         PROXY_LOG_ERROR("VendorManager not initialized");
-        return Common::Net::BytesResult::err(Common::Net::ReceiveFailure { });
+        return Common::Net::BatchResult::err({ 0, Common::Net::ReceiveFailure { } });
     }
 
-    // 1. Backpressure invariant: acquire node lease BEFORE reading from receiver.
-    // If pool is fully exhausted, back off immediately so incoming messages remain
-    // safely queued inside the vendor transport buffer rather than being dropped.
-    // Note: node is an ObjectHandle<VendorRelayNode>. If we return early on timeout
-    // or error, node's destructor automatically recycles it back to the pool!
-    auto node = m_relayPool.acquire();
-    if (!node) {
-        const auto count = m_poolExhaustionCount.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (Common::Diagnostics::shouldLogEventCount(count)) {
-            PROXY_LOG_WARN("Relay pool capacity reached on channel '{channel}'; applying ingress backpressure",
-                name(), count);
+    std::size_t count = 0;
+    for (auto& frame : frames) {
+        frame.reset();
+        const int waitMs = (count == 0) ? static_cast<int>(timeout.count()) : 0;
+
+        // Backpressure invariant: acquire node lease BEFORE reading from receiver.
+        auto node = m_relayPool.acquire();
+        if (!node) {
+            const auto exhaustedCount = m_poolExhaustionCount.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (Common::Diagnostics::shouldLogEventCount(exhaustedCount)) {
+                PROXY_LOG_WARN("Relay pool capacity reached on channel '{channel}'; applying ingress backpressure",
+                    name(), exhaustedCount);
+            }
+            break;
         }
-        return Common::Net::BytesResult::err(Common::Net::ReceiveTimeout { });
+        node->pool = &m_relayPool;
+
+        if (!m_receiver->receive(&node->message, waitMs)) {
+            break;
+        }
+
+        node->manager = m_manager;
+        node->consumed = false;
+
+        if (!node->preparePayload()) {
+            m_manager->drop(node->message);
+            return Common::Net::BatchResult::err({ count, Common::Net::ReceiveFailure { } });
+        }
+
+        const auto view = node->payloadView();
+        ::Backend::Lease lease(
+            node.release(),
+            &VendorRelayNode::settle,
+            &VendorRelayNode::recycle);
+
+        frame.assign(view, std::move(lease), ::Backend::PayloadFormat::Raw);
+        ++count;
     }
 
-    node->pool = &m_relayPool;
-
-    // 2. Read from vendor receiver directly into acquired node
-    if (!m_receiver->receive(&node->message, static_cast<int>(timeout.count()))) {
-        // Automatic RAII recycle on scope exit!
-        return Common::Net::BytesResult::err(Common::Net::ReceiveTimeout { });
+    if (count == 0) {
+        return Common::Net::BatchResult::err({ 0, Common::Net::ReceiveTimeout { } });
     }
-
-    node->manager = m_manager;
-    node->consumed = false;
-
-    // 3. Prepare payload for zero-copy consumption (validates and maps payload file if disk-backed)
-    if (!node->preparePayload()) {
-        m_manager->drop(node->message);
-        // Automatic RAII recycle on scope exit!
-        return Common::Net::BytesResult::err(Common::Net::ReceiveFailure { });
-    }
-
-    const auto view = node->payloadView();
-
-    // 4. Detach raw pointer from handle and hand off to zero-allocation SettlementToken
-    auto token = ::Backend::SettlementToken(
-        node.release(),
-        &VendorRelayNode::settle,
-        &VendorRelayNode::recycle);
-
-    slot.assignLeased(view, ::Backend::Lease(std::move(token)));
-    return Common::Net::BytesResult::ok(slot.size);
+    return Common::Net::BatchResult::ok(count);
 }
 
 } // namespace Backend::Vendor

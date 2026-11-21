@@ -9,9 +9,13 @@
 
 namespace Core::Simulation {
 
-MockInputChannel::MockInputChannel(std::string name, const SimulationClock* clock)
+MockInputChannel::MockInputChannel(
+    std::string name,
+    const SimulationClock* clock,
+    std::shared_ptr<Common::Memory::BufferPool> pool)
     : ::Backend::IInputChannel(std::move(name))
     , m_clock(clock)
+    , m_poolWindow(std::move(pool))
 {
 }
 
@@ -79,73 +83,42 @@ bool MockInputChannel::isReady(const TimedMessage& msg) const
     return m_clock->nowNs() >= msg.scheduledTimeNs;
 }
 
-Common::Net::BytesResult MockInputChannel::receiveSlot(::Backend::BufferSlot& slot, Timeout timeout)
-{
-    slot.size = 0;
-    auto startTime = std::chrono::steady_clock::now();
-
-    while (true) {
-        {
-            std::lock_guard lock(m_mutex);
-            if (!m_queue.empty() && isReady(m_queue.front())) {
-                const auto& data = m_queue.front().data;
-                if (data.size() > slot.buffer.size() || data.size() > ::Backend::MaxEnvelopeFrameBytes) {
-                    m_queue.pop_front();
-                    return BytesResult::err(
-                        Common::Net::ReceiveFailure { std::make_error_code(std::errc::message_size) });
-                }
-                const std::size_t copyLen = data.size();
-                std::memcpy(slot.buffer.data(), data.data(), copyLen);
-                slot.size = copyLen;
-                m_queue.pop_front();
-                return BytesResult::ok(copyLen);
-            }
-        }
-
-        if (timeout.count() <= 0) {
-            break;
-        }
-
-        auto elapsed = std::chrono::duration_cast<Timeout>(std::chrono::steady_clock::now() - startTime);
-        if (elapsed >= timeout) {
-            break;
-        }
-
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
-    }
-
-    return BytesResult::err(Common::Net::ReceiveTimeout { });
-}
-
 Common::Net::BatchResult MockInputChannel::receiveBatch(
-    Common::Compat::span<::Backend::BufferSlot> slots,
+    Common::Compat::span<::Backend::IngressFrame> frames,
     Timeout timeout)
 {
-    if (slots.empty()) {
+    if (frames.empty()) {
         return BatchResult::err({ 0, Common::Net::ReceiveFailure { std::make_error_code(std::errc::invalid_argument) } });
     }
 
     auto startTime = std::chrono::steady_clock::now();
     std::size_t drained = 0;
+    std::size_t validCount = 0;
     bool oversized = false;
 
     while (true) {
         {
             std::lock_guard lock(m_mutex);
-            while (drained < slots.size() && !m_queue.empty() && isReady(m_queue.front())) {
+            const std::size_t batchSize = m_poolWindow.prepare(frames.size());
+            while (drained < batchSize && !m_queue.empty() && isReady(m_queue.front())) {
                 const auto& item = m_queue.front();
-                if (item.data.size() > slots[drained].buffer.size()
+                if (item.data.size() > m_poolWindow[validCount].writable.size()
                     || item.data.size() > ::Backend::MaxEnvelopeFrameBytes) {
-                    slots[drained].size = 0;
+                    frames[drained].reset();
                     oversized = true;
                 } else {
                     const std::size_t copyLen = item.data.size();
-                    std::memcpy(slots[drained].buffer.data(), item.data.data(), copyLen);
-                    slots[drained].size = copyLen;
+                    std::memcpy(m_poolWindow[validCount].writable.data(), item.data.data(), copyLen);
+                    frames[drained].assign(
+                        m_poolWindow[validCount].writable.subspan(0, copyLen),
+                        std::move(m_poolWindow[validCount].lease),
+                        ::Backend::PayloadFormat::Enveloped);
+                    ++validCount;
                 }
                 drained++;
                 m_queue.pop_front();
             }
+            m_poolWindow.consumeFirst(validCount);
         }
 
         if (drained > 0 || timeout.count() <= 0) {

@@ -272,12 +272,11 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         Backend::Vendor::VendorInputChannel inputChannel("vendor_in", backend, mockReceiver);
         mockReceiver->enqueue(4004, "Unprocessed Payload");
 
-        std::array<std::byte, 256> buffer { };
         {
-            Backend::BufferSlot slot { Common::Memory::MutableByteView(buffer), 0 };
-            auto result = inputChannel.receiveSlot(slot, std::chrono::milliseconds(10));
+            Backend::IngressFrame frame { };
+            auto result = inputChannel.receiveFrame(frame, std::chrono::milliseconds(10));
             REQUIRE(result.isOk());
-            REQUIRE(slot.lease.active());
+            REQUIRE(frame.lease().active());
             REQUIRE(mockManager->droppedIds.empty());
             REQUIRE(mockManager->finalizedIds.empty());
         }
@@ -305,14 +304,14 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         mockReceiver->enqueue(4501, "Send Fails");
         mockSender->failSends = true;
 
-        Backend::BufferSlot slot { };
-        REQUIRE(inputChannel.receiveSlot(slot, std::chrono::milliseconds(10)).isOk());
-        Backend::MessageView view(slot.filledSpan());
-        view.attachLease(slot.lease);
+        Backend::IngressFrame frame { };
+        REQUIRE(inputChannel.receiveFrame(frame, std::chrono::milliseconds(10)).isOk());
+        Backend::MessageView view(frame.payload());
+        view.attachLease(frame.lease());
 
         CHECK_FALSE(outputChannel.send(view));
-        REQUIRE(slot.lease.active());
-        slot.lease.ack();
+        REQUIRE(frame.lease().active());
+        frame.lease().ack();
 
         REQUIRE(mockManager->finalizedIds.size() == 1);
         CHECK(mockManager->finalizedIds.front() == 4501);
@@ -326,17 +325,17 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         Backend::Vendor::VendorOutputChannel outputChannel("vendor_out", otherManager, mockSender);
         mockReceiver->enqueue(4502, "Cross Manager");
 
-        Backend::BufferSlot slot { };
-        REQUIRE(inputChannel.receiveSlot(slot, std::chrono::milliseconds(10)).isOk());
-        Backend::MessageView view(slot.filledSpan());
-        view.attachLease(slot.lease);
+        Backend::IngressFrame frame { };
+        REQUIRE(inputChannel.receiveFrame(frame, std::chrono::milliseconds(10)).isOk());
+        Backend::MessageView view(frame.payload());
+        view.attachLease(frame.lease());
 
         REQUIRE(outputChannel.send(view));
         REQUIRE(mockSender->sentMessages.size() == 1);
         CHECK(mockSender->sentMessages.front().getId() == 0);
         CHECK(mockSender->sentPayloads.front() == "Cross Manager");
 
-        slot.lease.ack();
+        frame.lease().ack();
         REQUIRE(mockManager->finalizedIds.size() == 1);
         CHECK(mockManager->finalizedIds.front() == 4502);
     }
@@ -402,18 +401,18 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         Backend::Vendor::VendorOutputChannel outputChannel("vendor_out", mockManager, mockSender);
         mockReceiver->enqueue(6006, "Original Vendor Payload");
 
-        Backend::BufferSlot slot { };
-        REQUIRE(inputChannel.receiveSlot(slot, std::chrono::milliseconds(10)).isOk());
-        Backend::MessageView view(slot.filledSpan());
-        view.attachLease(slot.lease);
+        Backend::IngressFrame frame { };
+        REQUIRE(inputChannel.receiveFrame(frame, std::chrono::milliseconds(10)).isOk());
+        Backend::MessageView view(frame.payload());
+        view.attachLease(frame.lease());
 
         const std::string modified = "Transformed Vendor Payload";
         auto rebound = view.withPayload(Common::Memory::ByteView(modified));
         REQUIRE(outputChannel.send(rebound));
 
         // Original lease remains active and is settled with Ack by processBatch
-        REQUIRE(slot.lease.active());
-        slot.lease.ack();
+        REQUIRE(frame.lease().active());
+        frame.lease().ack();
 
         REQUIRE(mockSender->sentPayloads.size() == 1);
         CHECK(mockSender->sentPayloads.front() == modified);
@@ -504,17 +503,17 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         mockReceiver->enqueueFile(9001, tempFile.string());
 
         {
-            Backend::BufferSlot slot { };
-            auto res = inputChannel.receiveSlot(slot, std::chrono::milliseconds(10));
+            Backend::IngressFrame frame { };
+            auto res = inputChannel.receiveFrame(frame, std::chrono::milliseconds(10));
             REQUIRE(res.isOk());
             CHECK(res.unwrap() == fileContent.size());
-            CHECK(slot.isLeased());
+            CHECK(frame.hasLease());
 
-            const auto view = slot.filledSpan();
+            const auto view = frame.payload();
             std::string receivedStr(reinterpret_cast<const char*>(view.data()), view.size());
             CHECK(receivedStr == fileContent);
 
-            slot.lease.ack();
+            frame.lease().ack();
         }
 
         REQUIRE(mockManager->finalizedIds.size() == 1);
@@ -564,31 +563,13 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         std::filesystem::remove(tempFile);
     }
 
-    SECTION("Shared BufferPool is owned by IBackend and providesOwnMemory() skips strategy scratch buffers")
+    SECTION("Shared BufferPool is owned by IBackend and VendorInputChannel emits zero-copy IngressFrames")
     {
         Backend::Vendor::VendorBackend defaultBackend(mockManager);
         REQUIRE(defaultBackend.bufferPool() != nullptr);
         CHECK(defaultBackend.bufferPool() == defaultBackend.bufferPool());
 
-        Backend::Vendor::VendorInputChannel inputChannel("vendor_in", defaultBackend, mockReceiver);
-        CHECK(inputChannel.providesOwnMemory());
-
-        // Verify that strategies pass empty slot.buffer when providesOwnMemory() is true
-        class BufferInspectInputChannel : public Backend::Vendor::VendorInputChannel {
-        public:
-            using Backend::Vendor::VendorInputChannel::VendorInputChannel;
-
-            Common::Net::BytesResult receiveSlot(Backend::BufferSlot& slot, Timeout timeout) override
-            {
-                sawNonEmptyTargetBuffer = sawNonEmptyTargetBuffer || !slot.buffer.empty();
-                return Backend::Vendor::VendorInputChannel::receiveSlot(slot, timeout);
-            }
-
-            std::atomic<bool> sawNonEmptyTargetBuffer { false };
-        };
-
-        auto inspectChannel = std::make_unique<BufferInspectInputChannel>("vendor_in", defaultBackend, mockReceiver);
-        auto* inspectPtr = inspectChannel.get();
+        auto inspectChannel = std::make_unique<Backend::Vendor::VendorInputChannel>("vendor_in", defaultBackend, mockReceiver);
 
         VendorTestHandler handler(defaultBackend, /*shouldDrop=*/false);
         defaultBackend.channels().registerInputChannel(std::move(inspectChannel));
@@ -608,7 +589,6 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         runner.stop();
         runner.wait();
 
-        CHECK_FALSE(inspectPtr->sawNonEmptyTargetBuffer.load());
         CHECK(handler.receivedCount() == 2);
     }
 
@@ -617,16 +597,16 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         Backend::Vendor::VendorInputChannel inputChannel("vendor_in", backend, mockReceiver);
         mockReceiver->enqueueFile(9003, "/nonexistent/path/vendor_missing_payload_9003.dat");
 
-        Backend::BufferSlot slot { };
-        auto res = inputChannel.receiveSlot(slot, std::chrono::milliseconds(10));
+        Backend::IngressFrame frame { };
+        auto res = inputChannel.receiveFrame(frame, std::chrono::milliseconds(10));
         REQUIRE_FALSE(res.isOk());
-        CHECK_FALSE(slot.lease.active());
+        CHECK_FALSE(frame.lease().active());
         REQUIRE(mockManager->droppedIds.size() == 1);
         CHECK(mockManager->droppedIds.front() == 9003);
         CHECK(mockManager->finalizedIds.empty());
     }
 
-    SECTION("Foreign SettlementToken is not downcast to VendorRelayNode and falls back to payload copy")
+    SECTION("Foreign Lease is not downcast to VendorRelayNode and falls back to payload copy")
     {
         Backend::Vendor::VendorOutputChannel outputChannel("vendor_out", mockManager, mockSender);
 
@@ -637,14 +617,13 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
             bool* settled;
         } foreignState { &customContext, &customSettled };
 
-        Backend::SettlementToken foreignToken(
+        Backend::Lease lease(
             &foreignState,
             [](void* ctx, Backend::Settlement /*outcome*/) noexcept {
                 auto* s = static_cast<ForeignState*>(ctx);
                 *s->settled = true;
             });
 
-        Backend::Lease lease(std::move(foreignToken));
         const std::string payload = "Foreign Token Payload";
         Backend::MessageView view { Common::Memory::ByteView(payload) };
         view.attachLease(lease);
@@ -669,35 +648,35 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         mockReceiver->enqueue(102, "msg-2");
         mockReceiver->enqueue(103, "msg-3");
 
-        Backend::BufferSlot slot1 { };
-        Backend::BufferSlot slot2 { };
-        Backend::BufferSlot slot3 { };
+        Backend::IngressFrame frame1 { };
+        Backend::IngressFrame frame2 { };
+        Backend::IngressFrame frame3 { };
 
         // 1. First slot acquired successfully
-        auto res1 = inputChannel.receiveSlot(slot1, std::chrono::milliseconds(10));
+        auto res1 = inputChannel.receiveFrame(frame1, std::chrono::milliseconds(10));
         REQUIRE(res1.isOk());
-        CHECK(slot1.lease.active());
+        CHECK(frame1.lease().active());
 
         // 2. Second slot acquired successfully
-        auto res2 = inputChannel.receiveSlot(slot2, std::chrono::milliseconds(10));
+        auto res2 = inputChannel.receiveFrame(frame2, std::chrono::milliseconds(10));
         REQUIRE(res2.isOk());
-        CHECK(slot2.lease.active());
+        CHECK(frame2.lease().active());
 
         // In-flight leases hold both stationary nodes in pool.
         // A 3rd receive with allowOverflow=true in pool will still allow burst,
         // but let's test that if we release/settle, pool recycling frees up stationary slots.
-        slot1.lease.ack();
-        CHECK_FALSE(slot1.lease.active());
+        frame1.lease().ack();
+        CHECK_FALSE(frame1.lease().active());
         REQUIRE(mockManager->finalizedIds.size() == 1);
         CHECK(mockManager->finalizedIds.front() == 101);
 
-        // Now slot3 can be received into the recycled stationary slot
-        auto res3 = inputChannel.receiveSlot(slot3, std::chrono::milliseconds(10));
+        // Now frame3 can be received into the recycled stationary slot
+        auto res3 = inputChannel.receiveFrame(frame3, std::chrono::milliseconds(10));
         REQUIRE(res3.isOk());
-        CHECK(slot3.lease.active());
+        CHECK(frame3.lease().active());
 
-        slot2.lease.ack();
-        slot3.lease.ack();
+        frame2.lease().ack();
+        frame3.lease().ack();
         CHECK(mockManager->finalizedIds.size() == 3);
         CHECK(mockManager->droppedIds.empty());
     }

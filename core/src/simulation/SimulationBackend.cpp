@@ -19,7 +19,7 @@ std::unique_ptr<::Backend::IInputChannel> SimulationBackend::createInputChannel(
     std::string_view name,
     const ::Backend::IConfig&)
 {
-    auto ch = std::make_unique<MockInputChannel>(std::string(name), m_clock);
+    auto ch = std::make_unique<MockInputChannel>(std::string(name), m_clock, bufferPool());
     m_inputMap[std::string(name)] = ch.get();
     return ch;
 }

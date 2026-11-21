@@ -78,7 +78,7 @@ void IHandler::processBatch(
         }
     }
 
-    Common::Memory::SmallSpanBuffer<::Backend::MessageResult, 64> resultsBuffer(messages.size());
+    Common::Memory::SmallSpanBuffer<::Backend::MessageResult, 128> resultsBuffer(messages.size());
     auto resultsSpan = resultsBuffer.span(messages.size());
     const auto settleCount = std::min(leases.size(), messages.size());
     onBatchReceived(channelName, messages, resultsSpan);
@@ -116,6 +116,86 @@ void IHandler::processBatch(
 
 void IHandler::step()
 {
+}
+
+::Backend::MessageResult IHandler::forwardTo(
+    ::Backend::IOutputChannel& channel,
+    const ::Backend::MessageView& message)
+{
+    if (!channel.send(message)) {
+        PROXY_LOG_WARN("Failed to forward message to output channel '{}'", channel.name());
+        return ::Backend::Dropped {
+            .reason = "Egress output channel send failure",
+            .errorCode = 503
+        };
+    }
+    return ::Backend::Forwarded { .channel = channel.name() };
+}
+
+void IHandler::forwardSelectedBatchTo(
+    ::Backend::IOutputChannel& channel,
+    Common::Compat::span<const ::Backend::MessageView> messages,
+    Common::Compat::span<const std::size_t> selectedIndices,
+    Common::Compat::span<::Backend::MessageResult> outResults)
+{
+    if (selectedIndices.empty()) {
+        return;
+    }
+
+    const std::size_t count = selectedIndices.size();
+    Common::Memory::SmallSpanBuffer<::Backend::MessageView, 128> selectedMessages(count);
+    for (std::size_t k = 0; k < count; ++k) {
+        selectedMessages[k] = messages[selectedIndices[k]];
+    }
+
+    const std::string_view outName = channel.name();
+    const std::size_t sentCount = channel.sendBatch(selectedMessages.span(count));
+    if (sentCount < count) {
+        PROXY_LOG_WARN("Only {}/{} messages forwarded to output channel '{}'", sentCount, count, outName);
+    }
+
+    for (std::size_t k = 0; k < count; ++k) {
+        const std::size_t batchIdx = selectedIndices[k];
+        if (batchIdx >= outResults.size()) {
+            continue;
+        }
+        if (k < sentCount) {
+            outResults[batchIdx] = ::Backend::Forwarded { .channel = outName };
+        } else {
+            outResults[batchIdx] = ::Backend::Dropped {
+                .reason = "Egress output channel send failure",
+                .errorCode = 503
+            };
+        }
+    }
+}
+
+void IHandler::forwardBatchTo(
+    ::Backend::IOutputChannel& channel,
+    Common::Compat::span<const ::Backend::MessageView> messages,
+    Common::Compat::span<::Backend::MessageResult> outResults)
+{
+    const std::size_t count = std::min(messages.size(), outResults.size());
+    if (count == 0) {
+        return;
+    }
+
+    const std::string_view outName = channel.name();
+    const std::size_t sentCount = channel.sendBatch(messages.subspan(0, count));
+    if (sentCount < count) {
+        PROXY_LOG_WARN("Only {}/{} messages forwarded to output channel '{}'", sentCount, count, outName);
+    }
+
+    for (std::size_t i = 0; i < count; ++i) {
+        if (i < sentCount) {
+            outResults[i] = ::Backend::Forwarded { .channel = outName };
+        } else {
+            outResults[i] = ::Backend::Dropped {
+                .reason = "Egress output channel send failure",
+                .errorCode = 503
+            };
+        }
+    }
 }
 
 } // namespace Core::Handler

@@ -192,21 +192,6 @@ MessageView::MessageView(
     Common::Compat::span<const std::byte> metadata,
     Common::Compat::span<const std::byte> payload,
     ProtocolId protocol,
-    std::uint64_t timestampNs) noexcept
-    : m_rawBuffer(rawBuffer)
-    , m_metadata(metadata)
-    , m_payload(payload)
-    , m_timestampNs(timestampNs)
-    , m_protocol(protocol)
-    , m_version(EnvelopeVersion)
-{
-}
-
-MessageView::MessageView(
-    Common::Compat::span<const std::byte> rawBuffer,
-    Common::Compat::span<const std::byte> metadata,
-    Common::Compat::span<const std::byte> payload,
-    ProtocolId protocol,
     std::uint64_t timestampNs,
     std::uint8_t version) noexcept
     : m_rawBuffer(rawBuffer)
@@ -253,12 +238,12 @@ void MessageView::attachLease(Common::Memory::Borrow<Lease> lease) noexcept
     m_lease = lease;
 }
 
-Common::Memory::ObserverPtr<SettlementToken> MessageView::token() const noexcept
+Common::Memory::ObserverPtr<Lease> MessageView::token() const noexcept
 {
-    if (!m_lease) {
+    if (!m_lease || !m_lease->active()) {
         return { };
     }
-    return m_lease->token();
+    return m_lease;
 }
 
 } // namespace Backend

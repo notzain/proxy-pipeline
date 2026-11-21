@@ -38,9 +38,13 @@ ShmRingBuffer::ShmRingBuffer(ShmRingBuffer&& other) noexcept
     , m_header(other.m_header)
     , m_slots(other.m_slots)
     , m_capacity(other.m_capacity)
+    , m_slotLeases(std::move(other.m_slotLeases))
     , m_corrupted(other.m_corrupted.load(std::memory_order_relaxed))
     , m_invalidSlotCount(other.m_invalidSlotCount.load(std::memory_order_relaxed))
 {
+    for (auto& lease : m_slotLeases) {
+        lease.ring = this;
+    }
     other.m_fd = -1;
     other.m_mappedMemory = nullptr;
     other.m_mappedSize = 0;
@@ -60,6 +64,10 @@ ShmRingBuffer& ShmRingBuffer::operator=(ShmRingBuffer&& other) noexcept
         m_header = other.m_header;
         m_slots = other.m_slots;
         m_capacity = other.m_capacity;
+        m_slotLeases = std::move(other.m_slotLeases);
+        for (auto& lease : m_slotLeases) {
+            lease.ring = this;
+        }
         m_corrupted.store(other.m_corrupted.load(std::memory_order_relaxed), std::memory_order_relaxed);
         m_invalidSlotCount.store(other.m_invalidSlotCount.load(std::memory_order_relaxed), std::memory_order_relaxed);
 
@@ -94,7 +102,7 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
         return;
     }
 
-    int openFlags = O_RDWR;
+    int openFlags = O_RDWR | O_CREAT;
 #ifdef O_CLOEXEC
     openFlags |= O_CLOEXEC;
 #endif
@@ -102,13 +110,7 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
     openFlags |= O_NOFOLLOW;
 #endif
 
-    bool isNewlyCreated = false;
-    m_fd = ::open(m_path.c_str(), openFlags | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
-    if (m_fd >= 0) {
-        isNewlyCreated = true;
-    } else if (errno == EEXIST) {
-        m_fd = ::open(m_path.c_str(), openFlags);
-    }
+    m_fd = ::open(m_path.c_str(), openFlags, S_IRUSR | S_IWUSR);
     if (m_fd < 0) {
         PROXY_LOG_ERROR("Failed to open shared memory file '{filePath}': {errorMessage}", m_path, std::strerror(errno));
         return;
@@ -156,6 +158,7 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
         return;
     }
 
+    const bool isNewlyCreated = (st.st_size == 0);
     if (isNewlyCreated) {
         if (::ftruncate(m_fd, static_cast<off_t>(totalBytes)) != 0) {
             PROXY_LOG_ERROR("Failed to truncate shared memory file '{filePath}': {errorMessage}",
@@ -185,20 +188,21 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
     m_slots = reinterpret_cast<ShmSlot*>(static_cast<char*>(m_mappedMemory) + sizeof(ShmHeader));
 
     if (isNewlyCreated) {
-        m_header->magic = ShmHeader::Magic;
         m_header->version = ShmHeader::Version;
         m_header->capacity = static_cast<uint32_t>(capacity);
         m_header->slotPayloadSize = static_cast<uint32_t>(MaxPayloadBytes);
-        m_header->writeIndex.store(0, std::memory_order_relaxed);
-        m_header->readIndex.store(0, std::memory_order_relaxed);
+        m_header->writeIndex.store(0, std::memory_order_release);
+        m_header->readIndex.store(0, std::memory_order_release);
 
         for (uint32_t i = 0; i < capacity; ++i) {
-            m_slots[i].sequence.store(i, std::memory_order_relaxed);
+            m_slots[i].sequence.store(i, std::memory_order_release);
             m_slots[i].length = 0;
         }
 
         ShmSignaler::init(&m_header->notEmptySync);
         ShmSignaler::init(&m_header->notFullSync);
+        std::atomic_thread_fence(std::memory_order_release);
+        m_header->magic = ShmHeader::Magic;
     } else if (m_header->magic != ShmHeader::Magic
         || m_header->version != ShmHeader::Version
         || m_header->capacity != capacity
@@ -208,6 +212,13 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
         PROXY_LOG_ERROR("Shared memory file '{filePath}' has an incompatible header", m_path);
         fileLock.unlock();
         unmapMemory();
+        return;
+    }
+
+    m_slotLeases.resize(capacity);
+    for (std::size_t i = 0; i < capacity; ++i) {
+        m_slotLeases[i].ring = this;
+        m_slotLeases[i].slot = &m_slots[i];
     }
 }
 
@@ -279,68 +290,122 @@ std::size_t ShmRingBuffer::pushBatch(Common::Compat::span<const Common::Compat::
     return count;
 }
 
-std::size_t ShmRingBuffer::popInto(Common::Compat::span<std::byte> destination, bool* wasFull)
+void ShmRingBuffer::releaseSlot(ShmSlot& slot, std::uint64_t releaseSequence, bool notifyNotFull) noexcept
+{
+    slot.sequence.store(releaseSequence, std::memory_order_release);
+    if (notifyNotFull && isValid()) {
+        ShmSignaler::notifyOne(notFullSync());
+    }
+}
+
+ShmSlot* ShmRingBuffer::claimNextReadSlot(std::uint64_t& outPos, std::size_t& outSlotIdx, bool& outWasFull) noexcept
 {
     if (!isValid()) {
-        return 0;
+        return nullptr;
     }
 
     const uint64_t mask = m_capacity - 1;
     uint64_t pos = m_header->readIndex.load(std::memory_order_relaxed);
 
     while (true) {
-        ShmSlot& slot = m_slots[pos & mask];
+        const std::size_t slotIdx = static_cast<std::size_t>(pos & mask);
+        ShmSlot& slot = m_slots[slotIdx];
         const uint64_t seq = slot.sequence.load(std::memory_order_acquire);
         const int64_t diff = static_cast<int64_t>(seq) - static_cast<int64_t>(pos + 1);
 
         if (diff == 0) {
             if (m_header->readIndex.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed)) {
-                if (wasFull) {
-                    const uint64_t w = m_header->writeIndex.load(std::memory_order_relaxed);
-                    *wasFull = (w - pos >= m_capacity);
-                }
+                const uint64_t w = m_header->writeIndex.load(std::memory_order_relaxed);
+                outWasFull = (w - pos >= m_capacity);
+                outPos = pos;
+                outSlotIdx = slotIdx;
+
                 const std::size_t length = slot.length;
                 if (length > MaxPayloadBytes) {
-                    slot.sequence.store(pos + m_capacity, std::memory_order_release);
+                    releaseSlot(slot, pos + m_capacity, outWasFull);
                     m_corrupted.store(true, std::memory_order_relaxed);
                     logInvalidSlot("shared-memory slot length exceeds slot capacity", length, MaxPayloadBytes);
-                    return 0;
+                    return nullptr;
                 }
-                if (length > destination.size()) {
-                    slot.sequence.store(pos + m_capacity, std::memory_order_release);
-                    logInvalidSlot("destination buffer is too small for shared-memory slot", length, destination.size());
-                    return 0;
-                }
-                if (length > 0) {
-                    std::memcpy(destination.data(), slot.payload, length);
-                }
-                slot.sequence.store(pos + m_capacity, std::memory_order_release);
-                return length;
+                return &slot;
             }
         } else if (diff < 0) {
-            return 0;
+            return nullptr;
         } else {
             pos = m_header->readIndex.load(std::memory_order_relaxed);
         }
     }
 }
 
+std::size_t ShmRingBuffer::popInto(Common::Compat::span<std::byte> destination, bool* wasFull)
+{
+    std::uint64_t pos = 0;
+    std::size_t slotIdx = 0;
+    bool slotWasFull = false;
+
+    ShmSlot* slot = claimNextReadSlot(pos, slotIdx, slotWasFull);
+    if (!slot) {
+        return 0;
+    }
+    if (wasFull) {
+        *wasFull = slotWasFull;
+    }
+
+    const std::size_t length = slot->length;
+    if (length > destination.size()) {
+        releaseSlot(*slot, pos + m_capacity, slotWasFull);
+        logInvalidSlot("destination buffer is too small for shared-memory slot", length, destination.size());
+        return 0;
+    }
+    if (length > 0) {
+        std::memcpy(destination.data(), slot->payload, length);
+    }
+    releaseSlot(*slot, pos + m_capacity, slotWasFull);
+    return length;
+}
+
+std::size_t ShmRingBuffer::popFrame(::Backend::IngressFrame& frame, bool* wasFull)
+{
+    frame.reset();
+    std::uint64_t pos = 0;
+    std::size_t slotIdx = 0;
+    bool slotWasFull = false;
+
+    ShmSlot* shmSlot = claimNextReadSlot(pos, slotIdx, slotWasFull);
+    if (!shmSlot) {
+        return 0;
+    }
+    if (wasFull) {
+        *wasFull = slotWasFull;
+    }
+
+    const std::size_t length = shmSlot->length;
+    auto& slotLease = m_slotLeases[slotIdx];
+    slotLease.releaseSequence = pos + m_capacity;
+    slotLease.notifyNotFull = slotWasFull;
+
+    Common::Compat::span<const std::byte> payloadView(
+        reinterpret_cast<const std::byte*>(shmSlot->payload),
+        length);
+    frame.assign(payloadView, ::Backend::Lease(&slotLease, &ShmSlotLease::settle), ::Backend::PayloadFormat::Enveloped);
+    return length;
+}
+
 std::size_t ShmRingBuffer::popBatch(
-    Common::Compat::span<::Backend::BufferSlot> slots,
+    Common::Compat::span<::Backend::IngressFrame> frames,
     bool* wasFull)
 {
-    if (!isValid() || slots.empty()) {
+    if (!isValid() || frames.empty()) {
         return 0;
     }
 
     std::size_t count = 0;
-    for (auto& slot : slots) {
+    for (auto& frame : frames) {
         bool slotWasFull = false;
-        const std::size_t n = popInto(slot.buffer, &slotWasFull);
+        const std::size_t n = popFrame(frame, &slotWasFull);
         if (n == 0) {
             break;
         }
-        slot.size = n;
         if (count == 0 && wasFull) {
             *wasFull = slotWasFull;
         }
