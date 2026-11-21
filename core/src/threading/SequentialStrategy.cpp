@@ -1,16 +1,10 @@
 #include "core/threading/SequentialStrategy.hpp"
 #include "IngressBatchScratch.hpp"
 #include "MessageDispatcher.hpp"
-#include "common/compat/Span.hpp"
-#include "common/memory/ByteView.hpp"
-#include "common/memory/MutableByteView.hpp"
-#include "common/memory/ParallelArray.hpp"
 #include "core/handler/IHandler.hpp"
 #include "log/Log.hpp"
-#include <array>
 #include <chrono>
 #include <thread>
-#include <utility>
 
 namespace Core::Threading {
 
@@ -34,7 +28,6 @@ void SequentialStrategy::start(Handler::IHandler& handler)
         // Reuses one L2/L3-hot 32x64KB scratch buffer across all channels because each batch is
         // dispatched synchronously before the next receiveBatch() overwrites it.
         Detail::IngressBatchScratch<32> scratch;
-        Common::Memory::ParallelArray<32, Common::Compat::span<const std::byte>, ::Backend::PayloadFormat, ::Backend::Lease> batch;
         std::size_t invalidEnvelopeCount = 0;
 
         while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {
@@ -53,16 +46,10 @@ void SequentialStrategy::start(Handler::IHandler& handler)
                 // Even on partial error, process any messages already drained before handling the error.
                 const std::size_t batchCount = result.isOk() ? result.unwrap() : result.unwrapErr().receivedCount;
                 if (batchCount > 0) {
-                    batch.clear();
-                    for (std::size_t i = 0; i < batchCount; ++i) {
-                        batch.push_back(slots[i].filledSpan(), slots[i].format(), std::move(slots[i].lease));
-                    }
-                    Detail::dispatchReceivedBatch(
+                    Detail::dispatchReceivedSlots(
                         handler,
                         channel.name(),
-                        batch.span<0>(),
-                        batch.span<1>(),
-                        batch.span<2>(),
+                        slots.subspan(0, batchCount),
                         invalidEnvelopeCount,
                         nullptr);
                 }

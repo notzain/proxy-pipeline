@@ -60,12 +60,7 @@ BytesResult ShmInputChannel::receiveSlot(::Backend::BufferSlot& slot, Timeout ti
     }
 
     auto tryDequeue = [&]() -> std::size_t {
-        bool wasFull = false;
-        const std::size_t bytes = m_ring->popSlot(slot, &wasFull);
-        if (wasFull && bytes > 0 && !slot.isLeased()) {
-            ShmSignaler::notifyOne(m_ring->notFullSync());
-        }
-        return bytes;
+        return m_ring->popSlot(slot);
     };
 
     // Fast-path: non-blocking immediate dequeue
@@ -121,12 +116,7 @@ BatchResult ShmInputChannel::receiveBatch(
     }
 
     auto tryDequeueBatch = [&]() -> std::size_t {
-        bool wasFull = false;
-        const std::size_t count = m_ring->popBatch(slots, &wasFull);
-        if (wasFull && count > 0 && !slots[0].isLeased()) {
-            ShmSignaler::notifyOne(m_ring->notFullSync());
-        }
-        return count;
+        return m_ring->popBatch(slots);
     };
 
     // Fast-path: speculative burst dequeue

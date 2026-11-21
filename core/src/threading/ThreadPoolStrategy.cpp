@@ -5,7 +5,6 @@
 #include "backend/message/MessageView.hpp"
 #include "common/compat/Span.hpp"
 #include "common/memory/ByteView.hpp"
-#include "common/memory/ParallelArray.hpp"
 #include "core/handler/IHandler.hpp"
 #include "core/telemetry/MetricsRegistry.hpp"
 #include "log/Log.hpp"
@@ -66,7 +65,6 @@ namespace {
     {
         const std::size_t drainCount = tasks.size();
         std::size_t batchStart = 0;
-        Common::Memory::ParallelArray<16, Common::Compat::span<const std::byte>, ::Backend::PayloadFormat, ::Backend::Lease, std::optional<::Backend::MessageView>> batch;
 
         // Group consecutive tasks from the same input channel so IHandler::processBatch() runs vectorized.
         while (batchStart < drainCount) {
@@ -75,71 +73,18 @@ namespace {
             while (batchEnd < drainCount && tasks[batchEnd].channelName() == chName) {
                 ++batchEnd;
             }
-            std::size_t spanCount = batchEnd - batchStart;
-            batch.clear();
-            for (std::size_t k = 0; k < spanCount; ++k) {
-                const auto& task = tasks[batchStart + k];
-                batch.push_back(
-                    Common::Memory::ByteView(task.payload()),
-                    task.format(),
-                    std::move(task.lease()),
-                    task.parsedView());
-            }
-            Detail::dispatchReceivedBatch(
+            Detail::dispatchReceivedTasks(
                 handler,
                 chName,
-                batch.span<0>(),
-                batch.span<1>(),
-                batch.span<2>(),
+                tasks.subspan(batchStart, batchEnd - batchStart),
                 invalidEnvelopeCount,
-                handlerMutex,
-                batch.span<3>());
+                handlerMutex);
             batchStart = batchEnd;
         }
     }
 
     using QueueType = Common::Queue::SpscQueue<MessageTask, 1024>;
     using SharedQueueType = Common::Queue::MpmcQueue<MessageTask, 4096>;
-
-    /**
-     * @brief Populates a MessageTask from a BufferSlot and optional pre-acquired BufferSlice.
-     */
-    void populateTaskFromSlot(
-        MessageTask& task,
-        std::string_view channelName,
-        ::Backend::BufferSlot& slot,
-        std::optional<Common::Memory::BufferSlice>& preSlice,
-        const std::optional<::Backend::MessageView>& preParsed = std::nullopt)
-    {
-        if (slot.isLeased()) {
-            // Zero-copy external view (e.g. Vendor / SHM): transfer view + lease + format without touching buffers.
-            task.assignLeased(channelName, slot.filledSpan(), std::move(slot.lease), slot.format());
-            if (preParsed.has_value()) {
-                task.setParsedEnvelope(*preParsed);
-            }
-            return;
-        }
-
-        task.setLease(std::move(slot.lease));
-        const std::size_t pktSize = slot.size;
-        if (preSlice.has_value()) {
-            // Keep > SmallBufferSize payloads in their BufferSlice (0 copies); copy <= SmallBufferSize
-            // into the inline SBO slot so the 64 KB pool block is returned to the pool immediately.
-            if (pktSize > MessageTask::SmallBufferSize) {
-                task.assignSlice(channelName, std::move(*preSlice), pktSize);
-            } else {
-                task.assign(channelName, preSlice->span().subspan(0, pktSize));
-            }
-            preSlice.reset();
-        } else {
-            // Pool was exhausted: copy from fallback scratch buffer.
-            task.assign(channelName, slot.filledSpan());
-        }
-
-        if (preParsed.has_value()) {
-            task.setParsedEnvelope(*preParsed);
-        }
-    }
 
     /**
      * @brief Identifies contiguous run of slots that hash to the same worker index.
@@ -243,7 +188,7 @@ namespace {
 
         for (std::size_t i = 0; i < received; ++i) {
             MessageTask task;
-            populateTaskFromSlot(task, ctx.channelName, batchSlots[i], ctx.scratch.slice(i));
+            task.assignFromSlot(ctx.channelName, batchSlots[i]);
             if (!sharedQueue.tryPush(std::move(task))) {
                 ctx.enqueueBlockingFallbackCounter.increment();
                 sharedQueue.push(std::move(task), ctx.stoken);
@@ -324,7 +269,7 @@ namespace {
             auto populateTasks = [&](MessageTask& slot, std::size_t idx) {
                 const std::size_t pktIdx = runStart + idx;
                 const auto& preParsed = pktIdx < parsedViews.size() ? parsedViews[pktIdx] : std::nullopt;
-                populateTaskFromSlot(slot, ctx.channelName, batchSlots[pktIdx], ctx.scratch.slice(pktIdx), preParsed);
+                slot.assignFromSlot(ctx.channelName, batchSlots[pktIdx], preParsed);
             };
             // Each worker owns a dedicated SpscQueue. When the handler has only 1 input channel, this poller
             // thread is the sole producer for every worker queue (true 1-producer : 1-consumer per queue),

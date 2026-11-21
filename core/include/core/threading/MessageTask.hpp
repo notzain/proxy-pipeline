@@ -1,5 +1,6 @@
 #pragma once
 
+#include "backend/memory/BufferSlot.hpp"
 #include "backend/memory/Lease.hpp"
 #include "backend/message/MessageView.hpp"
 #include "backend/message/PayloadFormat.hpp"
@@ -8,11 +9,24 @@
 #include "common/memory/DynamicBuffer.hpp"
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
 
 namespace Core::Threading {
+
+/**
+ * @brief Cached wire-envelope header metadata parsed at ingress so worker threads can reconstruct
+ *        a `Backend::MessageView` without re-parsing the 16-byte header.
+ */
+struct ParsedEnvelopeMeta {
+    std::uint8_t version { Backend::EnvelopeVersion };
+    Backend::ProtocolId protocol { Backend::RawProtocol };
+    std::uint16_t metadataLength { 0 };
+    std::uint32_t payloadLength { 0 };
+    std::uint64_t timestampNs { 0 };
+};
 
 /**
  * @brief Representation of a message task passed to background thread pool workers.
@@ -48,6 +62,20 @@ public:
         Common::Compat::span<const std::byte> view,
         Backend::Lease owner,
         Backend::PayloadFormat format = Backend::PayloadFormat::Raw) noexcept;
+
+    /**
+     * @brief Populates this task directly by moving payload ownership, lease, and format out of @p slot.
+     *
+     * Automatically selects the optimal storage representation:
+     * - If `slot.isLeased()`: zero-copy leased view + lease + format.
+     * - If `slot.hasSlice()`: moves the `BufferSlice` directly for payloads > `SmallBufferSize`, or copies into SBO
+     *   for small payloads so the 64 KB pool block is returned to the pool immediately.
+     * - Otherwise: copies from `slot.filledSpan()`.
+     */
+    void assignFromSlot(
+        std::string_view name,
+        Backend::BufferSlot& slot,
+        const std::optional<Backend::MessageView>& preParsed = std::nullopt);
 
     /**
      * @brief Constructs task with channel name and payload.
@@ -111,12 +139,7 @@ private:
     Common::Compat::span<const std::byte> m_leasedView { };
     bool m_leased { false };
     Backend::PayloadFormat m_leasedFormat { Backend::PayloadFormat::Raw };
-    bool m_hasParsedEnvelope { false };
-    std::uint8_t m_parsedVersion { Backend::EnvelopeVersion };
-    Backend::ProtocolId m_parsedProtocol { Backend::RawProtocol };
-    std::uint16_t m_parsedMetaLen { 0 };
-    std::uint32_t m_parsedPayloadLen { 0 };
-    std::uint64_t m_parsedTimestampNs { 0 };
+    std::optional<ParsedEnvelopeMeta> m_parsedEnvelope { };
     mutable Backend::Lease m_lease;
 };
 

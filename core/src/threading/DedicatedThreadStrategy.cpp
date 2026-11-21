@@ -1,15 +1,9 @@
 #include "core/threading/DedicatedThreadStrategy.hpp"
 #include "IngressBatchScratch.hpp"
 #include "MessageDispatcher.hpp"
-#include "common/compat/Span.hpp"
-#include "common/memory/ByteView.hpp"
-#include "common/memory/MutableByteView.hpp"
-#include "common/memory/ParallelArray.hpp"
 #include "core/handler/IHandler.hpp"
 #include "log/Log.hpp"
-#include <array>
 #include <chrono>
-#include <utility>
 
 namespace Core::Threading {
 
@@ -39,7 +33,6 @@ void DedicatedThreadStrategy::start(Handler::IHandler& handler)
 
             // Thread-private 32-slot scratch buffer; never allocated if this channel provides its own memory.
             Detail::IngressBatchScratch<32> scratch;
-            Common::Memory::ParallelArray<32, Common::Compat::span<const std::byte>, ::Backend::PayloadFormat, ::Backend::Lease> batch;
             std::size_t invalidEnvelopeCount = 0;
 
             while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {
@@ -53,16 +46,10 @@ void DedicatedThreadStrategy::start(Handler::IHandler& handler)
 
                 const std::size_t batchCount = result.isOk() ? result.unwrap() : result.unwrapErr().receivedCount;
                 if (batchCount > 0) {
-                    batch.clear();
-                    for (std::size_t i = 0; i < batchCount; ++i) {
-                        batch.push_back(slots[i].filledSpan(), slots[i].format(), std::move(slots[i].lease));
-                    }
-                    Detail::dispatchReceivedBatch(
+                    Detail::dispatchReceivedSlots(
                         handler,
                         channelName,
-                        batch.span<0>(),
-                        batch.span<1>(),
-                        batch.span<2>(),
+                        slots.subspan(0, batchCount),
                         invalidEnvelopeCount,
                         m_serializeHandlerAccess ? &m_handlerMutex : nullptr);
                 }

@@ -1,12 +1,8 @@
 #include "core/threading/SimpleExecutionStrategy.hpp"
 #include "IngressBatchScratch.hpp"
 #include "MessageDispatcher.hpp"
-#include "common/compat/Span.hpp"
-#include "common/memory/ByteView.hpp"
-#include "common/memory/MutableByteView.hpp"
 #include "core/handler/IHandler.hpp"
 #include "log/Log.hpp"
-#include <array>
 #include <chrono>
 #include <thread>
 
@@ -42,21 +38,17 @@ void SimpleExecutionStrategy::start(Handler::IHandler& handler)
                 }
 
                 // Reset slot state and bind caller buffer only if the channel writes into caller memory.
-                auto& slot = scratch.prepareSync(channel)[0];
+                auto slots = scratch.prepareSync(channel);
+                auto& slot = slots[0];
                 auto result = channel.receiveSlot(slot, channelTimeout);
 
                 if (result.isOk()) {
                     const std::size_t receivedBytes = result.unwrap();
                     if (receivedBytes > 0 || slot.isLeased()) {
-                        auto msgSpan = slot.filledSpan();
-                        std::array<Common::Compat::span<const std::byte>, 1> batch { msgSpan };
-                        const std::array<::Backend::PayloadFormat, 1> formats { slot.format() };
-                        Detail::dispatchReceivedBatch(
+                        Detail::dispatchReceivedSlots(
                             handler,
                             channel.name(),
-                            Common::Compat::span<const Common::Compat::span<const std::byte>>(batch.data(), batch.size()),
-                            Common::Compat::span<const ::Backend::PayloadFormat>(formats.data(), formats.size()),
-                            Common::Compat::span<::Backend::Lease>(&slot.lease, 1),
+                            slots.subspan(0, 1),
                             invalidEnvelopeCount,
                             nullptr);
                     }

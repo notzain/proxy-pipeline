@@ -26,7 +26,7 @@ void MessageTask::assign(std::string_view name, Common::Compat::span<const std::
     m_leasedView = { };
     m_leased = false;
     m_leasedFormat = Backend::PayloadFormat::Raw;
-    m_hasParsedEnvelope = false;
+    m_parsedEnvelope.reset();
     if (data.size() <= SmallBufferSize) {
         m_inlineSize = data.size();
         std::memcpy(m_inlineBuffer.data(), data.data(), m_inlineSize);
@@ -43,7 +43,7 @@ void MessageTask::assignSlice(std::string_view name, Common::Memory::BufferSlice
     m_leasedView = { };
     m_leased = false;
     m_leasedFormat = Backend::PayloadFormat::Raw;
-    m_hasParsedEnvelope = false;
+    m_parsedEnvelope.reset();
     slice.resize(size);
     m_spillBuffer = std::move(slice);
 }
@@ -61,7 +61,38 @@ void MessageTask::assignLeased(
     m_leasedView = view;
     m_leased = true;
     m_leasedFormat = format;
-    m_hasParsedEnvelope = false;
+    m_parsedEnvelope.reset();
+}
+
+void MessageTask::assignFromSlot(
+    std::string_view name,
+    Backend::BufferSlot& slot,
+    const std::optional<Backend::MessageView>& preParsed)
+{
+    if (slot.isLeased()) {
+        assignLeased(name, slot.filledSpan(), std::move(slot.lease), slot.format());
+        if (preParsed.has_value()) {
+            setParsedEnvelope(*preParsed);
+        }
+        return;
+    }
+
+    setLease(std::move(slot.lease));
+    const std::size_t pktSize = slot.size;
+    if (slot.hasSlice()) {
+        auto slice = slot.takeSlice();
+        if (pktSize > SmallBufferSize) {
+            assignSlice(name, std::move(slice), pktSize);
+        } else {
+            assign(name, slice.span().subspan(0, pktSize));
+        }
+    } else {
+        assign(name, slot.filledSpan());
+    }
+
+    if (preParsed.has_value()) {
+        setParsedEnvelope(*preParsed);
+    }
 }
 
 MessageTask::MessageTask(std::string name, Common::Compat::span<const std::byte> data)
@@ -83,12 +114,7 @@ MessageTask::MessageTask(MessageTask&& other) noexcept
     , m_leasedView(std::exchange(other.m_leasedView, { }))
     , m_leased(std::exchange(other.m_leased, false))
     , m_leasedFormat(other.m_leasedFormat)
-    , m_hasParsedEnvelope(std::exchange(other.m_hasParsedEnvelope, false))
-    , m_parsedVersion(other.m_parsedVersion)
-    , m_parsedProtocol(other.m_parsedProtocol)
-    , m_parsedMetaLen(other.m_parsedMetaLen)
-    , m_parsedPayloadLen(other.m_parsedPayloadLen)
-    , m_parsedTimestampNs(other.m_parsedTimestampNs)
+    , m_parsedEnvelope(std::exchange(other.m_parsedEnvelope, std::nullopt))
     , m_lease(std::move(other.m_lease))
 {
     if (m_inlineNameLen > 0) {
@@ -113,12 +139,7 @@ MessageTask& MessageTask::operator=(MessageTask&& other) noexcept
         m_leasedView = std::exchange(other.m_leasedView, { });
         m_leased = std::exchange(other.m_leased, false);
         m_leasedFormat = other.m_leasedFormat;
-        m_hasParsedEnvelope = std::exchange(other.m_hasParsedEnvelope, false);
-        m_parsedVersion = other.m_parsedVersion;
-        m_parsedProtocol = other.m_parsedProtocol;
-        m_parsedMetaLen = other.m_parsedMetaLen;
-        m_parsedPayloadLen = other.m_parsedPayloadLen;
-        m_parsedTimestampNs = other.m_parsedTimestampNs;
+        m_parsedEnvelope = std::exchange(other.m_parsedEnvelope, std::nullopt);
         m_lease = std::move(other.m_lease);
         if (m_inlineSize > 0) {
             std::memcpy(m_inlineBuffer.data(), other.m_inlineBuffer.data(), m_inlineSize);
@@ -153,30 +174,32 @@ Backend::PayloadFormat MessageTask::format() const noexcept
 
 void MessageTask::setParsedEnvelope(const Backend::MessageView& parsed) noexcept
 {
-    m_hasParsedEnvelope = true;
-    m_parsedVersion = parsed.version();
-    m_parsedProtocol = parsed.protocol();
-    m_parsedMetaLen = static_cast<std::uint16_t>(parsed.metadata().size());
-    m_parsedPayloadLen = static_cast<std::uint32_t>(parsed.payload().size());
-    m_parsedTimestampNs = parsed.timestampNs();
+    m_parsedEnvelope = ParsedEnvelopeMeta {
+        .version = parsed.version(),
+        .protocol = parsed.protocol(),
+        .metadataLength = static_cast<std::uint16_t>(parsed.metadata().size()),
+        .payloadLength = static_cast<std::uint32_t>(parsed.payload().size()),
+        .timestampNs = parsed.timestampNs()
+    };
 }
 
 std::optional<Backend::MessageView> MessageTask::parsedView() const noexcept
 {
-    if (!m_hasParsedEnvelope) {
+    if (!m_parsedEnvelope.has_value()) {
         return std::nullopt;
     }
+    const auto& meta = *m_parsedEnvelope;
     const auto buf = payload();
     const std::size_t expectedSize = sizeof(Backend::EnvelopeHeader)
-        + static_cast<std::size_t>(m_parsedMetaLen)
-        + static_cast<std::size_t>(m_parsedPayloadLen);
+        + static_cast<std::size_t>(meta.metadataLength)
+        + static_cast<std::size_t>(meta.payloadLength);
     if (buf.size() != expectedSize) {
         return std::nullopt;
     }
     const std::byte* base = buf.data() + sizeof(Backend::EnvelopeHeader);
-    auto metaSpan = Common::Compat::span<const std::byte>(base, m_parsedMetaLen);
-    auto payloadSpan = Common::Compat::span<const std::byte>(base + m_parsedMetaLen, m_parsedPayloadLen);
-    return Backend::MessageView(buf, metaSpan, payloadSpan, m_parsedProtocol, m_parsedTimestampNs, m_parsedVersion);
+    auto metaSpan = Common::Compat::span<const std::byte>(base, meta.metadataLength);
+    auto payloadSpan = Common::Compat::span<const std::byte>(base + meta.metadataLength, meta.payloadLength);
+    return Backend::MessageView(buf, metaSpan, payloadSpan, meta.protocol, meta.timestampNs, meta.version);
 }
 
 void MessageTask::setLease(Backend::Lease lease) noexcept
