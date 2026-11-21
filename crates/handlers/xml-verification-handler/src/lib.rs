@@ -4,7 +4,7 @@ use proxy_core::channel::OutputChannel;
 use proxy_core::config::Config;
 use proxy_core::envelope::MessageView;
 use proxy_core::error::ProxyError;
-use proxy_core::handler::{ConfigurableHandler, Handler};
+use proxy_core::handler::{forward_one, forward_selected_batch, ConfigurableHandler, Handler};
 use proxy_core::result::{DropError, MessageResult};
 use proxy_core::should_log_event_count;
 use proxy_core::traits::{HandlerProtocol, HandlerRole};
@@ -57,6 +57,22 @@ impl XmlVerificationHandler {
         }
 
         self.schema.validate(xml_bytes).map_err(|e| e.to_string())
+    }
+
+    fn validate_message(&self, channel_name: &str, message: &MessageView<'_>) -> MessageResult {
+        match self.validate_payload(message) {
+            Ok(()) => {
+                debug!(channel = %channel_name, len = message.len(), "XML verified against generic XSD");
+                MessageResult::forwarded()
+            }
+            Err(reason) => {
+                let cnt = self.rejected_count.fetch_add(1, Ordering::Relaxed) + 1;
+                if should_log_event_count(cnt) {
+                    warn!(channel = %channel_name, reason = %reason, count = cnt, "XSD validation rejected message");
+                }
+                MessageResult::Dropped(DropError::dynamic(400, reason))
+            }
+        }
     }
 }
 
@@ -136,28 +152,16 @@ impl Handler for XmlVerificationHandler {
     }
 
     fn on_message_received(&self, channel_name: &str, message: &MessageView<'_>) -> MessageResult {
-        match self.validate_payload(message) {
-            Ok(()) => {
-                if let Some(out) = &self.output_channel {
-                    if let Err(e) = out.send(message.frame()) {
-                        warn!(channel = %out.name(), error = %e, "Failed to forward validated message");
-                    }
-                }
-
-                debug!(channel = %channel_name, len = message.len(), "XML verified against generic XSD");
-                MessageResult::forwarded()
-            }
-            Err(reason) => {
-                let cnt = self.rejected_count.fetch_add(1, Ordering::Relaxed) + 1;
-                if should_log_event_count(cnt) {
-                    warn!(channel = %channel_name, reason = %reason, count = cnt, "XSD validation rejected message");
-                }
-                MessageResult::Dropped(DropError::dynamic(400, reason))
+        let res = self.validate_message(channel_name, message);
+        if res.is_forwarded() {
+            if let Some(out) = &self.output_channel {
+                return forward_one(out.as_ref(), message);
             }
         }
+        res
     }
 
-    /// Parallel batch validation across available CPU cores via Rayon.
+    /// Parallel batch validation across available CPU cores via Rayon, followed by batched egress.
     fn on_batch_received(
         &self,
         channel_name: &str,
@@ -193,20 +197,9 @@ impl Handler for XmlVerificationHandler {
             false
         };
 
-        // Small batch fast-path or multi-worker ThreadPoolStrategy: validate sequentially on caller
-        // to avoid Rayon work-stealing contention, while still using vectorized send_batch() below.
         if !use_rayon {
             for i in 0..count {
-                out_results[i] = match self.validate_payload(&messages[i]) {
-                    Ok(()) => MessageResult::forwarded(),
-                    Err(reason) => {
-                        let cnt = self.rejected_count.fetch_add(1, Ordering::Relaxed) + 1;
-                        if should_log_event_count(cnt) {
-                            warn!(channel = %channel_name, reason = %reason, count = cnt, "XSD validation rejected message");
-                        }
-                        MessageResult::Dropped(DropError::dynamic(400, reason))
-                    }
-                };
+                out_results[i] = self.validate_message(channel_name, &messages[i]);
             }
         } else {
             let mut validate_parallel = || {
@@ -214,16 +207,7 @@ impl Handler for XmlVerificationHandler {
                     .par_iter()
                     .zip(out_results[..count].par_iter_mut())
                     .for_each(|(msg, res)| {
-                        *res = match self.validate_payload(msg) {
-                            Ok(()) => MessageResult::forwarded(),
-                            Err(reason) => {
-                                let cnt = self.rejected_count.fetch_add(1, Ordering::Relaxed) + 1;
-                                if should_log_event_count(cnt) {
-                                    warn!(channel = %channel_name, reason = %reason, count = cnt, "XSD validation rejected message");
-                                }
-                                MessageResult::Dropped(DropError::dynamic(400, reason))
-                            }
-                        };
+                        *res = self.validate_message(channel_name, msg);
                     });
             };
 
@@ -234,20 +218,8 @@ impl Handler for XmlVerificationHandler {
             }
         }
 
-        // Vectorized egress batching matching C++ XmlVerificationHandler (stack-allocated for <= 64)
         if let Some(out) = &self.output_channel {
-            let mut valid_frames: smallvec::SmallVec<[&[u8]; 64]> =
-                smallvec::SmallVec::with_capacity(count);
-            for i in 0..count {
-                if out_results[i].is_forwarded() {
-                    valid_frames.push(messages[i].frame());
-                }
-            }
-            if !valid_frames.is_empty() {
-                if let Err(e) = out.send_batch(&valid_frames) {
-                    warn!(channel = %out.name(), error = %e, count = valid_frames.len(), "Failed to forward validated batch");
-                }
-            }
+            forward_selected_batch(out.as_ref(), &messages[..count], &mut out_results[..count]);
         }
     }
 }

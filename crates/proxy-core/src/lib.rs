@@ -26,7 +26,7 @@ pub use envelope::{
 };
 pub use error::ProxyError;
 pub use frame::{FrameBacking, IngressFrame};
-pub use handler::{ConfigurableHandler, Handler};
+pub use handler::{forward_one, forward_selected_batch, ConfigurableHandler, Handler};
 pub use lease::{Lease, Settlement, Settler};
 pub use logging::init_default;
 pub use pool::{BufferPool, PooledBuffer};

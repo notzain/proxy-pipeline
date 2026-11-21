@@ -71,9 +71,6 @@ pub trait Handler: Send + Sync {
 
     /// Dispatches a validated slice of `IngressFrame`s to `on_batch_received`, observes latency
     /// telemetry, forwards dropped messages to `reject_channel` (DLQ), and settles every frame.
-    ///
-    /// Pure safe Rust: `MessageView<'_>` borrows directly from `frames` during `on_batch_received`,
-    /// then `frames` are settled in place once `on_batch_received` returns.
     fn process_frames(
         &self,
         channel_name: &str,
@@ -91,8 +88,7 @@ pub trait Handler: Send + Sync {
             smallvec::smallvec![MessageResult::Consumed; count];
 
         {
-            let mut views: SmallVec<[MessageView<'_>; 64]> =
-                SmallVec::with_capacity(count);
+            let mut views: SmallVec<[MessageView<'_>; 64]> = SmallVec::with_capacity(count);
             let now_ns = now_epoch_ns();
             for &idx in valid_indices {
                 let view = frames[idx]
@@ -145,10 +141,54 @@ pub trait Handler: Send + Sync {
     fn step(&self) {}
 }
 
+/// Forwards a single `MessageView` to `channel`, returning `Forwarded` on success or `Dropped(503)` on failure.
+pub fn forward_one(channel: &dyn OutputChannel, message: &MessageView<'_>) -> MessageResult {
+    match channel.send(message.frame()) {
+        Ok(_) => MessageResult::forwarded(),
+        Err(e) => {
+            warn!(channel = %channel.name(), error = %e, "Failed to forward message");
+            MessageResult::dropped("Egress output channel send failure", 503)
+        }
+    }
+}
+
+/// Batched egress helper: sends all messages marked `Forwarded` in `results` via `channel.send_batch()`.
+/// Any message that fails to send is flipped to `Dropped(503)` so `process_frames` routes it to DLQ
+/// and settles `Settlement::Reject`.
+pub fn forward_selected_batch(
+    channel: &dyn OutputChannel,
+    messages: &[MessageView<'_>],
+    results: &mut [MessageResult],
+) {
+    let count = messages.len().min(results.len());
+    let mut batch: SmallVec<[&[u8]; 64]> = SmallVec::with_capacity(count);
+    let mut indices: SmallVec<[usize; 64]> = SmallVec::with_capacity(count);
+
+    for i in 0..count {
+        if results[i].is_forwarded() {
+            batch.push(messages[i].frame());
+            indices.push(i);
+        }
+    }
+
+    if batch.is_empty() {
+        return;
+    }
+
+    let sent = match channel.send_batch(&batch) {
+        Ok(n) => n,
+        Err(e) => {
+            warn!(channel = %channel.name(), error = %e, count = batch.len(), "Failed to forward validated batch");
+            0
+        }
+    };
+
+    for &idx in &indices[sent..] {
+        results[idx] = MessageResult::dropped("Egress output channel send failure", 503);
+    }
+}
+
 /// Fallible constructor trait for handlers built from `Config` and pre-bound `OutputChannel`s.
-///
-/// Replaces C++-style two-phase `Default + on_configure` so handlers are always fully initialized
-/// upon construction and decoupled from `Backend`.
 pub trait ConfigurableHandler: Handler + Sized {
     fn from_config(
         config: &Config,
