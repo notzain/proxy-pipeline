@@ -313,3 +313,65 @@ TEST_CASE("ShmRingBuffer: Concurrent multi-thread creation and lock-first initia
     CHECK(validCount.load() == NumOpeners);
     std::filesystem::remove(testPath);
 }
+
+TEST_CASE("ShmInputChannel: Zero-copy leased reception with SettlementToken releases ring slot on settlement", "[shm][zerocopy][lease]")
+{
+    const std::string testPath = "/tmp/test_shm_zerocopy_leased_ring.dat";
+    std::filesystem::remove(testPath);
+
+    {
+        constexpr std::size_t capacity = 4;
+        ShmOutputChannel out("shm_out", testPath, capacity);
+        ShmInputChannel in("shm_in", testPath, capacity);
+
+        REQUIRE(out.isValid());
+        REQUIRE(in.isValid());
+        CHECK(in.providesOwnMemory());
+
+        // Fill all 4 slots in the ring buffer
+        for (std::size_t i = 0; i < capacity; ++i) {
+            std::string msg = "ZeroCopySlot_" + std::to_string(i);
+            REQUIRE(out.send(Common::Memory::ByteView(msg)));
+        }
+
+        // Receive all 4 slots using empty BufferSlots (zero-copy leased mode, 0 scratch buffer allocated)
+        std::array<::Backend::BufferSlot, 4> leasedSlots { };
+        auto batchResult = in.receiveBatch(leasedSlots, std::chrono::milliseconds(50));
+        REQUIRE(batchResult.isOk());
+        REQUIRE(batchResult.unwrap() == capacity);
+
+        for (std::size_t i = 0; i < capacity; ++i) {
+            CHECK(leasedSlots[i].isLeased());
+            CHECK(leasedSlots[i].lease.active());
+            CHECK(leasedSlots[i].format() == ::Backend::PayloadFormat::Enveloped);
+            auto view = leasedSlots[i].filledSpan();
+            std::string recovered(reinterpret_cast<const char*>(view.data()), view.size());
+            CHECK(recovered == "ZeroCopySlot_" + std::to_string(i));
+
+            // Settle lease to release the SHM slot sequence back to the ring buffer
+            leasedSlots[i].lease.ack();
+            CHECK_FALSE(leasedSlots[i].lease.active());
+        }
+
+        // Verify that settling the leases recycled all 4 ring slots so a new batch of 4 can be pushed
+        for (std::size_t i = 0; i < capacity; ++i) {
+            std::string msg = "RecycledSlot_" + std::to_string(i);
+            REQUIRE(out.send(Common::Memory::ByteView(msg)));
+        }
+
+        for (auto& slot : leasedSlots) {
+            slot.reset();
+        }
+        auto secondBatch = in.receiveBatch(leasedSlots, std::chrono::milliseconds(50));
+        REQUIRE(secondBatch.isOk());
+        REQUIRE(secondBatch.unwrap() == capacity);
+        for (std::size_t i = 0; i < capacity; ++i) {
+            auto view = leasedSlots[i].filledSpan();
+            std::string recovered(reinterpret_cast<const char*>(view.data()), view.size());
+            CHECK(recovered == "RecycledSlot_" + std::to_string(i));
+            leasedSlots[i].lease.ack();
+        }
+    }
+
+    std::filesystem::remove(testPath);
+}

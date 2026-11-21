@@ -40,6 +40,11 @@ bool ShmInputChannel::isValid() const noexcept
     return m_ring && m_ring->isValid();
 }
 
+bool ShmInputChannel::providesOwnMemory() const noexcept
+{
+    return true;
+}
+
 void ShmInputChannel::reset()
 {
     if (m_ring) {
@@ -50,17 +55,21 @@ void ShmInputChannel::reset()
 BytesResult ShmInputChannel::receiveSlot(::Backend::BufferSlot& slot, Timeout timeout)
 {
     slot.size = 0;
-    const auto destination = slot.buffer;
     if (!isValid()) {
         return BytesResult::err(Common::Net::ReceiveClosed { });
     }
 
+    auto tryDequeue = [&]() -> std::size_t {
+        bool wasFull = false;
+        const std::size_t bytes = m_ring->popSlot(slot, &wasFull);
+        if (wasFull && bytes > 0 && !slot.isLeased()) {
+            ShmSignaler::notifyOne(m_ring->notFullSync());
+        }
+        return bytes;
+    };
+
     // Fast-path: non-blocking immediate dequeue
-    bool wasFull = false;
-    std::size_t bytes = m_ring->popInto(destination, &wasFull);
-    if (wasFull && bytes > 0) {
-        ShmSignaler::notifyOne(m_ring->notFullSync());
-    }
+    std::size_t bytes = tryDequeue();
     if (bytes > 0) {
         slot.size = bytes;
         return BytesResult::ok(bytes);
@@ -75,11 +84,8 @@ BytesResult ShmInputChannel::receiveSlot(::Backend::BufferSlot& slot, Timeout ti
     // Adaptive spin for ultra-low latency before falling back to cross-process signaling wait
     for (int spin = 0; spin < 64; ++spin) {
         cpuPause();
-        bytes = m_ring->popInto(destination, &wasFull);
+        bytes = tryDequeue();
         if (bytes > 0) {
-            if (wasFull) {
-                ShmSignaler::notifyOne(m_ring->notFullSync());
-            }
             slot.size = bytes;
             return BytesResult::ok(bytes);
         }
@@ -94,11 +100,8 @@ BytesResult ShmInputChannel::receiveSlot(::Backend::BufferSlot& slot, Timeout ti
         auto waitDuration = std::min(remaining, Timeout(10));
         ShmSignaler::wait(m_ring->notEmptySync(), waitDuration);
 
-        bytes = m_ring->popInto(destination, &wasFull);
+        bytes = tryDequeue();
         if (bytes > 0) {
-            if (wasFull) {
-                ShmSignaler::notifyOne(m_ring->notFullSync());
-            }
             slot.size = bytes;
             return BytesResult::ok(bytes);
         }
@@ -117,12 +120,17 @@ BatchResult ShmInputChannel::receiveBatch(
             : BatchResult::err({ 0, Common::Net::ReceiveClosed { } });
     }
 
+    auto tryDequeueBatch = [&]() -> std::size_t {
+        bool wasFull = false;
+        const std::size_t count = m_ring->popBatch(slots, &wasFull);
+        if (wasFull && count > 0 && !slots[0].isLeased()) {
+            ShmSignaler::notifyOne(m_ring->notFullSync());
+        }
+        return count;
+    };
+
     // Fast-path: speculative burst dequeue
-    bool wasFull = false;
-    std::size_t count = m_ring->popBatch(slots, &wasFull);
-    if (wasFull && count > 0) {
-        ShmSignaler::notifyOne(m_ring->notFullSync());
-    }
+    std::size_t count = tryDequeueBatch();
     if (count > 0) {
         return BatchResult::ok(count);
     }
@@ -136,11 +144,8 @@ BatchResult ShmInputChannel::receiveBatch(
     // Adaptive spin for high-speed burst transitions
     for (int spin = 0; spin < 64; ++spin) {
         cpuPause();
-        count = m_ring->popBatch(slots, &wasFull);
+        count = tryDequeueBatch();
         if (count > 0) {
-            if (wasFull) {
-                ShmSignaler::notifyOne(m_ring->notFullSync());
-            }
             return BatchResult::ok(count);
         }
     }
@@ -154,11 +159,8 @@ BatchResult ShmInputChannel::receiveBatch(
         auto waitDuration = std::min(remaining, Timeout(10));
         ShmSignaler::wait(m_ring->notEmptySync(), waitDuration);
 
-        count = m_ring->popBatch(slots, &wasFull);
+        count = tryDequeueBatch();
         if (count > 0) {
-            if (wasFull) {
-                ShmSignaler::notifyOne(m_ring->notFullSync());
-            }
             return BatchResult::ok(count);
         }
     }

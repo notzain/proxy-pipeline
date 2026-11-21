@@ -3,11 +3,14 @@
 #include "IoUringSocketPoller.hpp"
 #include "PosixSocketPoller.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <liburing.h>
+#include <optional>
 #include <sys/socket.h>
 #include <system_error>
+#include <variant>
 
 namespace Common::Net {
 
@@ -207,7 +210,103 @@ BatchResult IoUringSocketPoller::receiveBatch(
     Timeout timeout,
     Common::Compat::span<SocketAddress> outSourceAddresses)
 {
-    return ISocketPoller::receiveBatch(socketFd, slots, timeout, outSourceAddresses);
+    if (socketFd < 0) {
+        return BatchResult::err({ 0, ReceiveClosed { } });
+    }
+    if (slots.empty()) {
+        return BatchResult::err({ 0, ReceiveFailure { std::make_error_code(std::errc::invalid_argument) } });
+    }
+    for (auto& slot : slots) {
+        slot.size = 0;
+        slot.truncated = false;
+    }
+
+    constexpr std::size_t kernelBatchMax = 32;
+    const std::size_t batchTarget = std::min(slots.size(), kernelBatchMax);
+    struct mmsghdr msgvec[kernelBatchMax] { };
+    struct iovec iov[kernelBatchMax] { };
+    sockaddr_storage addrs[kernelBatchMax] { };
+
+    auto drainRecvmmsg = [&](std::size_t startIdx) -> std::optional<BatchResult> {
+        const std::size_t countToRead = std::min(slots.size() - startIdx, kernelBatchMax);
+        if (countToRead == 0) {
+            return BatchResult::ok(startIdx);
+        }
+        for (std::size_t i = 0; i < countToRead; ++i) {
+            const std::size_t slotIdx = startIdx + i;
+            iov[i].iov_base = slots[slotIdx].buffer.data();
+            iov[i].iov_len = slots[slotIdx].buffer.size();
+            msgvec[i] = mmsghdr { };
+            msgvec[i].msg_hdr.msg_iov = &iov[i];
+            msgvec[i].msg_hdr.msg_iovlen = 1;
+            if (slotIdx < outSourceAddresses.size()) {
+                msgvec[i].msg_hdr.msg_name = &addrs[i];
+                msgvec[i].msg_hdr.msg_namelen = sizeof(addrs[i]);
+            }
+        }
+
+        const int received = ::recvmmsg(
+            socketFd,
+            msgvec,
+            static_cast<unsigned int>(countToRead),
+            MSG_DONTWAIT,
+            nullptr);
+        if (received > 0) {
+            bool batchTruncated = false;
+            for (int i = 0; i < received; ++i) {
+                const std::size_t slotIdx = startIdx + static_cast<std::size_t>(i);
+                const bool slotTruncated = (msgvec[i].msg_hdr.msg_flags & MSG_TRUNC) != 0
+                    || msgvec[i].msg_len > iov[i].iov_len;
+                slots[slotIdx].size = slotTruncated ? 0 : msgvec[i].msg_len;
+                slots[slotIdx].truncated = slotTruncated;
+                batchTruncated = batchTruncated || slotTruncated;
+                if (slotIdx < outSourceAddresses.size()) {
+                    outSourceAddresses[slotIdx].setFromNative(&addrs[i], msgvec[i].msg_hdr.msg_namelen);
+                }
+            }
+            const std::size_t totalReceived = startIdx + static_cast<std::size_t>(received);
+            if (batchTruncated) {
+                return BatchResult::err(
+                    { totalReceived, ReceiveFailure { std::make_error_code(std::errc::message_size) } });
+            }
+            return BatchResult::ok(totalReceived);
+        }
+        if (received < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+            if (errno == EBADF || errno == ENOTSOCK) {
+                return BatchResult::err({ startIdx, ReceiveClosed { } });
+            }
+            return BatchResult::err({ startIdx, ReceiveFailure { std::error_code(errno, std::generic_category()) } });
+        }
+        return std::nullopt;
+    };
+
+    // 1. Speculative non-blocking recvmmsg fast path
+    if (auto fastResult = drainRecvmmsg(0)) {
+        return *fastResult;
+    }
+    if (timeout.count() <= 0) {
+        return BatchResult::err({ 0, ReceiveTimeout { } });
+    }
+
+    // 2. Wait for the first packet via io_uring receive()
+    SocketAddress* firstAddr = (!outSourceAddresses.empty()) ? &outSourceAddresses[0] : nullptr;
+    BytesResult firstResult = receive(socketFd, slots[0].buffer, timeout, firstAddr);
+    if (!firstResult.isOk()) {
+        const auto* failure = std::get_if<ReceiveFailure>(&firstResult.unwrapErr());
+        slots[0].truncated = failure && failure->code == std::make_error_code(std::errc::message_size);
+        return BatchResult::err({ 0, firstResult.unwrapErr() });
+    }
+    slots[0].size = firstResult.unwrap();
+    slots[0].truncated = false;
+    if (batchTarget <= 1) {
+        return BatchResult::ok(1);
+    }
+
+    // 3. Drain any subsequent packets that arrived in the meantime with a single recvmmsg(MSG_DONTWAIT)
+    if (auto followUp = drainRecvmmsg(1)) {
+        return *followUp;
+    }
+    return BatchResult::ok(1);
 }
 
 } // namespace Common::Net

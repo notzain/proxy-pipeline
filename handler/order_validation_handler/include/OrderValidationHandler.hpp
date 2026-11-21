@@ -23,16 +23,6 @@ public:
 
     ~OrderValidationHandler() override;
 
-    void setOutputChannel(Common::Memory::ObserverPtr<::Backend::IOutputChannel> outChannel) noexcept
-    {
-        m_cachedOutputChannel = outChannel;
-    }
-
-    /**
-     * @brief Handler configuration hook.
-     */
-    bool onConfigure(const Core::Config::Configuration& config) override;
-
     /**
      * @brief Ingress callback for incoming messages.
      * Deserializes buffer to Order model, validates criteria, and forwards valid messages.
@@ -182,17 +172,13 @@ public:
 #if defined(PROXY_HAS_PUGIXML) && PROXY_HAS_PUGIXML
     /**
      * @brief Fast ingress message processing (Option 4 optimization).
-     * Integrates direct in-place DOM parsing (Option 3), bitmap table validation (Option 2),
-     * and cached output channel lookup to bypass map lookup and lock contention.
+     * Integrates direct in-place DOM parsing (Option 3) and bitmap table validation (Option 2).
      *
      * @param channelName Name of the channel that received the message.
      * @param buffer Mutable byte buffer of the message payload for in-place parsing.
      */
     void onMessageReceivedFast(std::string_view channelName, Common::Compat::span<std::byte> buffer);
 #endif
-
-private:
-    Common::Memory::ObserverPtr<::Backend::IOutputChannel> m_cachedOutputChannel;
 };
 
 } // namespace Proxy::Handler

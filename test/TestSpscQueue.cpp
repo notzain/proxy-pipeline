@@ -320,3 +320,29 @@ TEST_CASE("Core::Threading::MessageTask caches and reconstructs pre-parsed Messa
     std::string movedBody(reinterpret_cast<const char*>(movedCached->payload().data()), movedCached->payload().size());
     CHECK(movedBody == body);
 }
+
+TEST_CASE("Common::Queue::SpscQueue single-producer lockless pushBatch and MessageTask inline name storage", "[spsc][task]")
+{
+    Common::Queue::SpscQueue<Core::Threading::MessageTask, 8> q;
+    const std::string longChannelName = "very_long_channel_name_exceeding_15_byte_sso_limit";
+    const std::string payload = "lockless-spsc-payload";
+
+    REQUIRE(q.tryPushBatchSingleProducer(2, [&](Core::Threading::MessageTask& slot, std::size_t idx) {
+        std::string msg = payload + std::to_string(idx);
+        slot.assign(
+            longChannelName,
+            Common::Compat::span<const std::byte>(reinterpret_cast<const std::byte*>(msg.data()), msg.size()));
+    }));
+
+    std::size_t count = 0;
+    q.drainContiguous(8, [&](Common::Compat::span<const Core::Threading::MessageTask> tasks) {
+        REQUIRE(tasks.size() == 2);
+        for (std::size_t i = 0; i < tasks.size(); ++i) {
+            CHECK(tasks[i].channelName() == longChannelName);
+            std::string got(reinterpret_cast<const char*>(tasks[i].payload().data()), tasks[i].payload().size());
+            CHECK(got == payload + std::to_string(i));
+            ++count;
+        }
+    });
+    CHECK(count == 2);
+}

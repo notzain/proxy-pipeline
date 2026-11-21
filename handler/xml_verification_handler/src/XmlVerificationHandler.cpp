@@ -198,13 +198,9 @@ bool XmlVerificationHandler::validate(Common::Compat::span<const std::byte> xmlD
 Backend::MessageResult XmlVerificationHandler::onMessageReceived(std::string_view channelName, const Backend::MessageView& message)
 {
     if (validate(message.payload())) {
-        const auto outputChannelName = outputChannel().name();
         PROXY_LOG_DEBUG("Message from '{}' ({} bytes payload) verified against XSD schema. Forwarding to '{}'...",
-            channelName, message.payload().size(), outputChannelName);
-        if (!outputChannel().send(message)) {
-            PROXY_LOG_WARN("Failed to forward validated message to '{}'", outputChannelName);
-        }
-        return Backend::Forwarded { .channel = outputChannelName };
+            channelName, message.payload().size(), outputChannel().name());
+        return forwardTo(outputChannel(), message);
     }
 
     const auto rejected = m_rejectedCount.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -227,7 +223,6 @@ void XmlVerificationHandler::onBatchReceived(
         return;
 
     const auto count = std::min(messages.size(), outResults.size());
-    const auto outputChannelName = outputChannel().name();
     Common::Memory::SmallSpanBuffer<std::uint8_t, 64> validFlags(count);
     auto flagsSpan = validFlags.span(count);
 
@@ -243,13 +238,12 @@ void XmlVerificationHandler::onBatchReceived(
         }
     }
 
-    Common::Memory::SmallSpanBuffer<Backend::MessageView, 64> validMessages(count);
+    Common::Memory::SmallSpanBuffer<std::size_t, 64> validIndices(count);
     std::size_t validCount = 0;
 
     for (std::size_t i = 0; i < count; ++i) {
         if (flagsSpan[i]) {
-            validMessages[validCount++] = messages[i];
-            outResults[i] = Backend::Forwarded { .channel = outputChannelName };
+            validIndices[validCount++] = i;
         } else {
             const auto rejected = m_rejectedCount.fetch_add(1, std::memory_order_relaxed) + 1;
             if (Common::Diagnostics::shouldLogEventCount(rejected)) {
@@ -264,7 +258,7 @@ void XmlVerificationHandler::onBatchReceived(
     }
 
     if (validCount > 0) {
-        outputChannel().sendBatch(validMessages.span(validCount));
+        forwardSelectedBatchTo(outputChannel(), messages, validIndices.span(validCount), outResults);
     }
 }
 

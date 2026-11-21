@@ -22,12 +22,6 @@ namespace Proxy::Handler {
 
 OrderValidationHandler::~OrderValidationHandler() = default;
 
-bool OrderValidationHandler::onConfigure(const Core::Config::Configuration&)
-{
-    m_cachedOutputChannel = &outputChannel();
-    return true;
-}
-
 std::optional<Proxy::Model::Order> OrderValidationHandler::parseOrder(Common::Compat::span<const std::byte> xmlData) const
 {
     if (xmlData.empty()) {
@@ -155,7 +149,7 @@ Backend::MessageResult OrderValidationHandler::onMessageReceived(std::string_vie
         };
     }
 
-    if (!m_cachedOutputChannel) {
+    if (!hasOutputChannel()) {
         PROXY_LOG_WARN("No output channel is available for forwarding");
         return Backend::Dropped {
             .reason = "No output channel available for forwarding",
@@ -163,13 +157,9 @@ Backend::MessageResult OrderValidationHandler::onMessageReceived(std::string_vie
         };
     }
 
-    const auto outputChannelName = m_cachedOutputChannel->name();
     PROXY_LOG_DEBUG("Order validated for customer '{}', item '{}', qty {}. Forwarding to '{}'...",
-        order->customer, order->item, order->quantity, outputChannelName);
-    if (!m_cachedOutputChannel->send(message)) {
-        PROXY_LOG_WARN("Failed to forward validated order to '{}'", outputChannelName);
-    }
-    return Backend::Forwarded { .channel = outputChannelName };
+        order->customer, order->item, order->quantity, outputChannel().name());
+    return forwardTo(outputChannel(), message);
 }
 
 void OrderValidationHandler::onBatchReceived(
@@ -180,7 +170,7 @@ void OrderValidationHandler::onBatchReceived(
     if (messages.empty())
         return;
 
-    Common::Memory::SmallSpanBuffer<Backend::MessageView, 64> validMessages(messages.size());
+    Common::Memory::SmallSpanBuffer<std::size_t, 64> validIndices(messages.size());
     std::size_t validCount = 0;
     const auto count = std::min(messages.size(), outResults.size());
 
@@ -207,9 +197,8 @@ void OrderValidationHandler::onBatchReceived(
             continue;
         }
 
-        if (m_cachedOutputChannel) {
-            validMessages[validCount++] = msg;
-            outResults[i] = Backend::Forwarded { .channel = m_cachedOutputChannel->name() };
+        if (hasOutputChannel()) {
+            validIndices[validCount++] = i;
         } else {
             outResults[i] = Backend::Dropped {
                 .reason = "No output channel available for forwarding",
@@ -218,12 +207,8 @@ void OrderValidationHandler::onBatchReceived(
         }
     }
 
-    if (validCount == 0) {
-        return;
-    }
-
-    if (m_cachedOutputChannel) {
-        m_cachedOutputChannel->sendBatch(validMessages.span(validCount));
+    if (validCount > 0 && hasOutputChannel()) {
+        forwardSelectedBatchTo(outputChannel(), messages, validIndices.span(validCount), outResults);
     }
 }
 
@@ -243,9 +228,9 @@ void OrderValidationHandler::onMessageReceivedFast(std::string_view channelName,
         return;
     }
 
-    if (m_cachedOutputChannel) {
-        if (!m_cachedOutputChannel->send(buffer)) {
-            PROXY_LOG_WARN("Failed to forward validated order to '{}'", m_cachedOutputChannel->name());
+    if (hasOutputChannel()) {
+        if (!outputChannel().send(buffer)) {
+            PROXY_LOG_WARN("Failed to forward validated order to '{}'", outputChannel().name());
         }
     } else {
         PROXY_LOG_WARN("No output channel is available for forwarding");

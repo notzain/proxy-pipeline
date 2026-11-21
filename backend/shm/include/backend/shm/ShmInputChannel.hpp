@@ -26,6 +26,7 @@ public:
     ShmInputChannel(std::string name, std::string path, std::size_t capacity = 1024);
     ~ShmInputChannel() override;
 
+    [[nodiscard]] bool providesOwnMemory() const noexcept override;
     BytesResult receiveSlot(::Backend::BufferSlot& slot, Timeout timeout) override;
     BatchResult receiveBatch(
         Common::Compat::span<::Backend::BufferSlot> slots,

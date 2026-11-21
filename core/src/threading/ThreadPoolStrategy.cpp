@@ -112,8 +112,11 @@ namespace {
         const std::optional<::Backend::MessageView>& preParsed = std::nullopt)
     {
         if (slot.isLeased()) {
-            // Zero-copy external view (e.g. Vendor): transfer view + lease without touching buffers.
-            task.assignLeased(channelName, slot.filledSpan(), std::move(slot.lease));
+            // Zero-copy external view (e.g. Vendor / SHM): transfer view + lease + format without touching buffers.
+            task.assignLeased(channelName, slot.filledSpan(), std::move(slot.lease), slot.format());
+            if (preParsed.has_value()) {
+                task.setParsedEnvelope(*preParsed);
+            }
             return;
         }
 
@@ -193,6 +196,7 @@ namespace {
         std::string_view channelName;
         ::Backend::IInputChannel& channel;
         std::size_t channelIdx { 0 };
+        bool singleInputChannel { true };
         const std::shared_ptr<Common::Memory::BufferPool>& bufferPool;
         Detail::IngressBatchScratch<16>& scratch;
         Core::Telemetry::Counter& enqueueBlockingFallbackCounter;
@@ -322,9 +326,21 @@ namespace {
                 const auto& preParsed = pktIdx < parsedViews.size() ? parsedViews[pktIdx] : std::nullopt;
                 populateTaskFromSlot(slot, ctx.channelName, batchSlots[pktIdx], ctx.scratch.slice(pktIdx), preParsed);
             };
-            if (!queues[workerIdx]->tryPushBatch(runCount, populateTasks)) {
-                ctx.enqueueBlockingFallbackCounter.increment();
-                queues[workerIdx]->pushBatch(runCount, populateTasks, ctx.stoken);
+            // Each worker owns a dedicated SpscQueue. When the handler has only 1 input channel, this poller
+            // thread is the sole producer for every worker queue (true 1-producer : 1-consumer per queue),
+            // so we can use the lockless single-producer path without acquiring SpscQueue::m_producerMutex.
+            // When the handler has multiple input channels, multiple poller threads can hash flows to the
+            // same worker queue (MPSC), requiring the mutex-serialized pushBatch() path.
+            if (ctx.singleInputChannel) {
+                if (!queues[workerIdx]->tryPushBatchSingleProducer(runCount, populateTasks)) {
+                    ctx.enqueueBlockingFallbackCounter.increment();
+                    queues[workerIdx]->pushBatchSingleProducer(runCount, populateTasks, ctx.stoken);
+                }
+            } else {
+                if (!queues[workerIdx]->tryPushBatch(runCount, populateTasks)) {
+                    ctx.enqueueBlockingFallbackCounter.increment();
+                    queues[workerIdx]->pushBatch(runCount, populateTasks, ctx.stoken);
+                }
             }
 
             runStart = runEnd;
@@ -464,11 +480,12 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
 
     // 2. Launch channel poller threads to enqueue message tasks
     const bool enforceFifo = m_strictFifo;
+    const bool singleInputChannel = (channelCount <= 1);
     std::size_t channelIdx = 0;
-    handler.forEachInputChannel([this, channelTimeout, enforceFifo, &channelIdx, enqueueBlockingFallbackCounter, ingressPauseCounter, ingressResumeCounter](::Backend::IInputChannel& channel) {
+    handler.forEachInputChannel([this, channelTimeout, enforceFifo, singleInputChannel, &channelIdx, enqueueBlockingFallbackCounter, ingressPauseCounter, ingressResumeCounter](::Backend::IInputChannel& channel) {
         auto* channelPtr = &channel;
         const auto currentChannelIdx = channelIdx++;
-        m_channelThreads.emplace_back([this, channelName = channel.name(), channelPtr, currentChannelIdx, channelTimeout, enforceFifo, enqueueBlockingFallbackCounter, ingressPauseCounter, ingressResumeCounter](Common::Compat::stop_token stoken) {
+        m_channelThreads.emplace_back([this, channelName = channel.name(), channelPtr, currentChannelIdx, singleInputChannel, channelTimeout, enforceFifo, enqueueBlockingFallbackCounter, ingressPauseCounter, ingressResumeCounter](Common::Compat::stop_token stoken) {
             Detail::IngressBatchScratch<16> scratch;
 
             while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {
@@ -476,6 +493,7 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
                     channelName,
                     *channelPtr,
                     currentChannelIdx,
+                    singleInputChannel,
                     m_bufferPool,
                     scratch,
                     *enqueueBlockingFallbackCounter,

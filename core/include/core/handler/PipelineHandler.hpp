@@ -26,12 +26,14 @@ public:
     [[nodiscard]] Backend::IOutputChannel& outputChannel() noexcept;
 
     /**
+     * @brief Returns true if an output channel is currently bound.
+     */
+    [[nodiscard]] bool hasOutputChannel() const noexcept;
+
+    /**
      * @brief Manually sets or overrides the output channel (e.g. for testing).
      */
-    void setOutputChannel(Common::Memory::ObserverPtr<Backend::IOutputChannel> channel) noexcept
-    {
-        m_outputChannel = channel;
-    }
+    void setOutputChannel(Common::Memory::ObserverPtr<Backend::IOutputChannel> channel) noexcept;
 
 protected:
     /**

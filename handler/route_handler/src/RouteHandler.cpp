@@ -106,14 +106,12 @@ Backend::MessageResult RouteHandler::onMessageReceived(std::string_view channelN
         }
 
         if (auto target = rule.targetChannel()) {
-            target->send(message);
-            return Backend::Forwarded { .channel = rule.targetChannelName() };
+            return forwardTo(*target, message);
         }
     }
 
     if (m_defaultOutputChannel) {
-        m_defaultOutputChannel->send(message);
-        return Backend::Forwarded { .channel = m_defaultOutputChannel->name() };
+        return forwardTo(*m_defaultOutputChannel, message);
     }
 
     PROXY_LOG_DEBUG("Message from '{}' matched no rule and no default channel configured. Discarding.", channelName);
@@ -132,7 +130,7 @@ void RouteHandler::onBatchReceived(
         return;
     }
 
-    std::unordered_map<Common::Memory::ObserverPtr<::Backend::IOutputChannel>, std::vector<Backend::MessageView>> buckets;
+    std::unordered_map<Common::Memory::ObserverPtr<::Backend::IOutputChannel>, std::vector<std::size_t>> channelMessageIndices;
     const auto count = std::min(messages.size(), outResults.size());
 
     for (std::size_t i = 0; i < count; ++i) {
@@ -155,8 +153,7 @@ void RouteHandler::onBatchReceived(
 
             auto target = rule.targetChannel();
             if (target) {
-                buckets[target].push_back(msg);
-                outResults[i] = Backend::Forwarded { .channel = rule.targetChannelName() };
+                channelMessageIndices[target].push_back(i);
                 handled = true;
                 break;
             }
@@ -167,8 +164,7 @@ void RouteHandler::onBatchReceived(
         }
 
         if (m_defaultOutputChannel) {
-            buckets[m_defaultOutputChannel].push_back(msg);
-            outResults[i] = Backend::Forwarded { .channel = m_defaultOutputChannel->name() };
+            channelMessageIndices[m_defaultOutputChannel].push_back(i);
         } else {
             PROXY_LOG_DEBUG("Message from '{}' matched no rule and no default channel configured. Discarding.", channelName);
             outResults[i] = Backend::Dropped {
@@ -178,10 +174,9 @@ void RouteHandler::onBatchReceived(
         }
     }
 
-    for (auto& [chan, viewVec] : buckets) {
-        if (chan && !viewVec.empty()) {
-            Common::Compat::span<const Backend::MessageView> batchSpan(viewVec.data(), viewVec.size());
-            chan->sendBatch(batchSpan);
+    for (auto& [chan, selectedIndices] : channelMessageIndices) {
+        if (chan && !selectedIndices.empty()) {
+            forwardSelectedBatchTo(*chan, messages, selectedIndices, outResults);
         }
     }
 }

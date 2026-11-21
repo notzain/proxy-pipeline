@@ -181,6 +181,41 @@ public:
 
 protected:
     /**
+     * @brief Transmits @p message through @p channel and returns the corresponding MessageResult.
+     *
+     * Eliminates manual error-checking boilerplate in handler callbacks: returns
+     * `Backend::Forwarded { .channel = channel.name() }` when `channel.send(message)` succeeds,
+     * or `Backend::Dropped { .reason = "Egress output channel send failure", .errorCode = 503 }`
+     * when the send fails.
+     */
+    [[nodiscard]] static ::Backend::MessageResult forwardTo(
+        ::Backend::IOutputChannel& channel,
+        const ::Backend::MessageView& message);
+
+    /**
+     * @brief Transmits a subset of batch messages (identified by @p batchIndices into @p messages)
+     *        through @p channel via vectorized `sendBatch()` and populates @p outResults for each index.
+     *
+     * Messages accepted by `sendBatch()` are marked `Backend::Forwarded { .channel = channel.name() }`;
+     * any trailing messages not sent due to backpressure or transport failure are marked
+     * `Backend::Dropped { .reason = "Egress output channel send failure", .errorCode = 503 }`.
+     */
+    static void forwardSelectedBatchTo(
+        ::Backend::IOutputChannel& channel,
+        Common::Compat::span<const ::Backend::MessageView> messages,
+        Common::Compat::span<const std::size_t> selectedIndices,
+        Common::Compat::span<::Backend::MessageResult> outResults);
+
+    /**
+     * @brief Transmits an entire batch of @p messages through @p channel via vectorized `sendBatch()`
+     *        and populates @p outResults (`Forwarded` for sent items, `Dropped(503)` for any unsent tail).
+     */
+    static void forwardBatchTo(
+        ::Backend::IOutputChannel& channel,
+        Common::Compat::span<const ::Backend::MessageView> messages,
+        Common::Compat::span<::Backend::MessageResult> outResults);
+
+    /**
      * @brief Channel binding hook invoked during configure().
      *
      * Topological base classes (PipelineHandler, SinkHandler, etc.) override this to

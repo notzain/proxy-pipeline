@@ -24,6 +24,7 @@ namespace Core::Threading {
 class MessageTask {
 public:
     static constexpr std::size_t SmallBufferSize = 256;
+    static constexpr std::size_t InlineNameCapacity = 64;
 
     MessageTask() = default;
 
@@ -38,11 +39,15 @@ public:
     void assignSlice(std::string_view name, Common::Memory::BufferSlice slice, std::size_t size);
 
     /**
-     * @brief Assigns a leased raw payload: an externally owned read-only view together with the Lease owning it.
+     * @brief Assigns a leased payload: an externally owned read-only view together with the Lease owning it.
      *
      * Binding both in one call guarantees the view can never outlive (or be detached from) its owner.
      */
-    void assignLeased(std::string_view name, Common::Compat::span<const std::byte> view, Backend::Lease owner) noexcept;
+    void assignLeased(
+        std::string_view name,
+        Common::Compat::span<const std::byte> view,
+        Backend::Lease owner,
+        Backend::PayloadFormat format = Backend::PayloadFormat::Raw) noexcept;
 
     /**
      * @brief Constructs task with channel name and payload.
@@ -67,7 +72,7 @@ public:
     [[nodiscard]] Common::Compat::span<const std::byte> payload() const noexcept;
 
     /**
-     * @brief Returns how payload() must be interpreted (`Raw` for leased views, `Enveloped` otherwise).
+     * @brief Returns how payload() must be interpreted (`Raw` or `Enveloped`).
      */
     [[nodiscard]] Backend::PayloadFormat format() const noexcept;
 
@@ -96,12 +101,16 @@ public:
     [[nodiscard]] Backend::Lease& lease() const noexcept;
 
 private:
-    std::string m_channelName;
+    void setChannelName(std::string_view name) noexcept;
+
+    std::array<char, InlineNameCapacity> m_inlineName { };
+    std::uint8_t m_inlineNameLen { 0 };
     std::array<std::byte, SmallBufferSize> m_inlineBuffer;
     std::size_t m_inlineSize { 0 };
     Common::Memory::DynamicBuffer m_spillBuffer;
     Common::Compat::span<const std::byte> m_leasedView { };
     bool m_leased { false };
+    Backend::PayloadFormat m_leasedFormat { Backend::PayloadFormat::Raw };
     bool m_hasParsedEnvelope { false };
     std::uint8_t m_parsedVersion { Backend::EnvelopeVersion };
     Backend::ProtocolId m_parsedProtocol { Backend::RawProtocol };

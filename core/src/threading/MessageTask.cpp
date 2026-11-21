@@ -1,18 +1,31 @@
 #include "core/threading/MessageTask.hpp"
+#include <algorithm>
 #include <cstring>
 #include <utility>
 #include <vector>
 
 namespace Core::Threading {
 
+void MessageTask::setChannelName(std::string_view name) noexcept
+{
+    if (channelName() == name) {
+        return;
+    }
+    const std::size_t copyLen = std::min(name.size(), InlineNameCapacity - 1);
+    if (copyLen > 0) {
+        std::memcpy(m_inlineName.data(), name.data(), copyLen);
+    }
+    m_inlineName[copyLen] = '\0';
+    m_inlineNameLen = static_cast<std::uint8_t>(copyLen);
+}
+
 void MessageTask::assign(std::string_view name, Common::Compat::span<const std::byte> data)
 {
-    if (m_channelName != name) {
-        m_channelName = name;
-    }
+    setChannelName(name);
     m_spillBuffer = std::monostate { };
     m_leasedView = { };
     m_leased = false;
+    m_leasedFormat = Backend::PayloadFormat::Raw;
     m_hasParsedEnvelope = false;
     if (data.size() <= SmallBufferSize) {
         m_inlineSize = data.size();
@@ -25,33 +38,35 @@ void MessageTask::assign(std::string_view name, Common::Compat::span<const std::
 
 void MessageTask::assignSlice(std::string_view name, Common::Memory::BufferSlice slice, std::size_t size)
 {
-    if (m_channelName != name) {
-        m_channelName = name;
-    }
+    setChannelName(name);
     m_inlineSize = 0;
     m_leasedView = { };
     m_leased = false;
+    m_leasedFormat = Backend::PayloadFormat::Raw;
     m_hasParsedEnvelope = false;
     slice.resize(size);
     m_spillBuffer = std::move(slice);
 }
 
-void MessageTask::assignLeased(std::string_view name, Common::Compat::span<const std::byte> view, Backend::Lease owner) noexcept
+void MessageTask::assignLeased(
+    std::string_view name,
+    Common::Compat::span<const std::byte> view,
+    Backend::Lease owner,
+    Backend::PayloadFormat format) noexcept
 {
-    if (m_channelName != name) {
-        m_channelName = name;
-    }
+    setChannelName(name);
     m_inlineSize = 0;
     m_spillBuffer = std::monostate { };
     m_lease = std::move(owner);
     m_leasedView = view;
     m_leased = true;
+    m_leasedFormat = format;
     m_hasParsedEnvelope = false;
 }
 
 MessageTask::MessageTask(std::string name, Common::Compat::span<const std::byte> data)
-    : m_channelName(std::move(name))
 {
+    setChannelName(name);
     if (data.size() <= SmallBufferSize) {
         m_inlineSize = data.size();
         std::memcpy(m_inlineBuffer.data(), data.data(), m_inlineSize);
@@ -62,11 +77,12 @@ MessageTask::MessageTask(std::string name, Common::Compat::span<const std::byte>
 }
 
 MessageTask::MessageTask(MessageTask&& other) noexcept
-    : m_channelName(std::move(other.m_channelName))
+    : m_inlineNameLen(other.m_inlineNameLen)
     , m_inlineSize(other.m_inlineSize)
     , m_spillBuffer(std::move(other.m_spillBuffer))
     , m_leasedView(std::exchange(other.m_leasedView, { }))
     , m_leased(std::exchange(other.m_leased, false))
+    , m_leasedFormat(other.m_leasedFormat)
     , m_hasParsedEnvelope(std::exchange(other.m_hasParsedEnvelope, false))
     , m_parsedVersion(other.m_parsedVersion)
     , m_parsedProtocol(other.m_parsedProtocol)
@@ -75,6 +91,10 @@ MessageTask::MessageTask(MessageTask&& other) noexcept
     , m_parsedTimestampNs(other.m_parsedTimestampNs)
     , m_lease(std::move(other.m_lease))
 {
+    if (m_inlineNameLen > 0) {
+        std::memcpy(m_inlineName.data(), other.m_inlineName.data(), m_inlineNameLen);
+        m_inlineName[m_inlineNameLen] = '\0';
+    }
     if (m_inlineSize > 0) {
         std::memcpy(m_inlineBuffer.data(), other.m_inlineBuffer.data(), m_inlineSize);
     }
@@ -83,11 +103,16 @@ MessageTask::MessageTask(MessageTask&& other) noexcept
 MessageTask& MessageTask::operator=(MessageTask&& other) noexcept
 {
     if (this != &other) {
-        m_channelName = std::move(other.m_channelName);
+        m_inlineNameLen = other.m_inlineNameLen;
+        if (m_inlineNameLen > 0) {
+            std::memcpy(m_inlineName.data(), other.m_inlineName.data(), m_inlineNameLen);
+        }
+        m_inlineName[m_inlineNameLen] = '\0';
         m_inlineSize = other.m_inlineSize;
         m_spillBuffer = std::move(other.m_spillBuffer);
         m_leasedView = std::exchange(other.m_leasedView, { });
         m_leased = std::exchange(other.m_leased, false);
+        m_leasedFormat = other.m_leasedFormat;
         m_hasParsedEnvelope = std::exchange(other.m_hasParsedEnvelope, false);
         m_parsedVersion = other.m_parsedVersion;
         m_parsedProtocol = other.m_parsedProtocol;
@@ -104,7 +129,7 @@ MessageTask& MessageTask::operator=(MessageTask&& other) noexcept
 
 std::string_view MessageTask::channelName() const noexcept
 {
-    return m_channelName;
+    return std::string_view(m_inlineName.data(), m_inlineNameLen);
 }
 
 Common::Compat::span<const std::byte> MessageTask::payload() const noexcept
@@ -123,7 +148,7 @@ Common::Compat::span<const std::byte> MessageTask::payload() const noexcept
 
 Backend::PayloadFormat MessageTask::format() const noexcept
 {
-    return m_leased ? Backend::PayloadFormat::Raw : Backend::PayloadFormat::Enveloped;
+    return m_leased ? m_leasedFormat : Backend::PayloadFormat::Enveloped;
 }
 
 void MessageTask::setParsedEnvelope(const Backend::MessageView& parsed) noexcept

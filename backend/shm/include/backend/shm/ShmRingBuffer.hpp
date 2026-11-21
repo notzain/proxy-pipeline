@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/memory/BufferSlot.hpp"
+#include "backend/shm/ShmSlotLease.hpp"
 #include "backend/shm/sync/ShmSignaler.hpp"
 #include "common/compat/Span.hpp"
 #include <atomic>
@@ -8,6 +9,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace Proxy::Backend::Shm {
 
@@ -122,6 +124,26 @@ public:
         bool* wasFull = nullptr);
 
     /**
+     * @brief Zero-copy leased reception exposing the next available message directly inside shared memory.
+     *
+     * Attaches a zero-allocation `SettlementToken` to `slot.lease` that releases the ring slot's sequence
+     * counter upon handler settlement (or destruction). If `slot.buffer` is empty, assigns a zero-copy
+     * leased view pointing directly to `ShmSlot::payload`; otherwise falls back to `popInto(slot.buffer)`.
+     *
+     * @param slot Target buffer slot receiving the leased view and settlement token.
+     * @param wasFull Optional out-parameter set to true if the ring buffer was completely full prior to this pop.
+     * @return Number of bytes in the message, or 0 if queue is empty.
+     */
+    std::size_t popSlot(::Backend::BufferSlot& slot, bool* wasFull = nullptr);
+
+    /**
+     * @brief Vectorized zero-copy leased reception draining up to slots.size() messages directly from shared memory.
+     */
+    std::size_t popBatchLeased(
+        Common::Compat::span<::Backend::BufferSlot> slots,
+        bool* wasFull = nullptr);
+
+    /**
      * @brief Returns current number of unread messages in the ring buffer.
      */
     [[nodiscard]] std::size_t size() const noexcept;
@@ -160,6 +182,7 @@ private:
     ShmHeader* m_header { nullptr };
     ShmSlot* m_slots { nullptr };
     std::size_t m_capacity { 0 };
+    std::vector<ShmSlotLease> m_slotLeases;
     std::atomic<bool> m_corrupted { false };
     std::atomic<uint64_t> m_invalidSlotCount { 0 };
 

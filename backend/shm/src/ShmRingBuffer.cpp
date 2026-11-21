@@ -38,9 +38,13 @@ ShmRingBuffer::ShmRingBuffer(ShmRingBuffer&& other) noexcept
     , m_header(other.m_header)
     , m_slots(other.m_slots)
     , m_capacity(other.m_capacity)
+    , m_slotLeases(std::move(other.m_slotLeases))
     , m_corrupted(other.m_corrupted.load(std::memory_order_relaxed))
     , m_invalidSlotCount(other.m_invalidSlotCount.load(std::memory_order_relaxed))
 {
+    for (auto& lease : m_slotLeases) {
+        lease.ring = this;
+    }
     other.m_fd = -1;
     other.m_mappedMemory = nullptr;
     other.m_mappedSize = 0;
@@ -60,6 +64,10 @@ ShmRingBuffer& ShmRingBuffer::operator=(ShmRingBuffer&& other) noexcept
         m_header = other.m_header;
         m_slots = other.m_slots;
         m_capacity = other.m_capacity;
+        m_slotLeases = std::move(other.m_slotLeases);
+        for (auto& lease : m_slotLeases) {
+            lease.ring = this;
+        }
         m_corrupted.store(other.m_corrupted.load(std::memory_order_relaxed), std::memory_order_relaxed);
         m_invalidSlotCount.store(other.m_invalidSlotCount.load(std::memory_order_relaxed), std::memory_order_relaxed);
 
@@ -204,6 +212,13 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
         PROXY_LOG_ERROR("Shared memory file '{filePath}' has an incompatible header", m_path);
         fileLock.unlock();
         unmapMemory();
+        return;
+    }
+
+    m_slotLeases.resize(capacity);
+    for (std::size_t i = 0; i < capacity; ++i) {
+        m_slotLeases[i].ring = this;
+        m_slotLeases[i].slot = &m_slots[i];
     }
 }
 
@@ -332,11 +347,92 @@ std::size_t ShmRingBuffer::popBatch(
     std::size_t count = 0;
     for (auto& slot : slots) {
         bool slotWasFull = false;
-        const std::size_t n = popInto(slot.buffer, &slotWasFull);
+        const std::size_t n = slot.buffer.empty()
+            ? popSlot(slot, &slotWasFull)
+            : popInto(slot.buffer, &slotWasFull);
         if (n == 0) {
             break;
         }
         slot.size = n;
+        if (count == 0 && wasFull) {
+            *wasFull = slotWasFull;
+        }
+        ++count;
+    }
+    return count;
+}
+
+std::size_t ShmRingBuffer::popSlot(::Backend::BufferSlot& slot, bool* wasFull)
+{
+    if (!slot.buffer.empty()) {
+        const std::size_t n = popInto(slot.buffer, wasFull);
+        slot.size = n;
+        return n;
+    }
+
+    slot.reset();
+    if (!isValid()) {
+        return 0;
+    }
+
+    const uint64_t mask = m_capacity - 1;
+    uint64_t pos = m_header->readIndex.load(std::memory_order_relaxed);
+
+    while (true) {
+        const std::size_t slotIdx = static_cast<std::size_t>(pos & mask);
+        ShmSlot& shmSlot = m_slots[slotIdx];
+        const uint64_t seq = shmSlot.sequence.load(std::memory_order_acquire);
+        const int64_t diff = static_cast<int64_t>(seq) - static_cast<int64_t>(pos + 1);
+
+        if (diff == 0) {
+            if (m_header->readIndex.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed)) {
+                const uint64_t w = m_header->writeIndex.load(std::memory_order_relaxed);
+                const bool slotWasFull = (w - pos >= m_capacity);
+                if (wasFull) {
+                    *wasFull = slotWasFull;
+                }
+                const std::size_t length = shmSlot.length;
+                if (length > MaxPayloadBytes) {
+                    shmSlot.sequence.store(pos + m_capacity, std::memory_order_release);
+                    m_corrupted.store(true, std::memory_order_relaxed);
+                    logInvalidSlot("shared-memory slot length exceeds slot capacity", length, MaxPayloadBytes);
+                    return 0;
+                }
+
+                auto& slotLease = m_slotLeases[slotIdx];
+                slotLease.releaseSequence = pos + m_capacity;
+                slotLease.notifyNotFull = slotWasFull;
+
+                Common::Compat::span<const std::byte> payloadView(
+                    reinterpret_cast<const std::byte*>(shmSlot.payload),
+                    length);
+                ::Backend::SettlementToken token(&slotLease, &ShmSlotLease::settle);
+                slot.assignLeased(payloadView, ::Backend::Lease(std::move(token)), ::Backend::PayloadFormat::Enveloped);
+                return length;
+            }
+        } else if (diff < 0) {
+            return 0;
+        } else {
+            pos = m_header->readIndex.load(std::memory_order_relaxed);
+        }
+    }
+}
+
+std::size_t ShmRingBuffer::popBatchLeased(
+    Common::Compat::span<::Backend::BufferSlot> slots,
+    bool* wasFull)
+{
+    if (!isValid() || slots.empty()) {
+        return 0;
+    }
+
+    std::size_t count = 0;
+    for (auto& slot : slots) {
+        bool slotWasFull = false;
+        const std::size_t n = popSlot(slot, &slotWasFull);
+        if (n == 0) {
+            break;
+        }
         if (count == 0 && wasFull) {
             *wasFull = slotWasFull;
         }

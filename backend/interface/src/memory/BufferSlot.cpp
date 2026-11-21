@@ -15,13 +15,18 @@ void BufferSlot::reset() noexcept
     lease.release();
     m_leasedView = { };
     m_leased = false;
+    m_leasedFormat = PayloadFormat::Raw;
 }
 
-void BufferSlot::assignLeased(Common::Compat::span<const std::byte> view, Lease owner) noexcept
+void BufferSlot::assignLeased(
+    Common::Compat::span<const std::byte> view,
+    Lease owner,
+    PayloadFormat format) noexcept
 {
     lease = std::move(owner);
     m_leasedView = view;
     m_leased = true;
+    m_leasedFormat = format;
     size = view.size();
 }
 
@@ -32,7 +37,7 @@ bool BufferSlot::isLeased() const noexcept
 
 PayloadFormat BufferSlot::format() const noexcept
 {
-    return m_leased ? PayloadFormat::Raw : PayloadFormat::Enveloped;
+    return m_leased ? m_leasedFormat : PayloadFormat::Enveloped;
 }
 
 Common::Compat::span<const std::byte> BufferSlot::filledSpan() const noexcept

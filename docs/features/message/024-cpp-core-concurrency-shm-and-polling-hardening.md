@@ -100,7 +100,10 @@ populateTaskFromSlot(slot, ctx.channelName, batchSlots[pktIdx], ctx.scratch.slic
 - [x] Make `BufferPool::m_nextFree` atomic (`std::vector<std::atomic<std::uint32_t>>`) to eliminate Treiber stack data race.
 - [x] Fix `ShmRingBuffer::mapMemory` to acquire `flock(LOCK_EX)` before checking `st_size == 0` and publish `magic` last after a release fence.
 - [x] Implement default atomic `m_ingressPaused` state in `Backend::IInputChannel` and enforce pause checks across all execution strategies.
-- [x] Implement native batch non-blocking `recvmsg(MSG_DONTWAIT)` draining + `kevent` waiting in `KqueueSocketPoller::receiveBatch`.
-- [x] Cache pre-parsed `MessageView` fields in `MessageTask`, guard `m_channelName` against redundant assignments, and drain in-flight tasks on worker shutdown in `ThreadPoolStrategy`.
-- [x] Add unit tests covering concurrent SHM initialization, base `IInputChannel` pause/resume, and `MessageTask` pre-parsed envelope caching.
+- [x] Implement native batch non-blocking `recvmsg(MSG_DONTWAIT)` draining + `kevent` waiting in `KqueueSocketPoller::receiveBatch` and `recvmmsg(MSG_DONTWAIT)` batch draining in `IoUringSocketPoller::receiveBatch`.
+- [x] Cache pre-parsed `MessageView` fields in `MessageTask`, replace `std::string m_channelName` with fixed inline `std::array<char, 64>` storage, and drain in-flight tasks on worker shutdown in `ThreadPoolStrategy`.
+- [x] Add lockless single-producer `pushBatchSingleProducer` / `tryPushBatchSingleProducer` fast path to `SpscQueue` for single-channel `ThreadPoolStrategy` pollers.
+- [x] Implement zero-copy leased shared-memory reception (`ShmInputChannel::providesOwnMemory() == true`, `ShmRingBuffer::popSlot` + `SettlementToken` releasing slot sequences upon handler settlement).
+- [x] Propagate egress `send()` / `sendBatch()` failures as `Backend::Dropped(503)` across forwarding handlers (`XmlVerificationHandler`, `OrderValidationHandler`, `MergeHandler`, `SplitHandler`, `RouteHandler`) so failed deliveries are never falsely Acked.
+- [x] Add unit tests covering concurrent SHM initialization, zero-copy leased SHM settlement, base `IInputChannel` pause/resume, lockless single-producer `SpscQueue` + inline task channel names, and egress send failure handling.
 - [x] Verify all C++ unit tests pass and format modified files with `clang-format`.

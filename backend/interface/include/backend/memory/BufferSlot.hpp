@@ -39,9 +39,12 @@ struct BufferSlot {
     void reset() noexcept;
 
     /**
-     * @brief Switches the slot to leased mode, exposing @p view (owned by @p owner) as a raw payload.
+     * @brief Switches the slot to leased mode, exposing @p view (owned by @p owner) with the given payload @p format.
      */
-    void assignLeased(Common::Compat::span<const std::byte> view, Lease owner) noexcept;
+    void assignLeased(
+        Common::Compat::span<const std::byte> view,
+        Lease owner,
+        PayloadFormat format = PayloadFormat::Raw) noexcept;
 
     /**
      * @brief Returns true if the slot references leased external memory rather than `buffer`.
@@ -49,7 +52,7 @@ struct BufferSlot {
     [[nodiscard]] bool isLeased() const noexcept;
 
     /**
-     * @brief Returns how the populated bytes must be interpreted (`Raw` when leased, `Enveloped` otherwise).
+     * @brief Returns how the populated bytes must be interpreted (`Raw` or `Enveloped`).
      */
     [[nodiscard]] PayloadFormat format() const noexcept;
 
@@ -61,6 +64,7 @@ struct BufferSlot {
 private:
     Common::Compat::span<const std::byte> m_leasedView { };
     bool m_leased { false };
+    PayloadFormat m_leasedFormat { PayloadFormat::Raw };
 };
 
 } // namespace Backend
