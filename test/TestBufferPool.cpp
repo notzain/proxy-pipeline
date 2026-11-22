@@ -1,34 +1,41 @@
 #include "common/compat/Jthread.hpp"
 #include "common/memory/BufferPool.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <memory>
 #include <thread>
 #include <vector>
 
 TEST_CASE("Common::Memory::BufferPool allocation and release", "[memory]")
 {
-    auto pool = std::make_shared<Common::Memory::BufferPool>(1024, 4);
+    Common::Memory::BufferPool pool(1024, 4);
 
-    CHECK(pool->available() == 4);
+    CHECK(pool.available() == 4);
 
-    auto b1 = pool->acquire();
-    auto b2 = pool->acquire();
-    auto b3 = pool->acquire();
-    auto b4 = pool->acquire();
+    auto b1 = pool.acquireBlock();
+    auto b2 = pool.acquireBlock();
+    auto b3 = pool.acquireBlock();
+    auto b4 = pool.acquireBlock();
 
     REQUIRE(b1.has_value());
     REQUIRE(b2.has_value());
     REQUIRE(b3.has_value());
     REQUIRE(b4.has_value());
 
-    CHECK(pool->available() == 0);
-    CHECK_FALSE(pool->acquire().has_value()); // Exhausted
+    CHECK(pool.available() == 0);
+    CHECK_FALSE(pool.acquireBlock().has_value()); // Exhausted
 
-    b1.reset();
-    CHECK(pool->available() == 1);
+    pool.release(b1->blockIndex);
+    CHECK(pool.available() == 1);
 
-    auto b5 = pool->acquire();
+    auto b5 = pool.acquireBlock();
     REQUIRE(b5.has_value());
-    CHECK(pool->available() == 0);
+    CHECK(pool.available() == 0);
+
+    pool.release(b2->blockIndex);
+    pool.release(b3->blockIndex);
+    pool.release(b4->blockIndex);
+    pool.release(b5->blockIndex);
+    CHECK(pool.available() == 4);
 }
 
 TEST_CASE("Common::Memory::BufferPool multi-threaded concurrent churn", "[memory]")
@@ -41,9 +48,10 @@ TEST_CASE("Common::Memory::BufferPool multi-threaded concurrent churn", "[memory
     for (std::size_t t = 0; t < Threads; ++t) {
         workers.emplace_back([pool]() {
             for (std::size_t i = 0; i < Iterations; ++i) {
-                auto slice = pool->acquire();
-                if (slice) {
-                    slice->span()[0] = static_cast<std::byte>(i & 0xFF);
+                auto block = pool->acquireBlock();
+                if (block) {
+                    block->writable[0] = static_cast<std::byte>(i & 0xFF);
+                    pool->release(block->blockIndex);
                 } else {
                     std::this_thread::yield();
                 }

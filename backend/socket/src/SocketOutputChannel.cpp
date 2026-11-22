@@ -1,12 +1,12 @@
 #include "backend/socket/SocketOutputChannel.hpp"
 #include "common/diagnostics/RateLimitedLogging.hpp"
+#include "common/net/DatagramSender.hpp"
 #include "log/Log.hpp"
 #include <arpa/inet.h>
 #include <cerrno>
 #include <cstring>
 #include <netinet/in.h>
 #include <sys/socket.h>
-#include <thread>
 #include <unistd.h>
 #include <utility>
 
@@ -74,96 +74,13 @@ bool SocketOutputChannel::send(Common::Compat::span<const std::byte> message)
         }
     }
 
-    ssize_t sent = -1;
-    if (m_connected.load(std::memory_order_relaxed)) {
-        sent = ::send(
-            m_socketFd,
-            reinterpret_cast<const char*>(message.data()),
-            message.size(),
-            0);
-
-        // If an ICMP Port Unreachable or route invalidation occurred, refresh connection
-        if (sent < 0 && (errno == ECONNREFUSED || errno == ENETUNREACH || errno == ENETDOWN)) {
-            if (::connect(m_socketFd, reinterpret_cast<const sockaddr*>(&m_destAddr), sizeof(m_destAddr)) == 0) {
-                sent = ::send(
-                    m_socketFd,
-                    reinterpret_cast<const char*>(message.data()),
-                    message.size(),
-                    0);
-            }
-        }
-    } else {
-        // Attempt lazy connect
-        int connRes = ::connect(m_socketFd, reinterpret_cast<const sockaddr*>(&m_destAddr), sizeof(m_destAddr));
-        if (connRes == 0 || errno == EISCONN) {
-            m_connected.store(true, std::memory_order_relaxed);
-            sent = ::send(
-                m_socketFd,
-                reinterpret_cast<const char*>(message.data()),
-                message.size(),
-                0);
-        } else {
-            sent = ::sendto(
-                m_socketFd,
-                reinterpret_cast<const char*>(message.data()),
-                message.size(),
-                0,
-                reinterpret_cast<const sockaddr*>(&m_destAddr),
-                sizeof(m_destAddr));
-            if (sent < 0 && errno == EISCONN) {
-                m_connected.store(true, std::memory_order_relaxed);
-                sent = ::send(
-                    m_socketFd,
-                    reinterpret_cast<const char*>(message.data()),
-                    message.size(),
-                    0);
-            }
-        }
-    }
-
-    if (sent < 0 && (errno == ENOBUFS || errno == EAGAIN)) {
-        // Socket buffer full under heavy burst; give receiver thread a chance to drain
-        for (int retry = 0; retry < 50 && sent < 0; ++retry) {
-            if (retry < 10) {
-                std::this_thread::yield();
-            } else {
-                std::this_thread::sleep_for(std::chrono::microseconds(20));
-            }
-            if (m_connected.load(std::memory_order_relaxed)) {
-                sent = ::send(
-                    m_socketFd,
-                    reinterpret_cast<const char*>(message.data()),
-                    message.size(),
-                    0);
-            } else {
-                sent = ::sendto(
-                    m_socketFd,
-                    reinterpret_cast<const char*>(message.data()),
-                    message.size(),
-                    0,
-                    reinterpret_cast<const sockaddr*>(&m_destAddr),
-                    sizeof(m_destAddr));
-            }
-        }
-    } else if (sent < 0 && errno == EDESTADDRREQ) {
-        if (::connect(m_socketFd, reinterpret_cast<const sockaddr*>(&m_destAddr), sizeof(m_destAddr)) == 0) {
-            m_connected.store(true, std::memory_order_relaxed);
-            sent = ::send(
-                m_socketFd,
-                reinterpret_cast<const char*>(message.data()),
-                message.size(),
-                0);
-        } else {
-            m_connected.store(false, std::memory_order_relaxed);
-            sent = ::sendto(
-                m_socketFd,
-                reinterpret_cast<const char*>(message.data()),
-                message.size(),
-                0,
-                reinterpret_cast<const sockaddr*>(&m_destAddr),
-                sizeof(m_destAddr));
-        }
-    }
+    const ssize_t sent = Common::Net::sendConnectedDatagram(
+        m_socketFd,
+        m_connected,
+        reinterpret_cast<const sockaddr*>(&m_destAddr),
+        sizeof(m_destAddr),
+        message,
+        true);
 
     if (sent < 0) {
         const auto count = m_sendFailureCount.fetch_add(1, std::memory_order_relaxed) + 1;

@@ -1,4 +1,5 @@
 #include "backend/channel/IOutputChannel.hpp"
+#include "backend/message/EnvelopeEncoder.hpp"
 #include "backend/message/EnvelopeHeader.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/memory/SmallSpanBuffer.hpp"
@@ -22,7 +23,7 @@ namespace {
         constexpr std::size_t StackBufferBytes = 4096;
         if (totalSize <= StackBufferBytes) {
             std::array<std::byte, StackBufferBytes> stackBuf;
-            const std::size_t written = MessageView::packInto(
+            const std::size_t written = EnvelopeEncoder::packInto(
                 Common::Compat::span<std::byte>(stackBuf.data(), totalSize),
                 message.protocol(),
                 message.metadata(),
@@ -34,7 +35,7 @@ namespace {
             return dispatchFn(Common::Compat::span<const std::byte>(stackBuf.data(), written));
         }
 
-        const auto packed = MessageView::pack(
+        const auto packed = EnvelopeEncoder::pack(
             message.protocol(),
             message.metadata(),
             message.payload(),

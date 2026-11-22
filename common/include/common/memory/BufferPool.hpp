@@ -1,10 +1,9 @@
 #pragma once
 
-#include "common/memory/BufferSlice.hpp"
+#include "common/compat/Span.hpp"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <vector>
 
@@ -14,11 +13,11 @@ namespace Common::Memory {
  * @brief High-performance lock-free fixed-block memory slab pool.
  *
  * Pre-allocates a contiguous pool of blocks (e.g. 64 KB per block).
- * Acquiring and releasing slices are lock-free via a 64-bit tagged Treiber free-list
+ * Acquiring and releasing blocks are lock-free via a 64-bit tagged Treiber free-list
  * (32-bit ABA tag + 32-bit next-index), completely eliminating spinlock contention
  * across concurrent poller and worker threads.
  */
-class BufferPool : public std::enable_shared_from_this<BufferPool> {
+class BufferPool {
 public:
     static constexpr std::size_t DefaultBlockSize = 65536;
     static constexpr std::size_t DefaultBlockCount = 4096;
@@ -40,17 +39,12 @@ public:
     BufferPool& operator=(BufferPool&&) = delete;
 
     /**
-     * @brief Acquires a slice from the pool. Returns std::nullopt if the pool is exhausted.
-     */
-    [[nodiscard]] std::optional<BufferSlice> acquire();
-
-    /**
      * @brief Acquires a raw block and its pool index (zero shared_ptr refcount overhead).
      */
     [[nodiscard]] std::optional<ClaimedBlock> acquireBlock() noexcept;
 
     /**
-     * @brief Releases a block back to the pool. Called automatically by BufferSlice or PooledFrameBacking.
+     * @brief Releases a block back to the pool. Called automatically by PooledFrameBacking.
      */
     void release(std::size_t blockIndex) noexcept;
 

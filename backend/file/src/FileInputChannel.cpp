@@ -23,6 +23,60 @@ FileInputChannel::FileInputChannel(
     PROXY_LOG_INFO("Watching directory: '{directory}'", m_watchDir.string());
 }
 
+namespace {
+
+    bool readAndRemoveFile(
+        const std::filesystem::path& filePath,
+        Common::Compat::span<std::byte> destination,
+        std::size_t& outBytesRead,
+        std::error_code& outError)
+    {
+        std::ifstream file(filePath, std::ios::binary | std::ios::ate);
+        if (!file.is_open()) {
+            outError = std::make_error_code(std::errc::io_error);
+            return false;
+        }
+
+        const auto fileSize = file.tellg();
+        if (fileSize < 0) {
+            outError = std::make_error_code(std::errc::io_error);
+            return false;
+        }
+
+        const auto maxBytes = std::min(destination.size(), ::Backend::MaxEnvelopeFrameBytes);
+        if (fileSize > static_cast<std::streamoff>(maxBytes)) {
+            file.close();
+            std::error_code removeError;
+            std::filesystem::remove(filePath, removeError);
+            if (removeError) {
+                PROXY_LOG_ERROR("Could not remove oversized input file '{filePath}': {errorMessage}",
+                    filePath.string(), removeError.message());
+            }
+            outError = std::make_error_code(std::errc::message_size);
+            return false;
+        }
+
+        outBytesRead = static_cast<std::size_t>(fileSize);
+        file.seekg(0, std::ios::beg);
+        file.read(reinterpret_cast<char*>(destination.data()), static_cast<std::streamsize>(outBytesRead));
+        if (!file && outBytesRead != 0) {
+            outError = std::make_error_code(std::errc::io_error);
+            return false;
+        }
+        file.close();
+
+        std::error_code rmEc;
+        std::filesystem::remove(filePath, rmEc);
+        if (rmEc) {
+            PROXY_LOG_WARN("Could not delete processed file '{filePath}': {errorMessage}", filePath.string(), rmEc.message());
+        } else {
+            PROXY_LOG_DEBUG("Read and deleted processed file '{filePath}'", filePath.string());
+        }
+        return true;
+    }
+
+} // namespace
+
 FileInputChannel::BatchResult FileInputChannel::receiveBatch(
     Common::Compat::span<::Backend::IngressFrame> frames,
     Timeout timeout)
@@ -39,6 +93,11 @@ FileInputChannel::BatchResult FileInputChannel::receiveBatch(
         return BatchResult::err({ 0, Common::Net::ReceiveTimeout { } });
     }
 
+    const auto failBatch = [&](std::size_t received, std::error_code ec) {
+        m_poolWindow.consumeFirst(received);
+        return BatchResult::err({ received, Common::Net::ReceiveFailure { ec } });
+    };
+
     const auto startTime = std::chrono::steady_clock::now();
     std::size_t received = 0;
 
@@ -46,72 +105,31 @@ FileInputChannel::BatchResult FileInputChannel::receiveBatch(
         std::error_code ec;
         std::filesystem::directory_iterator entry(m_watchDir, ec);
         if (ec) {
-            m_poolWindow.consumeFirst(received);
-            return BatchResult::err({ received, Common::Net::ReceiveFailure { ec } });
+            return failBatch(received, ec);
         }
+
         const std::filesystem::directory_iterator end;
         for (; entry != end && received < batchSize; entry.increment(ec)) {
             if (ec) {
-                m_poolWindow.consumeFirst(received);
-                return BatchResult::err({ received, Common::Net::ReceiveFailure { ec } });
+                return failBatch(received, ec);
             }
             if (!entry->is_regular_file(ec)) {
                 if (ec) {
-                    m_poolWindow.consumeFirst(received);
-                    return BatchResult::err({ received, Common::Net::ReceiveFailure { ec } });
+                    return failBatch(received, ec);
                 }
                 continue;
             }
 
-            auto& staged = m_poolWindow[received];
-            const auto destination = staged.writable;
-            auto filePath = entry->path();
-            std::ifstream file(filePath, std::ios::binary | std::ios::ate);
-            if (!file.is_open()) {
-                m_poolWindow.consumeFirst(received);
-                return BatchResult::err({ received, Common::Net::ReceiveFailure { std::make_error_code(std::errc::io_error) } });
-            }
-            const auto fileSize = file.tellg();
-            if (fileSize < 0) {
-                m_poolWindow.consumeFirst(received);
-                return BatchResult::err({ received, Common::Net::ReceiveFailure { std::make_error_code(std::errc::io_error) } });
-            }
-            const auto maxBytes = std::min(destination.size(), ::Backend::MaxEnvelopeFrameBytes);
-            if (fileSize > static_cast<std::streamoff>(maxBytes)) {
-                file.close();
-                std::error_code removeError;
-                std::filesystem::remove(filePath, removeError);
-                if (removeError) {
-                    PROXY_LOG_ERROR("Could not remove oversized input file '{filePath}': {errorMessage}",
-                        filePath.string(), removeError.message());
-                }
-                m_poolWindow.consumeFirst(received);
-                return BatchResult::err({ received, Common::Net::ReceiveFailure { std::make_error_code(std::errc::message_size) } });
-            }
-
-            const auto bytesToRead = static_cast<std::size_t>(fileSize);
-            file.seekg(0, std::ios::beg);
-            file.read(reinterpret_cast<char*>(destination.data()), static_cast<std::streamsize>(bytesToRead));
-            if (!file && bytesToRead != 0) {
-                m_poolWindow.consumeFirst(received);
-                return BatchResult::err({ received, Common::Net::ReceiveFailure { std::make_error_code(std::errc::io_error) } });
-            }
-            file.close();
-
-            std::error_code rmEc;
-            std::filesystem::remove(filePath, rmEc);
-            if (rmEc) {
-                PROXY_LOG_WARN("Could not delete processed file '{filePath}': {errorMessage}", filePath.string(), rmEc.message());
-            } else {
-                PROXY_LOG_DEBUG("Read and deleted processed file '{filePath}'", filePath.string());
+            std::size_t bytesToRead = 0;
+            if (!readAndRemoveFile(entry->path(), m_poolWindow[received].writable, bytesToRead, ec)) {
+                return failBatch(received, ec);
             }
 
             m_poolWindow.assignFrame(received, frames[received], bytesToRead, ::Backend::PayloadFormat::Enveloped);
             ++received;
         }
         if (ec) {
-            m_poolWindow.consumeFirst(received);
-            return BatchResult::err({ received, Common::Net::ReceiveFailure { ec } });
+            return failBatch(received, ec);
         }
 
         if (received > 0) {

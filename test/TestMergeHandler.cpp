@@ -2,6 +2,7 @@
 #include "backend/IBackend.hpp"
 #include "backend/channel/IInputChannel.hpp"
 #include "backend/channel/IOutputChannel.hpp"
+#include "backend/message/EnvelopeEncoder.hpp"
 #include "backend/message/MessageView.hpp"
 #include "core/config/Configuration.hpp"
 #include "core/simulation/SimulationBackend.hpp"
@@ -73,7 +74,7 @@ TEST_CASE("MergeHandler configuration requires array of strings", "[handler][mer
         REQUIRE(merger.configure(*config));
 
         const std::string payload = "test_msg";
-        auto frame = Backend::MessageView::packRaw(
+        auto frame = Backend::EnvelopeEncoder::packRaw(
             Common::Compat::span<const std::byte>(reinterpret_cast<const std::byte*>(payload.data()), payload.size()))
                          .value();
         auto view = Backend::MessageView::from(frame);

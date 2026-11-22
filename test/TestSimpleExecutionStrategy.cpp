@@ -2,6 +2,7 @@
 #include "backend/channel/IInputChannel.hpp"
 #include "backend/channel/IOutputChannel.hpp"
 #include "backend/message/MessageResult.hpp"
+#include "backend/message/EnvelopeEncoder.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/compat/Span.hpp"
 #include "common/memory/ByteView.hpp"
@@ -61,7 +62,7 @@ TEST_CASE("SequentialStrategy(1) runs deterministic single-frame message loop", 
     SECTION("Processes standard Proxy envelopes deterministically")
     {
         const std::string testMsg = "Hello Simple Strategy";
-        auto env = Backend::MessageView::packRaw(
+        auto env = Backend::EnvelopeEncoder::packRaw(
             Common::Compat::as_bytes(Common::Compat::span<const char>(testMsg.data(), testMsg.size())))
                        .value();
         rawChannel->pushMessage(Common::Compat::span<const std::byte>(env.data(), env.size()));

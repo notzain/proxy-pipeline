@@ -1,9 +1,9 @@
 #include "ScatterHandler.hpp"
 #include "backend/IBackend.hpp"
-#include "backend/message/InspectionHeader.hpp"
-#include "backend/message/InspectionView.hpp"
 #include "backend/message/MessageView.hpp"
 #include "core/config/Configuration.hpp"
+#include "core/pipeline/InspectionHeader.hpp"
+#include "core/pipeline/InspectionView.hpp"
 #include "log/Log.hpp"
 #include <sstream>
 #include <string>
@@ -56,17 +56,17 @@ Backend::MessageResult ScatterHandler::onMessageReceived(
         channelName, message.payload().size(), static_cast<unsigned>(message.protocol().value()), correlationId, totalSplits);
 
     for (std::uint16_t i = 0; i < totalSplits; ++i) {
-        Backend::InspectionHeader header {
-            .magic = Backend::PipelineInspectionMagic,
+        Core::Pipeline::InspectionHeader header {
+            .magic = Core::Pipeline::PipelineInspectionMagic,
             .correlationId = correlationId,
             .totalSplits = totalSplits,
             .splitIndex = i,
-            .verdict = Backend::InspectionVerdict::Pending,
+            .verdict = Core::Pipeline::InspectionVerdict::Pending,
             .errorCode = 0,
             .originalMetadataLength = static_cast<std::uint16_t>(message.metadata().size())
         };
 
-        const auto packedEnvelope = Backend::InspectionView::pack(message, header);
+        const auto packedEnvelope = Core::Pipeline::InspectionView::pack(message, header);
         if (!packedEnvelope) {
             PROXY_LOG_ERROR("Could not serialize inspection envelope for branch {}", i);
             return Backend::Dropped { .reason = "Inspection envelope exceeds envelope size limit", .errorCode = 413 };

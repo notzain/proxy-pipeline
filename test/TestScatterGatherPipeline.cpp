@@ -2,11 +2,12 @@
 #include "ScatterHandler.hpp"
 #include "backend/IBackend.hpp"
 #include "backend/channel/IOutputChannel.hpp"
-#include "backend/message/InspectionHeader.hpp"
-#include "backend/message/InspectionView.hpp"
+#include "backend/message/EnvelopeEncoder.hpp"
 #include "backend/message/MessageView.hpp"
 #include "core/config/Configuration.hpp"
 #include "core/net/UdpMetadata.hpp"
+#include "core/pipeline/InspectionHeader.hpp"
+#include "core/pipeline/InspectionView.hpp"
 #include "core/simulation/SimulationBackend.hpp"
 #include <arpa/inet.h>
 #include <catch2/catch_test_macros.hpp>
@@ -82,7 +83,7 @@ TEST_CASE("Scatter-Gather Pipeline: Fork-Join Inspection Flow", "[handler][scatt
         udpMeta.addressFamily = 4;
 
         std::string payloadStr = "{\"action\":\"inspect_me\",\"packetId\":42}";
-        auto udpEnvelope = Backend::MessageView::pack(
+        auto udpEnvelope = Backend::EnvelopeEncoder::pack(
             udpMeta,
             Common::Compat::span<const std::byte>(reinterpret_cast<const std::byte*>(payloadStr.data()), payloadStr.size()))
                                .value();
@@ -102,13 +103,13 @@ TEST_CASE("Scatter-Gather Pipeline: Fork-Join Inspection Flow", "[handler][scatt
         // Verify protocol is still untouched IPPROTO_UDP!
         CHECK(view0->protocol().value() == IPPROTO_UDP);
 
-        auto inspView0 = Backend::InspectionView::from(*view0);
+        auto inspView0 = Core::Pipeline::InspectionView::from(*view0);
         REQUIRE(inspView0.has_value());
         auto header0 = inspView0->extractHeader();
         CHECK(header0.correlationId > 0);
         CHECK(header0.totalSplits == 3);
         CHECK(header0.splitIndex == 0);
-        CHECK(header0.verdict == Backend::InspectionVerdict::Pending);
+        CHECK(header0.verdict == Core::Pipeline::InspectionVerdict::Pending);
         CHECK(header0.originalMetadataLength == sizeof(Core::Net::UdpMetadata));
 
         // Verify inspector can access original tunneled UdpMetadata
@@ -121,7 +122,7 @@ TEST_CASE("Scatter-Gather Pipeline: Fork-Join Inspection Flow", "[handler][scatt
 
         auto view2 = Backend::MessageView::from(Common::Compat::span<const std::byte>(rawPtr2->rawEnvelopes[0].data(), rawPtr2->rawEnvelopes[0].size()));
         REQUIRE(view2.has_value());
-        auto inspView2 = Backend::InspectionView::from(*view2);
+        auto inspView2 = Core::Pipeline::InspectionView::from(*view2);
         REQUIRE(inspView2.has_value());
         auto header2 = inspView2->extractHeader();
         CHECK(header2.correlationId == header0.correlationId);
@@ -147,24 +148,24 @@ TEST_CASE("Scatter-Gather Pipeline: Fork-Join Inspection Flow", "[handler][scatt
         origUdp.srcPort = htons(54321);
         origUdp.dstPort = htons(443);
 
-        auto innerEnv = Backend::MessageView::pack(
+        auto innerEnv = Backend::EnvelopeEncoder::pack(
             origUdp,
             payloadSpan)
                             .value();
         auto innerMsg = Backend::MessageView::from(Common::Compat::span<const std::byte>(innerEnv.data(), innerEnv.size()));
         REQUIRE(innerMsg.has_value());
 
-        Backend::InspectionHeader header0 {
-            .magic = Backend::PipelineInspectionMagic,
+        Core::Pipeline::InspectionHeader header0 {
+            .magic = Core::Pipeline::PipelineInspectionMagic,
             .correlationId = 1001,
             .totalSplits = 2,
             .splitIndex = 0,
-            .verdict = Backend::InspectionVerdict::Pass,
+            .verdict = Core::Pipeline::InspectionVerdict::Pass,
             .errorCode = 0,
             .originalMetadataLength = sizeof(origUdp)
         };
 
-        auto env0 = Backend::InspectionView::pack(*innerMsg, header0).value();
+        auto env0 = Core::Pipeline::InspectionView::pack(*innerMsg, header0).value();
         auto msg0 = Backend::MessageView::from(Common::Compat::span<const std::byte>(env0.data(), env0.size()));
         REQUIRE(msg0.has_value());
 
@@ -173,9 +174,9 @@ TEST_CASE("Scatter-Gather Pipeline: Fork-Join Inspection Flow", "[handler][scatt
         CHECK(res0.is<Backend::Consumed>());
         CHECK(egressPtr->rawEnvelopes.empty());
 
-        Backend::InspectionHeader header1 = header0;
+        Core::Pipeline::InspectionHeader header1 = header0;
         header1.splitIndex = 1;
-        auto env1 = Backend::InspectionView::pack(*innerMsg, header1).value();
+        auto env1 = Core::Pipeline::InspectionView::pack(*innerMsg, header1).value();
         auto msg1 = Backend::MessageView::from(Common::Compat::span<const std::byte>(env1.data(), env1.size()));
         REQUIRE(msg1.has_value());
 
@@ -213,17 +214,17 @@ TEST_CASE("Scatter-Gather Pipeline: Fork-Join Inspection Flow", "[handler][scatt
 
         auto rawMsg = Backend::MessageView(payloadSpan);
 
-        Backend::InspectionHeader rejectHeader {
-            .magic = Backend::PipelineInspectionMagic,
+        Core::Pipeline::InspectionHeader rejectHeader {
+            .magic = Core::Pipeline::PipelineInspectionMagic,
             .correlationId = 2002,
             .totalSplits = 2,
             .splitIndex = 0,
-            .verdict = Backend::InspectionVerdict::Reject,
+            .verdict = Core::Pipeline::InspectionVerdict::Reject,
             .errorCode = 403,
             .originalMetadataLength = 0
         };
 
-        auto envReject = Backend::InspectionView::pack(rawMsg, rejectHeader).value();
+        auto envReject = Core::Pipeline::InspectionView::pack(rawMsg, rejectHeader).value();
         auto msgReject = Backend::MessageView::from(Common::Compat::span<const std::byte>(envReject.data(), envReject.size()));
         REQUIRE(msgReject.has_value());
 
@@ -250,17 +251,17 @@ TEST_CASE("Scatter-Gather Pipeline: Fork-Join Inspection Flow", "[handler][scatt
 
         auto rawMsg = Backend::MessageView(payloadSpan);
 
-        Backend::InspectionHeader header0 {
-            .magic = Backend::PipelineInspectionMagic,
+        Core::Pipeline::InspectionHeader header0 {
+            .magic = Core::Pipeline::PipelineInspectionMagic,
             .correlationId = 3003,
             .totalSplits = 2,
             .splitIndex = 0,
-            .verdict = Backend::InspectionVerdict::Pass,
+            .verdict = Core::Pipeline::InspectionVerdict::Pass,
             .errorCode = 0,
             .originalMetadataLength = 0
         };
 
-        auto env0 = Backend::InspectionView::pack(rawMsg, header0).value();
+        auto env0 = Core::Pipeline::InspectionView::pack(rawMsg, header0).value();
         auto msg0 = Backend::MessageView::from(Common::Compat::span<const std::byte>(env0.data(), env0.size()));
         REQUIRE(msg0.has_value());
 

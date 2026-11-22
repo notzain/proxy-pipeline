@@ -1,6 +1,7 @@
 #include "DummySendHandler.hpp"
 #include "backend/IBackend.hpp"
 #include "backend/message/EnvelopeHeader.hpp"
+#include "backend/message/EnvelopeEncoder.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/memory/ByteView.hpp"
 #include "core/config/Configuration.hpp"
@@ -30,7 +31,7 @@ void DummySendHandler::step()
     if (now - m_lastSendTime >= m_delay) {
         m_lastSendTime = now;
 
-        const auto envelope = Backend::MessageView::packRaw(Common::Memory::ByteView(m_messageText));
+        const auto envelope = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(m_messageText));
         if (!envelope) {
             PROXY_LOG_ERROR("Configured message could not be packed within the envelope size limit");
             return;

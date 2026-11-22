@@ -55,36 +55,26 @@ namespace {
         }
     };
 
-} // namespace
-
-std::optional<Proxy::Model::Order> XercesOrderParser::parseDom(Common::Compat::span<const std::byte> xmlData)
-{
-    if (xmlData.empty()) {
-        return std::nullopt;
-    }
-
-    ensureXercesInitialized();
-
-    try {
-        xercesc::MemBufInputSource memBuf(
-            reinterpret_cast<const XMLByte*>(xmlData.data()),
-            static_cast<const XMLSize_t>(xmlData.size()),
-            "order_buf",
-            false);
-
-        xercesc::XercesDOMParser parser;
-        parser.setDoNamespaces(false);
-        parser.setDoSchema(false);
-        parser.setValidationScheme(xercesc::XercesDOMParser::Val_Never);
-
-        parser.parse(memBuf);
-
-        xercesc::DOMDocument* doc = parser.getDocument();
-        if (!doc) {
-            return std::nullopt;
+    struct TranscodedText {
+        char* ptr { nullptr };
+        explicit TranscodedText(const XMLCh* text)
+            : ptr(text ? xercesc::XMLString::transcode(text) : nullptr)
+        {
         }
+        ~TranscodedText()
+        {
+            if (ptr) {
+                xercesc::XMLString::release(&ptr);
+            }
+        }
+        TranscodedText(const TranscodedText&) = delete;
+        TranscodedText& operator=(const TranscodedText&) = delete;
+    };
 
-        xercesc::DOMElement* root = doc->getDocumentElement();
+    std::optional<Proxy::Model::Order> extractOrderFromDom(xercesc::XercesDOMParser& parser)
+    {
+        xercesc::DOMDocument* doc = parser.getDocument();
+        xercesc::DOMElement* root = doc ? doc->getDocumentElement() : nullptr;
         if (!root) {
             return std::nullopt;
         }
@@ -106,35 +96,33 @@ std::optional<Proxy::Model::Order> XercesOrderParser::parseDom(Common::Compat::s
         bool hasQuantity = false;
 
         for (xercesc::DOMNode* child = root->getFirstChild(); child != nullptr; child = child->getNextSibling()) {
-            if (child->getNodeType() == xercesc::DOMNode::ELEMENT_NODE) {
-                const XMLCh* nodeName = child->getNodeName();
-                if (!nodeName) {
-                    continue;
-                }
+            if (child->getNodeType() != xercesc::DOMNode::ELEMENT_NODE) {
+                continue;
+            }
+            const XMLCh* nodeName = child->getNodeName();
+            if (!nodeName) {
+                continue;
+            }
 
-                if (xercesc::XMLString::equals(nodeName, tagCustomer)) {
-                    char* textVal = xercesc::XMLString::transcode(child->getTextContent());
-                    if (textVal) {
-                        customer = textVal;
-                        hasCustomer = true;
-                        xercesc::XMLString::release(&textVal);
-                    }
-                } else if (xercesc::XMLString::equals(nodeName, tagItem)) {
-                    char* textVal = xercesc::XMLString::transcode(child->getTextContent());
-                    if (textVal) {
-                        item = textVal;
-                        hasItem = true;
-                        xercesc::XMLString::release(&textVal);
-                    }
-                } else if (xercesc::XMLString::equals(nodeName, tagQuantity)) {
-                    char* textVal = xercesc::XMLString::transcode(child->getTextContent());
-                    if (textVal) {
-                        std::string_view val(textVal);
-                        auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), quantity);
-                        if (ec == std::errc()) {
-                            hasQuantity = true;
-                        }
-                        xercesc::XMLString::release(&textVal);
+            if (xercesc::XMLString::equals(nodeName, tagCustomer)) {
+                TranscodedText text(child->getTextContent());
+                if (text.ptr) {
+                    customer = text.ptr;
+                    hasCustomer = true;
+                }
+            } else if (xercesc::XMLString::equals(nodeName, tagItem)) {
+                TranscodedText text(child->getTextContent());
+                if (text.ptr) {
+                    item = text.ptr;
+                    hasItem = true;
+                }
+            } else if (xercesc::XMLString::equals(nodeName, tagQuantity)) {
+                TranscodedText text(child->getTextContent());
+                if (text.ptr) {
+                    const std::string_view val(text.ptr);
+                    auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), quantity);
+                    if (ec == std::errc()) {
+                        hasQuantity = true;
                     }
                 }
             }
@@ -149,6 +137,31 @@ std::optional<Proxy::Model::Order> XercesOrderParser::parseDom(Common::Compat::s
             .item = std::move(item),
             .quantity = quantity
         };
+    }
+
+} // namespace
+
+std::optional<Proxy::Model::Order> XercesOrderParser::parseDom(Common::Compat::span<const std::byte> xmlData)
+{
+    if (xmlData.empty()) {
+        return std::nullopt;
+    }
+
+    ensureXercesInitialized();
+
+    try {
+        xercesc::MemBufInputSource memBuf(
+            reinterpret_cast<const XMLByte*>(xmlData.data()),
+            static_cast<const XMLSize_t>(xmlData.size()),
+            "order_buf",
+            false);
+
+        xercesc::XercesDOMParser parser;
+        parser.setDoNamespaces(false);
+        parser.setDoSchema(false);
+        parser.setValidationScheme(xercesc::XercesDOMParser::Val_Never);
+        parser.parse(memBuf);
+        return extractOrderFromDom(parser);
     } catch (...) {
         return std::nullopt;
     }
@@ -215,77 +228,7 @@ std::optional<Proxy::Model::Order> XercesOrderParser::parseReused(Common::Compat
 
         tlParser.parser->resetDocumentPool();
         tlParser.parser->parse(memBuf);
-
-        xercesc::DOMDocument* doc = tlParser.parser->getDocument();
-        if (!doc) {
-            return std::nullopt;
-        }
-
-        xercesc::DOMElement* root = doc->getDocumentElement();
-        if (!root) {
-            return std::nullopt;
-        }
-
-        static const XMLCh tagOrder[] = { 'o', 'r', 'd', 'e', 'r', 0 };
-        static const XMLCh tagCustomer[] = { 'c', 'u', 's', 't', 'o', 'm', 'e', 'r', 0 };
-        static const XMLCh tagItem[] = { 'i', 't', 'e', 'm', 0 };
-        static const XMLCh tagQuantity[] = { 'q', 'u', 'a', 'n', 't', 'i', 't', 'y', 0 };
-
-        if (!xercesc::XMLString::equals(root->getTagName(), tagOrder)) {
-            return std::nullopt;
-        }
-
-        std::string customer;
-        std::string item;
-        std::uint32_t quantity = 0;
-        bool hasCustomer = false;
-        bool hasItem = false;
-        bool hasQuantity = false;
-
-        for (xercesc::DOMNode* child = root->getFirstChild(); child != nullptr; child = child->getNextSibling()) {
-            if (child->getNodeType() == xercesc::DOMNode::ELEMENT_NODE) {
-                const XMLCh* nodeName = child->getNodeName();
-                if (!nodeName) {
-                    continue;
-                }
-
-                if (xercesc::XMLString::equals(nodeName, tagCustomer)) {
-                    char* textVal = xercesc::XMLString::transcode(child->getTextContent());
-                    if (textVal) {
-                        customer = textVal;
-                        hasCustomer = true;
-                        xercesc::XMLString::release(&textVal);
-                    }
-                } else if (xercesc::XMLString::equals(nodeName, tagItem)) {
-                    char* textVal = xercesc::XMLString::transcode(child->getTextContent());
-                    if (textVal) {
-                        item = textVal;
-                        hasItem = true;
-                        xercesc::XMLString::release(&textVal);
-                    }
-                } else if (xercesc::XMLString::equals(nodeName, tagQuantity)) {
-                    char* textVal = xercesc::XMLString::transcode(child->getTextContent());
-                    if (textVal) {
-                        std::string_view val(textVal);
-                        auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), quantity);
-                        if (ec == std::errc()) {
-                            hasQuantity = true;
-                        }
-                        xercesc::XMLString::release(&textVal);
-                    }
-                }
-            }
-        }
-
-        if (!hasCustomer || !hasItem || !hasQuantity) {
-            return std::nullopt;
-        }
-
-        return Proxy::Model::Order {
-            .customer = std::move(customer),
-            .item = std::move(item),
-            .quantity = quantity
-        };
+        return extractOrderFromDom(*tlParser.parser);
     } catch (...) {
         return std::nullopt;
     }

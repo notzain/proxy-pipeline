@@ -186,6 +186,7 @@ private:
 
     void mapMemory(std::size_t capacity);
     void unmapMemory();
+    bool initializeOrValidateHeader(std::size_t capacity, bool isNewlyCreated);
     void logInvalidSlot(std::string_view message, std::size_t length, std::size_t capacity);
     [[nodiscard]] ShmSlot* claimNextReadSlot(std::uint64_t& outPos, std::size_t& outSlotIdx, bool& outWasFull) noexcept;
 };

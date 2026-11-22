@@ -50,6 +50,7 @@ add_executable(proxy_tests
     "${CMAKE_SOURCE_DIR}/handler/route_handler/src/ProtocolCondition.cpp"
     "${CMAKE_SOURCE_DIR}/handler/route_handler/src/MetadataFieldCondition.cpp"
     "${CMAKE_SOURCE_DIR}/handler/route_handler/src/CompositeConditions.cpp"
+    "${CMAKE_SOURCE_DIR}/handler/route_handler/src/ConditionExpressionLexer.cpp"
     "${CMAKE_SOURCE_DIR}/handler/route_handler/src/ConditionExpressionParser.cpp"
     "${CMAKE_SOURCE_DIR}/handler/route_handler/src/LuaCondition.cpp"
     "${CMAKE_SOURCE_DIR}/handler/scatter_handler/src/ScatterHandler.cpp"

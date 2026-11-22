@@ -192,21 +192,6 @@ Common::Types::Result<::Backend::Forwarded, ::Backend::Dropped> IHandler::tryFor
         ::Backend::Forwarded { .channel = channel.name() });
 }
 
-Common::Types::Result<::Backend::Forwarded, ::Backend::Dropped> IHandler::tryForwardTo(
-    ::Backend::IOutputChannel& channel,
-    const ::Backend::MessageView& message)
-{
-    if (!channel.send(message)) {
-        return Common::Types::Result<::Backend::Forwarded, ::Backend::Dropped>::err(
-            ::Backend::Dropped {
-                .reason = "Egress output channel send failure",
-                .errorCode = 503
-            });
-    }
-    return Common::Types::Result<::Backend::Forwarded, ::Backend::Dropped>::ok(
-        ::Backend::Forwarded { .channel = channel.name() });
-}
-
 ::Backend::MessageResult IHandler::forwardTo(
     ::Backend::IOutputChannel& channel,
     const ::Backend::MessageView& message)

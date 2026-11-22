@@ -1,6 +1,7 @@
 #include "backend/IBackend.hpp"
 #include "backend/channel/IInputChannel.hpp"
 #include "backend/channel/IOutputChannel.hpp"
+#include "backend/message/EnvelopeEncoder.hpp"
 #include "backend/message/MessageView.hpp"
 #include "core/config/Configuration.hpp"
 #include "core/handler/FanInHandler.hpp"
@@ -192,7 +193,7 @@ TEST_CASE("Automatic Reject / DLQ diversion in IHandler::processBatch", "[handle
     // Create a mock enveloped payload
     std::string payload = "Bad Message Payload";
     auto span = Common::Compat::as_bytes(Common::Compat::span(payload.data(), payload.size()));
-    auto env = Backend::MessageView::packRaw(span).value();
+    auto env = Backend::EnvelopeEncoder::packRaw(span).value();
     auto viewOpt = Backend::MessageView::from(env);
     REQUIRE(viewOpt.has_value());
 

@@ -4,6 +4,7 @@
 #include "backend/channel/IInputChannel.hpp"
 #include "backend/channel/IOutputChannel.hpp"
 #include "backend/message/EnvelopeHeader.hpp"
+#include "backend/message/EnvelopeEncoder.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/memory/ByteView.hpp"
 #include "core/config/Configuration.hpp"
@@ -167,7 +168,7 @@ TEST_CASE("Backend::MessageView binary wire packing and parsing", "[message][env
 
     SECTION("Pack raw envelope")
     {
-        auto env = Backend::MessageView::packRaw(payloadSpan).value();
+        auto env = Backend::EnvelopeEncoder::packRaw(payloadSpan).value();
         auto view = Backend::MessageView::from(env);
 
         REQUIRE(view.has_value());
@@ -187,7 +188,7 @@ TEST_CASE("Backend::MessageView binary wire packing and parsing", "[message][env
         meta.dstIp = 0x0100007F;
         meta.dstPort = htons(9123);
 
-        auto env = Backend::MessageView::pack(meta, payloadSpan).value();
+        auto env = Backend::EnvelopeEncoder::pack(meta, payloadSpan).value();
         auto view = Backend::MessageView::from(env);
 
         REQUIRE(view.has_value());
@@ -206,14 +207,14 @@ TEST_CASE("Backend::MessageView binary wire packing and parsing", "[message][env
     {
         Core::Net::UdpMetadata meta { };
         meta.srcPort = htons(1122);
-        auto env = Backend::MessageView::pack(meta, payloadSpan).value();
+        auto env = Backend::EnvelopeEncoder::pack(meta, payloadSpan).value();
         auto view = Backend::MessageView::from(env);
         REQUIRE(view.has_value());
 
         std::string updatedPayload = "<order><item>SuperWidget</item><qty>10</qty></order>";
         Common::Memory::ByteView updatedSpan(updatedPayload);
 
-        auto mutatedEnv = Backend::MessageView::withPayload(*view, updatedSpan).value();
+        auto mutatedEnv = Backend::EnvelopeEncoder::withPayload(*view, updatedSpan).value();
         auto mutatedView = Backend::MessageView::from(mutatedEnv);
 
         REQUIRE(mutatedView.has_value());
@@ -275,7 +276,7 @@ TEST_CASE("Backend::MessageView binary wire packing and parsing", "[message][env
         CHECK(payloadStr == "Hello");
 
         // Verify packing produces identical bytes
-        std::vector<std::byte> packed = Backend::MessageView::packRaw(
+        std::vector<std::byte> packed = Backend::EnvelopeEncoder::packRaw(
             view->payload(),
             0x0102030405060708ULL)
                                             .value();
@@ -444,7 +445,7 @@ TEST_CASE("UdpEgressHandler restores client metadata and transmits reply over UD
     meta.dstPort = htons(9999);
 
     std::string expectedPayload = "<order_receipt status=\"confirmed\"/>";
-    auto envelope = Backend::MessageView::pack(
+    auto envelope = Backend::EnvelopeEncoder::pack(
         meta,
         Common::Memory::ByteView(expectedPayload))
                         .value();
@@ -506,7 +507,7 @@ TEST_CASE("UdpEgressHandler restores IPv6 client metadata and transmits reply ov
     meta.dstPort = htons(9999);
 
     std::string expectedPayload = "<order_receipt ipv6=\"true\"/>";
-    auto envelope = Backend::MessageView::pack(
+    auto envelope = Backend::EnvelopeEncoder::pack(
         meta,
         Common::Memory::ByteView(expectedPayload))
                         .value();
@@ -556,8 +557,8 @@ TEST_CASE("UdpEgressHandler vectorized batch forward transmits all payloads in f
 
     const std::string payload1 = "BatchPacket1";
     const std::string payload2 = "BatchPacket2";
-    auto env1 = Backend::MessageView::packRaw(Common::Memory::ByteView(payload1)).value();
-    auto env2 = Backend::MessageView::packRaw(Common::Memory::ByteView(payload2)).value();
+    auto env1 = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(payload1)).value();
+    auto env2 = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(payload2)).value();
 
     DummyTestBackend backend;
     std::vector<std::vector<std::byte>> queuedMsgs { env1, env2 };
