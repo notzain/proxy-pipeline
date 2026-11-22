@@ -1,11 +1,14 @@
 #pragma once
 
-#include "backend/memory/Lease.hpp"
+#include "backend/message/IngressFrame.hpp"
+#include "backend/message/PayloadFormat.hpp"
 #include "common/compat/Span.hpp"
 #include "common/memory/BufferPool.hpp"
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <utility>
 
 namespace Backend {
 
@@ -17,15 +20,16 @@ namespace Backend {
  * - Unfilled blocks remain staged in the window across calls (0 atomic operations on timeout,
  *   and only `K` atomic acquires when `K` packets arrive).
  * - Because each `IInputChannel` is polled by at most one thread, `StagedPoolWindow` requires zero locks.
- *   When a block is emitted into an `IngressFrame`, its `Lease` returns the block directly to the
- *   thread-safe lock-free `BufferPool` upon settlement by any worker thread.
+ *   When a block is emitted into an `IngressFrame` via `assignFrame()`, `PooledFrameBacking` returns
+ *   the block directly to the thread-safe lock-free `BufferPool` upon settlement or destruction.
  */
 template <std::size_t MaxBatch = 64>
 class StagedPoolWindow {
 public:
     struct StagedSlot {
         Common::Compat::span<std::byte> writable { };
-        Lease lease { };
+        Common::Memory::BufferPool* pool { nullptr };
+        std::uint32_t blockIndex { 0 };
     };
 
     explicit StagedPoolWindow(
@@ -34,6 +38,50 @@ public:
         std::size_t blockCount = Common::Memory::BufferPool::DefaultBlockCount)
         : m_pool(pool ? std::move(pool) : std::make_shared<Common::Memory::BufferPool>(blockSize, blockCount))
     {
+    }
+
+    ~StagedPoolWindow() noexcept
+    {
+        for (std::size_t i = 0; i < m_stagedCount; ++i) {
+            if (m_slots[i].pool != nullptr) {
+                m_slots[i].pool->release(m_slots[i].blockIndex);
+                m_slots[i].pool = nullptr;
+            }
+        }
+    }
+
+    StagedPoolWindow(const StagedPoolWindow&) = delete;
+    StagedPoolWindow& operator=(const StagedPoolWindow&) = delete;
+
+    StagedPoolWindow(StagedPoolWindow&& other) noexcept
+        : m_pool(std::move(other.m_pool))
+        , m_slots(other.m_slots)
+        , m_stagedCount(std::exchange(other.m_stagedCount, 0))
+    {
+        for (std::size_t i = 0; i < m_stagedCount; ++i) {
+            other.m_slots[i].pool = nullptr;
+            other.m_slots[i].writable = { };
+        }
+    }
+
+    StagedPoolWindow& operator=(StagedPoolWindow&& other) noexcept
+    {
+        if (this != &other) {
+            for (std::size_t i = 0; i < m_stagedCount; ++i) {
+                if (m_slots[i].pool != nullptr) {
+                    m_slots[i].pool->release(m_slots[i].blockIndex);
+                    m_slots[i].pool = nullptr;
+                }
+            }
+            m_pool = std::move(other.m_pool);
+            m_slots = other.m_slots;
+            m_stagedCount = std::exchange(other.m_stagedCount, 0);
+            for (std::size_t i = 0; i < m_stagedCount; ++i) {
+                other.m_slots[i].pool = nullptr;
+                other.m_slots[i].writable = { };
+            }
+        }
+        return *this;
     }
 
     /**
@@ -51,7 +99,8 @@ public:
             }
             m_slots[m_stagedCount++] = StagedSlot {
                 .writable = claimed->writable,
-                .lease = Lease(claimed->leaseContext, &StagedPoolWindow::settleBlock)
+                .pool = claimed->leaseContext->pool,
+                .blockIndex = claimed->leaseContext->index
             };
         }
         return m_stagedCount;
@@ -66,7 +115,28 @@ public:
     }
 
     /**
-     * @brief Consumes the first @p count staged slots (after their `lease`s have been moved into `IngressFrame`s)
+     * @brief Transfers ownership of staged slot @p idx (populated with @p byteLength bytes)
+     *        into @p frame as a `PooledFrameBacking`.
+     */
+    void assignFrame(
+        std::size_t idx,
+        IngressFrame& frame,
+        std::size_t byteLength,
+        PayloadFormat format = PayloadFormat::Enveloped) noexcept
+    {
+        auto& slot = m_slots[idx];
+        auto* ownerPool = std::exchange(slot.pool, nullptr);
+        const auto span = slot.writable.subspan(0, byteLength);
+        slot.writable = { };
+        if (ownerPool != nullptr) {
+            frame.assign(span, *ownerPool, slot.blockIndex, format);
+        } else {
+            frame.reset();
+        }
+    }
+
+    /**
+     * @brief Consumes the first @p count staged slots (after their blocks have been moved into `IngressFrame`s)
      *        and compacts any remaining unused staged slots to the front of the window for the next poll.
      */
     void consumeFirst(std::size_t count) noexcept
@@ -76,18 +146,22 @@ public:
         }
         if (count >= m_stagedCount) {
             for (std::size_t i = 0; i < m_stagedCount; ++i) {
+                if (m_slots[i].pool != nullptr) {
+                    m_slots[i].pool->release(m_slots[i].blockIndex);
+                    m_slots[i].pool = nullptr;
+                }
                 m_slots[i].writable = { };
-                m_slots[i].lease.release();
             }
             m_stagedCount = 0;
             return;
         }
         const std::size_t remaining = m_stagedCount - count;
         for (std::size_t i = 0; i < remaining; ++i) {
-            m_slots[i] = std::move(m_slots[i + count]);
+            m_slots[i] = m_slots[i + count];
         }
         for (std::size_t i = remaining; i < m_stagedCount; ++i) {
             m_slots[i].writable = { };
+            m_slots[i].pool = nullptr;
         }
         m_stagedCount = remaining;
     }
@@ -103,11 +177,6 @@ public:
     }
 
 private:
-    static void settleBlock(void* context, Settlement /*outcome*/) noexcept
-    {
-        Common::Memory::BufferPool::BlockLease::recycle(context);
-    }
-
     std::shared_ptr<Common::Memory::BufferPool> m_pool;
     std::array<StagedSlot, MaxBatch> m_slots { };
     std::size_t m_stagedCount { 0 };

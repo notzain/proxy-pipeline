@@ -1,5 +1,6 @@
 #include "core/handler/IHandler.hpp"
 #include "backend/IBackend.hpp"
+#include "backend/message/IngressFrame.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/compat/Time.hpp"
 #include "common/memory/Borrow.hpp"
@@ -65,8 +66,16 @@ void IHandler::onBatchReceived(
 
 void IHandler::processBatch(
     std::string_view channelName,
-    Common::Compat::span<const Backend::MessageView> messages,
-    Common::Compat::span<::Backend::Lease> leases)
+    Common::Compat::span<const Backend::MessageView> messages)
+{
+    processFrames(channelName, { }, { }, messages);
+}
+
+void IHandler::processFrames(
+    std::string_view channelName,
+    Common::Compat::span<const Backend::IngressFrame> frames,
+    Common::Compat::span<const std::size_t> validIndices,
+    Common::Compat::span<const Backend::MessageView> messages)
 {
     auto& latencyHist = Telemetry::MetricsRegistry::instance().latencyHistogram(
         "message_processing_duration_us", "Message transit and processing duration in microseconds");
@@ -80,7 +89,6 @@ void IHandler::processBatch(
 
     Common::Memory::SmallSpanBuffer<::Backend::MessageResult, 128> resultsBuffer(messages.size());
     auto resultsSpan = resultsBuffer.span(messages.size());
-    const auto settleCount = std::min(leases.size(), messages.size());
     onBatchReceived(channelName, messages, resultsSpan);
 
     if (m_backend.tracksMessageResults()) {
@@ -104,8 +112,12 @@ void IHandler::processBatch(
         }
     }
 
-    for (std::size_t i = 0; i < settleCount; ++i) {
-        leases[i].settle(resultsSpan[i].is<::Backend::Dropped>() ? ::Backend::Settlement::Reject : ::Backend::Settlement::Ack);
+    const auto settleCount = std::min(validIndices.size(), messages.size());
+    for (std::size_t k = 0; k < settleCount; ++k) {
+        const auto idx = validIndices[k];
+        if (idx < frames.size()) {
+            frames[idx].settle(resultsSpan[k].is<::Backend::Dropped>() ? ::Backend::Settlement::Reject : ::Backend::Settlement::Ack);
+        }
     }
 }
 

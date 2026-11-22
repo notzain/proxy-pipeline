@@ -216,10 +216,7 @@ Common::Net::BatchResult UdpInputChannel::receiveBatch(
         const auto dest = m_poolWindow[i].writable;
         const std::size_t totalBytes = EnvelopePreambleSize + payloadSlots[i].size;
         writeEnvelopePreamble(dest, payloadSlots[i].size, clientAddrs[i], m_boundAddr);
-        frames[i].assign(
-            dest.subspan(0, totalBytes),
-            std::move(m_poolWindow[i].lease),
-            ::Backend::PayloadFormat::Enveloped);
+        m_poolWindow.assignFrame(i, frames[i], totalBytes, ::Backend::PayloadFormat::Enveloped);
     }
     m_poolWindow.consumeFirst(receivedCount);
 

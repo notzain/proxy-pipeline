@@ -41,7 +41,7 @@ void SimpleExecutionStrategy::start(Handler::IHandler& handler)
 
                 if (result.isOk()) {
                     const std::size_t receivedBytes = result.unwrap();
-                    if (receivedBytes > 0 || frame.hasLease()) {
+                    if (receivedBytes > 0 || frame.isActive()) {
                         Detail::dispatchFrames(
                             handler,
                             channel.name(),

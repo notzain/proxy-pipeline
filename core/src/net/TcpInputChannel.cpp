@@ -237,7 +237,7 @@ Common::Net::BatchResult TcpInputChannel::receiveBatch(
         std::memcpy(staged.writable.data() + sizeof(Backend::EnvelopeHeader), &m_clientMetadata, sizeof(TcpMetadata));
         std::memcpy(staged.writable.data() + preambleSize, parsedFrame->payload.data(), parsedFrame->payload.size());
 
-        frame.assign(staged.writable.subspan(0, totalBytes), std::move(staged.lease), ::Backend::PayloadFormat::Enveloped);
+        m_poolWindow.assignFrame(0, frame, totalBytes, ::Backend::PayloadFormat::Enveloped);
         m_poolWindow.consumeFirst(1);
         ++received;
     }

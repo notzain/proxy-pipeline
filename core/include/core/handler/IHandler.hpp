@@ -21,6 +21,7 @@
 
 namespace Backend {
 class IConfig;
+class IngressFrame;
 class MessageView;
 } // namespace Backend
 
@@ -121,18 +122,30 @@ public:
      * message to the injected backend. This is the handler-level dispatch boundary for
      * message-age telemetry; calling onMessageReceived() or onBatchReceived() directly bypasses it.
      *
-     * After the handler returns, every non-empty lease is settled from its result:
-     * Dropped settles Reject; Forwarded and Consumed settle Ack. If the handler throws,
-     * leases remain unsettled and are released for redelivery by their owner.
-     *
      * @param channelName Name of the channel that received the messages.
      * @param messages Non-owning views of the received messages.
-     * @param leases Ownership leases parallel to `messages` (empty for transports owning their buffers).
      */
     void processBatch(
         std::string_view channelName,
-        Common::Compat::span<const Backend::MessageView> messages,
-        Common::Compat::span<::Backend::Lease> leases = { });
+        Common::Compat::span<const Backend::MessageView> messages);
+
+    /**
+     * @brief Dispatches a validated batch of `IngressFrame`s to the handler and settles every frame.
+     *
+     * After the handler returns, every frame at `validIndices[k]` is settled from its result:
+     * `Dropped` settles `Reject`; `Forwarded` and `Consumed` settle `Ack`. If the handler throws,
+     * frames remain unsettled and are released upon destruction/reset.
+     *
+     * @param channelName Name of the channel that received the messages.
+     * @param frames Raw ingress frame descriptors.
+     * @param validIndices Indices into `frames` corresponding 1:1 with `messages`.
+     * @param messages Validated non-owning views of the received messages.
+     */
+    void processFrames(
+        std::string_view channelName,
+        Common::Compat::span<const Backend::IngressFrame> frames,
+        Common::Compat::span<const std::size_t> validIndices,
+        Common::Compat::span<const Backend::MessageView> messages);
 
     // --- Operational Metadata & Classification ---
 

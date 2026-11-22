@@ -47,10 +47,7 @@ Common::Net::BatchResult receivePooledSocketBatch(
 
     const std::size_t receivedCount = result.isOk() ? result.unwrap() : result.unwrapErr().receivedCount;
     for (std::size_t i = 0; i < receivedCount; ++i) {
-        frames[i].assign(
-            poolWindow[i].writable.subspan(0, pollerSlots[i].size),
-            std::move(poolWindow[i].lease),
-            PayloadFormat::Enveloped);
+        poolWindow.assignFrame(i, frames[i], pollerSlots[i].size, PayloadFormat::Enveloped);
     }
     poolWindow.consumeFirst(receivedCount);
 

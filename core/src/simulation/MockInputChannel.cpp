@@ -109,10 +109,7 @@ Common::Net::BatchResult MockInputChannel::receiveBatch(
                 } else {
                     const std::size_t copyLen = item.data.size();
                     std::memcpy(m_poolWindow[validCount].writable.data(), item.data.data(), copyLen);
-                    frames[drained].assign(
-                        m_poolWindow[validCount].writable.subspan(0, copyLen),
-                        std::move(m_poolWindow[validCount].lease),
-                        ::Backend::PayloadFormat::Enveloped);
+                    m_poolWindow.assignFrame(validCount, frames[drained], copyLen, ::Backend::PayloadFormat::Enveloped);
                     ++validCount;
                 }
                 drained++;

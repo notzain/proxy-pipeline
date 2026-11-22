@@ -106,7 +106,7 @@ FileInputChannel::BatchResult FileInputChannel::receiveBatch(
                 PROXY_LOG_DEBUG("Read and deleted processed file '{filePath}'", filePath.string());
             }
 
-            frames[received].assign(destination.subspan(0, bytesToRead), std::move(staged.lease), ::Backend::PayloadFormat::Enveloped);
+            m_poolWindow.assignFrame(received, frames[received], bytesToRead, ::Backend::PayloadFormat::Enveloped);
             ++received;
         }
         if (ec) {

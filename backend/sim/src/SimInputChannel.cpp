@@ -166,10 +166,7 @@ BatchResult SimInputChannel::receiveBatch(
                 truncated = true;
             } else {
                 const auto msgBytes = static_cast<std::size_t>(n);
-                frames[count].assign(
-                    receiveBuffer.subspan(0, msgBytes),
-                    std::move(m_poolWindow[validCount].lease),
-                    ::Backend::PayloadFormat::Enveloped);
+                m_poolWindow.assignFrame(validCount, frames[count], msgBytes, ::Backend::PayloadFormat::Enveloped);
                 ++validCount;
                 emitEvent(frames[count].payload(), "channel_received");
             }

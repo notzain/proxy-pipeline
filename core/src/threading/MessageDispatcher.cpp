@@ -1,10 +1,9 @@
 #include "MessageDispatcher.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/diagnostics/RateLimitedLogging.hpp"
-#include "common/memory/ParallelArray.hpp"
+#include "common/memory/SmallSpanBuffer.hpp"
 #include "core/telemetry/MetricsRegistry.hpp"
 #include "log/Log.hpp"
-#include <utility>
 
 namespace Core::Threading::Detail {
 
@@ -39,23 +38,26 @@ void dispatchFrames(
     auto& droppedCounter = registry.counter(
         "messages_dropped_total", "Total malformed messages dropped");
 
-    Common::Memory::ParallelArray<128, Backend::MessageView, Backend::Lease> validBatch;
+    Common::Memory::SmallSpanBuffer<Backend::MessageView, 128> views(frames.size());
+    Common::Memory::SmallSpanBuffer<std::size_t, 128> validIndices(frames.size());
+    std::size_t validCount = 0;
     std::size_t batchBytes = 0;
 
-    for (const auto& frame : frames) {
-        auto optView = frame.resolveMessageView();
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        auto optView = frames[i].resolveMessageView();
         if (!optView) {
-            frame.lease().reject();
-            recordMalformedEnvelope(channelName, frame.size(), invalidEnvelopeCount, droppedCounter);
+            frames[i].reject();
+            recordMalformedEnvelope(channelName, frames[i].size(), invalidEnvelopeCount, droppedCounter);
             continue;
         }
 
-        validBatch.push_back(*optView, std::move(frame.lease()));
-        validBatch.get<0>(validBatch.size() - 1).attachLease(validBatch.get<1>(validBatch.size() - 1));
-        batchBytes += frame.size();
+        views[validCount] = *optView;
+        validIndices[validCount] = i;
+        ++validCount;
+        batchBytes += frames[i].size();
     }
 
-    if (validBatch.empty()) {
+    if (validCount == 0) {
         return;
     }
 
@@ -64,16 +66,16 @@ void dispatchFrames(
     auto& bytesCounter = registry.counter(
         "bytes_ingress_total", "Total bytes received at ingress");
 
-    msgCounter.increment(validBatch.size());
+    msgCounter.increment(validCount);
     bytesCounter.increment(batchBytes);
 
-    const auto messages = validBatch.span<0>();
-    const auto batchLeases = validBatch.span<1>();
+    const auto messagesSpan = views.span(validCount);
+    const auto indicesSpan = validIndices.span(validCount);
     if (handlerMutex) {
         std::lock_guard lock(*handlerMutex);
-        handler.processBatch(channelName, messages, batchLeases);
+        handler.processFrames(channelName, frames, indicesSpan, messagesSpan);
     } else {
-        handler.processBatch(channelName, messages, batchLeases);
+        handler.processFrames(channelName, frames, indicesSpan, messagesSpan);
     }
 }
 

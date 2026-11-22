@@ -126,7 +126,7 @@ TEST_CASE("ShmRingBuffer: Vectorized Batch Operations", "[shm]")
         for (std::size_t i = 0; i < popped; ++i) {
             std::string rec(reinterpret_cast<const char*>(frames[i].payload().data()), frames[i].size());
             REQUIRE(rec == messages[i]);
-            frames[i].lease().ack();
+            frames[i].ack();
         }
         REQUIRE(ring.empty());
     }
@@ -230,7 +230,7 @@ TEST_CASE("ShmInputChannel and ShmOutputChannel: End-to-End Inter-Channel Commun
         REQUIRE(receiveResult.unwrap() == payload.size());
         std::string recovered(reinterpret_cast<const char*>(rxFrame.payload().data()), rxFrame.size());
         REQUIRE(recovered == payload);
-        rxFrame.lease().ack();
+        rxFrame.ack();
 
         // Vectorized batch send and receiveBatch
         std::vector<std::string> batchMsgs = { "MsgA", "MsgB", "MsgC", "MsgD" };
@@ -250,7 +250,7 @@ TEST_CASE("ShmInputChannel and ShmOutputChannel: End-to-End Inter-Channel Commun
         for (std::size_t i = 0; i < batchResult.unwrap(); ++i) {
             std::string rec(reinterpret_cast<const char*>(frames[i].payload().data()), frames[i].size());
             REQUIRE(rec == batchMsgs[i]);
-            frames[i].lease().ack();
+            frames[i].ack();
         }
     }
 
@@ -334,16 +334,15 @@ TEST_CASE("ShmInputChannel: Zero-copy leased reception with SettlementToken rele
         REQUIRE(batchResult.unwrap() == capacity);
 
         for (std::size_t i = 0; i < capacity; ++i) {
-            CHECK(leasedFrames[i].hasLease());
-            CHECK(leasedFrames[i].lease().active());
+            CHECK(leasedFrames[i].isActive());
             CHECK(leasedFrames[i].format() == ::Backend::PayloadFormat::Enveloped);
             auto view = leasedFrames[i].payload();
             std::string recovered(reinterpret_cast<const char*>(view.data()), view.size());
             CHECK(recovered == "ZeroCopySlot_" + std::to_string(i));
 
             // Settle lease to release the SHM slot sequence back to the ring buffer
-            leasedFrames[i].lease().ack();
-            CHECK_FALSE(leasedFrames[i].lease().active());
+            leasedFrames[i].ack();
+            CHECK_FALSE(leasedFrames[i].isActive());
         }
 
         // Verify that settling the leases recycled all 4 ring slots so a new batch of 4 can be pushed
@@ -362,7 +361,7 @@ TEST_CASE("ShmInputChannel: Zero-copy leased reception with SettlementToken rele
             auto view = leasedFrames[i].payload();
             std::string recovered(reinterpret_cast<const char*>(view.data()), view.size());
             CHECK(recovered == "RecycledSlot_" + std::to_string(i));
-            leasedFrames[i].lease().ack();
+            leasedFrames[i].ack();
         }
     }
 

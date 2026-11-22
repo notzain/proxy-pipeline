@@ -53,10 +53,7 @@ Common::Net::BatchResult InProcInputChannel::receiveBatch(
             }
             const std::size_t toCopy = msg.size();
             std::memcpy(m_poolWindow[validCount].writable.data(), msg.data(), toCopy);
-            frames[i].assign(
-                m_poolWindow[validCount].writable.subspan(0, toCopy),
-                std::move(m_poolWindow[validCount].lease),
-                ::Backend::PayloadFormat::Enveloped);
+            m_poolWindow.assignFrame(validCount, frames[i], toCopy, ::Backend::PayloadFormat::Enveloped);
             ++validCount;
             ++count;
         }
