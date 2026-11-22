@@ -38,10 +38,12 @@ Backend::MessageResult UdpIngressHandler::onMessageReceived(std::string_view cha
     PROXY_LOG_DEBUG("Received datagram ({} bytes payload, {} bytes metadata) on '{}'. Forwarding to '{}'...",
         message.payload().size(), message.metadata().size(), channelName, outputChannelName);
 
-    if (!outputChannel().send(message)) {
+    auto res = tryForwardTo(outputChannel(), message);
+    if (res.isErr()) {
         PROXY_LOG_WARN("Failed to forward datagram to '{}'", outputChannelName);
+        return res.unwrapErr();
     }
-    return Backend::Forwarded { .channel = outputChannelName };
+    return res.unwrap();
 }
 
 void UdpIngressHandler::onBatchReceived(
@@ -50,17 +52,18 @@ void UdpIngressHandler::onBatchReceived(
     Common::Compat::span<Backend::MessageResult> outResults)
 {
     const auto count = std::min(messages.size(), outResults.size());
-    const auto outputChannelName = outputChannel().name();
-    for (std::size_t i = 0; i < count; ++i) {
-        outResults[i] = Backend::Forwarded { .channel = outputChannelName };
-    }
-    if (messages.empty())
+    if (count == 0) {
         return;
+    }
 
+    const auto outputChannelName = outputChannel().name();
     PROXY_LOG_DEBUG("Received batch of {} datagram(s) on '{}'. Forwarding to '{}'...",
-        messages.size(), channelName, outputChannelName);
+        count, channelName, outputChannelName);
 
-    outputChannel().sendBatch(messages);
+    const std::size_t sent = forwardBatchTo(outputChannel(), messages.subspan(0, count), outResults);
+    if (sent < count) {
+        PROXY_LOG_WARN("Failed to forward {}/{} datagram(s) to '{}'", count - sent, count, outputChannelName);
+    }
 }
 
 } // namespace Proxy::Handler

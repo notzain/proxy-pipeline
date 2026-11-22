@@ -17,6 +17,7 @@
 
 #include "backend/IBackend.hpp"
 #include "backend/message/MessageResult.hpp"
+#include "common/types/Result.hpp"
 #include "core/handler/HandlerTraits.hpp"
 
 namespace Backend {
@@ -194,6 +195,14 @@ public:
 
 protected:
     /**
+     * @brief Transmits @p message through @p channel and returns `Forwarded` or `Dropped(503)` explicitly,
+     *        allowing callers to inspect the failure (e.g. for custom logging) without misreporting `MessageResult`.
+     */
+    [[nodiscard]] static Common::Types::Result<::Backend::Forwarded, ::Backend::Dropped> tryForwardTo(
+        ::Backend::IOutputChannel& channel,
+        const ::Backend::MessageView& message);
+
+    /**
      * @brief Transmits @p message through @p channel and returns the corresponding MessageResult.
      *
      * Eliminates manual error-checking boilerplate in handler callbacks: returns
@@ -220,10 +229,11 @@ protected:
         Common::Compat::span<::Backend::MessageResult> outResults);
 
     /**
-     * @brief Transmits an entire batch of @p messages through @p channel via vectorized `sendBatch()`
-     *        and populates @p outResults (`Forwarded` for sent items, `Dropped(503)` for any unsent tail).
+     * @brief Transmits an entire batch of @p messages through @p channel via vectorized `sendBatch()`,
+     *        populates @p outResults (`Forwarded` for sent items, `Dropped(503)` for any unsent tail),
+     *        and returns the number of messages actually forwarded.
      */
-    static void forwardBatchTo(
+    static std::size_t forwardBatchTo(
         ::Backend::IOutputChannel& channel,
         Common::Compat::span<const ::Backend::MessageView> messages,
         Common::Compat::span<::Backend::MessageResult> outResults);

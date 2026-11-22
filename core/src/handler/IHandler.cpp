@@ -178,18 +178,45 @@ void IHandler::step()
 {
 }
 
-::Backend::MessageResult IHandler::forwardTo(
+Common::Types::Result<::Backend::Forwarded, ::Backend::Dropped> IHandler::tryForwardTo(
     ::Backend::IOutputChannel& channel,
     const ::Backend::MessageView& message)
 {
     if (!channel.send(message)) {
-        PROXY_LOG_WARN("Failed to forward message to output channel '{}'", channel.name());
-        return ::Backend::Dropped {
-            .reason = "Egress output channel send failure",
-            .errorCode = 503
-        };
+        return Common::Types::Result<::Backend::Forwarded, ::Backend::Dropped>::err(
+            ::Backend::Dropped {
+                .reason = "Egress output channel send failure",
+                .errorCode = 503 });
     }
-    return ::Backend::Forwarded { .channel = channel.name() };
+    return Common::Types::Result<::Backend::Forwarded, ::Backend::Dropped>::ok(
+        ::Backend::Forwarded { .channel = channel.name() });
+}
+
+Common::Types::Result<::Backend::Forwarded, ::Backend::Dropped> IHandler::tryForwardTo(
+    ::Backend::IOutputChannel& channel,
+    const ::Backend::MessageView& message)
+{
+    if (!channel.send(message)) {
+        return Common::Types::Result<::Backend::Forwarded, ::Backend::Dropped>::err(
+            ::Backend::Dropped {
+                .reason = "Egress output channel send failure",
+                .errorCode = 503
+            });
+    }
+    return Common::Types::Result<::Backend::Forwarded, ::Backend::Dropped>::ok(
+        ::Backend::Forwarded { .channel = channel.name() });
+}
+
+::Backend::MessageResult IHandler::forwardTo(
+    ::Backend::IOutputChannel& channel,
+    const ::Backend::MessageView& message)
+{
+    auto res = tryForwardTo(channel, message);
+    if (res.isErr()) {
+        PROXY_LOG_WARN("Failed to forward message to output channel '{}'", channel.name());
+        return res.unwrapErr();
+    }
+    return res.unwrap();
 }
 
 void IHandler::forwardSelectedBatchTo(
@@ -224,14 +251,14 @@ void IHandler::forwardSelectedBatchTo(
     }
 }
 
-void IHandler::forwardBatchTo(
+std::size_t IHandler::forwardBatchTo(
     ::Backend::IOutputChannel& channel,
     Common::Compat::span<const ::Backend::MessageView> messages,
     Common::Compat::span<::Backend::MessageResult> outResults)
 {
     const std::size_t count = std::min(messages.size(), outResults.size());
     if (count == 0) {
-        return;
+        return 0;
     }
 
     const std::string_view outName = channel.name();
@@ -243,6 +270,7 @@ void IHandler::forwardBatchTo(
     for (std::size_t i = 0; i < count; ++i) {
         outResults[i] = makeForwardResult(outName, i < sentCount);
     }
+    return sentCount;
 }
 
 } // namespace Core::Handler
