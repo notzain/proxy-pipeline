@@ -12,7 +12,7 @@ namespace {
 
     bool sendViewAsEnvelope(IOutputChannel& channel, const MessageView& message)
     {
-        if (message.hasWireEnvelope()) {
+        if (message.isEnveloped()) {
             return channel.send(message.rawBuffer());
         }
 
@@ -74,7 +74,7 @@ ChannelSendStatus IOutputChannel::sendWithStatus(Common::Compat::span<const std:
 
 ChannelSendStatus IOutputChannel::sendWithStatus(const MessageView& message)
 {
-    if (message.hasWireEnvelope()) {
+    if (message.isEnveloped()) {
         return sendWithStatus(message.rawBuffer());
     }
 
@@ -129,7 +129,7 @@ std::size_t IOutputChannel::sendBatch(Common::Compat::span<const MessageView> me
 
     bool allHaveWireEnvelope = true;
     for (const auto& msg : messages) {
-        if (!msg.hasWireEnvelope()) {
+        if (!msg.isEnveloped()) {
             allHaveWireEnvelope = false;
             break;
         }

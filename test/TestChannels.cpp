@@ -1197,7 +1197,7 @@ TEST_CASE("Output channels take zero-copy fast path when MessageView has wire en
 
     auto parsedView = Backend::MessageView::from(*packed);
     REQUIRE(parsedView.has_value());
-    REQUIRE(parsedView->hasWireEnvelope());
+    REQUIRE(parsedView->isEnveloped());
 
     MockOutputChannel channel;
     REQUIRE(channel.send(*parsedView));

@@ -2,11 +2,13 @@
 
 #include "backend/memory/Lease.hpp"
 #include "backend/message/EnvelopeHeader.hpp"
+#include "backend/message/EnvelopeView.hpp"
 #include "backend/message/MetadataTraits.hpp"
 #include "backend/message/ProtocolId.hpp"
 #include "common/compat/Span.hpp"
 #include "common/memory/Borrow.hpp"
 #include "common/memory/ObserverPtr.hpp"
+#include "common/types/Variant.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -17,35 +19,39 @@
 namespace Backend {
 
 /**
- * @brief Zero-copy, non-owning view representing an in-flight message.
+ * @brief Non-owning view of a bare or rebound application payload without a pre-packed wire envelope.
+ */
+struct RawMessageView {
+    Common::Compat::span<const std::byte> payload { };
+    Common::Compat::span<const std::byte> metadata { };
+    std::uint64_t timestampNs { 0 };
+    ProtocolId protocol { RawProtocol };
+    std::uint8_t version { EnvelopeVersion };
+};
+
+/**
+ * @brief Uniform zero-copy, non-owning view over an in-flight message, whether enveloped or raw.
  *
- * Exposes the application payload as its primary field to users, backends, and handlers.
- * Can be constructed from native Proxy envelope wire buffers or directly by
- * custom backend transports and codecs. Encapsulates an optional transport Lease so
- * output channels can consume and forward the underlying message object transparently.
+ * Internally backed by an explicit sum type (`Common::Types::Variant<EnvelopeView, RawMessageView>`):
+ * - `EnvelopeView`: Complete, validated wire envelope (`isEnveloped() == true`).
+ * - `RawMessageView`: Bare application payload or rebound view (`isEnveloped() == false`).
  *
- * Also provides protocol-agnostic static wire format packing helpers (pack, packRaw, packInto).
+ * Also provides protocol-agnostic static wire format packing helpers (`pack`, `packRaw`, `packInto`).
  */
 class MessageView {
 public:
+    using VariantType = Common::Types::Variant<EnvelopeView, RawMessageView>;
+
     /**
      * @brief Parses and validates an envelope from a raw Proxy binary envelope buffer.
      *
      * @param buffer Non-owning view of raw bytes received from an IPC channel.
-     * @return std::optional<MessageView> Valid view if the frame is at most MaxEnvelopeFrameBytes and its
-     *         declared lengths exactly match the supplied buffer, or std::nullopt.
+     * @return `std::optional<MessageView>` holding an `EnvelopeView` if valid, or `std::nullopt`.
      */
     static std::optional<MessageView> from(Common::Compat::span<const std::byte> buffer) noexcept;
 
     /**
      * @brief Constructs a serialized binary envelope containing metadata and application payload.
-     *
-     * @param protocol Transport protocol identifier.
-     * @param metadata Non-owning view of metadata bytes.
-     * @param payload Non-owning view of payload bytes.
-     * @param timestampNs Ingress timestamp in nanoseconds (0 to use current steady/system clock).
-     * @return std::optional<std::vector<std::byte>> Serialized envelope, or std::nullopt if it exceeds wire limits.
-     * @throws std::bad_alloc If envelope storage cannot be allocated.
      */
     static std::optional<std::vector<std::byte>> pack(
         ProtocolId protocol,
@@ -56,9 +62,6 @@ public:
     /**
      * @brief Packs a strongly-typed protocol metadata struct `T` (registered via `MetadataTraits<T>`)
      *        together with an application payload.
-     *
-     * @return std::optional<std::vector<std::byte>> Serialized envelope, or std::nullopt if it exceeds wire limits.
-     * @throws std::bad_alloc If envelope storage cannot be allocated.
      */
     template <typename T>
     static std::optional<std::vector<std::byte>> pack(
@@ -77,9 +80,6 @@ public:
 
     /**
      * @brief Packs an unadorned/raw application payload (RawProtocol, empty metadata).
-     *
-     * @return std::optional<std::vector<std::byte>> Serialized envelope, or std::nullopt if it exceeds wire limits.
-     * @throws std::bad_alloc If envelope storage cannot be allocated.
      */
     static std::optional<std::vector<std::byte>> packRaw(
         Common::Compat::span<const std::byte> payload,
@@ -87,14 +87,6 @@ public:
 
     /**
      * @brief Serializes an envelope directly into a pre-allocated buffer without heap allocation.
-     *
-     * @param destination Target memory span. Must be at least sizeof(EnvelopeHeader) + meta.size() + payload.size().
-     * @param protocol Transport protocol identifier.
-     * @param metadata Metadata byte view.
-     * @param payload Payload byte view.
-     * @param timestampNs Timestamp in nanoseconds.
-     * @return std::size_t Number of bytes written into destination, or 0 if destination is too small or
-     *         the metadata, payload, or total frame exceeds the wire limits.
      */
     static std::size_t packInto(
         Common::Compat::span<std::byte> destination,
@@ -125,33 +117,41 @@ public:
 
     /**
      * @brief Constructs a new serialized binary envelope reusing @p view's metadata and timestamp with @p newPayload.
-     *
-     * @return std::optional<std::vector<std::byte>> Serialized envelope, or std::nullopt if it exceeds wire limits.
-     * @throws std::bad_alloc If envelope storage cannot be allocated.
      */
     static std::optional<std::vector<std::byte>> withPayload(
         const MessageView& view,
         Common::Compat::span<const std::byte> newPayload);
 
     /**
-     * @brief Returns a non-allocating MessageView referencing @p newPayload while preserving this message's
-     *        protocol, metadata, timestamp, and attached Lease.
-     *
-     * When passed to `IOutputChannel::send(const MessageView&)`, buffer-based transports pack the preserved
-     * metadata and new payload into an envelope, while SDK transports (e.g. `VendorOutputChannel`) transmit
-     * the updated payload directly.
+     * @brief Returns a non-allocating `MessageView` (`RawMessageView`) referencing @p newPayload while
+     *        preserving this message's protocol, metadata, timestamp, version, and attached `Lease`.
      */
     [[nodiscard]] MessageView withPayload(Common::Compat::span<const std::byte> newPayload) const noexcept;
 
     /**
-     * @brief Returns true if `rawBuffer()` contains a complete pre-packed wire envelope matching `payload()`.
+     * @brief Returns true if this view holds a complete, validated `EnvelopeView`.
      */
-    [[nodiscard]] bool hasWireEnvelope() const noexcept;
-
-    constexpr MessageView() noexcept = default;
+    [[nodiscard]] bool isEnveloped() const noexcept;
 
     /**
-     * @brief Constructs a view from explicit payload and optional raw buffer, timestamp, and metadata.
+     * @brief Returns the underlying `EnvelopeView` if enveloped, or `std::nullopt` otherwise.
+     */
+    [[nodiscard]] std::optional<EnvelopeView> asEnvelope() const noexcept;
+
+    /**
+     * @brief Returns the underlying sum type (`Variant<EnvelopeView, RawMessageView>`).
+     */
+    [[nodiscard]] const VariantType& view() const noexcept;
+
+    MessageView() noexcept = default;
+
+    /**
+     * @brief Constructs an enveloped `MessageView` from a validated `EnvelopeView`.
+     */
+    MessageView(EnvelopeView envelope) noexcept;
+
+    /**
+     * @brief Constructs a raw `MessageView` from explicit payload and optional metadata/timestamp/protocol.
      */
     explicit MessageView(
         Common::Compat::span<const std::byte> payload,
@@ -160,16 +160,11 @@ public:
         ProtocolId protocol = RawProtocol,
         Common::Compat::span<const std::byte> metadata = { }) noexcept;
 
-    MessageView(
-        Common::Compat::span<const std::byte> rawBuffer,
-        Common::Compat::span<const std::byte> metadata,
-        Common::Compat::span<const std::byte> payload,
-        ProtocolId protocol,
-        std::uint64_t timestampNs,
-        std::uint8_t version = EnvelopeVersion) noexcept;
-
     [[nodiscard]] Common::Compat::span<const std::byte> payload() const noexcept;
 
+    /**
+     * @brief Returns the complete wire frame if enveloped, or the raw payload bytes otherwise.
+     */
     [[nodiscard]] Common::Compat::span<const std::byte> rawBuffer() const noexcept;
 
     [[nodiscard]] Common::Compat::span<const std::byte> metadata() const noexcept;
@@ -186,36 +181,35 @@ public:
     void attachLease(Common::Memory::Borrow<Lease> lease) noexcept;
 
     /**
-     * @brief Returns a non-owning observer pointer to the attached active Lease, if present.
+     * @brief Returns a non-owning observer pointer to the attached active `Lease`, if present.
      */
     [[nodiscard]] Common::Memory::ObserverPtr<Lease> token() const noexcept;
 
     /**
      * @brief Deserializes protocol metadata `T` safely by value without unaligned pointer casts.
-     *
-     * Verifies both the protocol identifier via `MetadataTraits<T>` and the metadata size.
      */
     template <typename T>
     [[nodiscard]] std::optional<T> getMetadata() const noexcept
     {
         static_assert(MetadataTraits<T>::isRegistered, "Metadata type T must specialize Backend::MetadataTraits<T>");
         static_assert(std::is_trivially_copyable_v<T>, "Metadata type T must be trivially copyable");
-        if (m_protocol != MetadataTraits<T>::protocol || m_metadata.size() < sizeof(T)) {
+        if (auto env = m_view.get<EnvelopeView>()) {
+            return env->get().getMetadata<T>();
+        }
+        const auto& raw = m_view.get<RawMessageView>()->get();
+        if (raw.protocol != MetadataTraits<T>::protocol || raw.metadata.size() < sizeof(T)) {
             return std::nullopt;
         }
         T out { };
-        std::memcpy(&out, m_metadata.data(), sizeof(T));
+        std::memcpy(&out, raw.metadata.data(), sizeof(T));
         return out;
     }
 
 private:
-    Common::Compat::span<const std::byte> m_rawBuffer { };
-    Common::Compat::span<const std::byte> m_metadata { };
-    Common::Compat::span<const std::byte> m_payload { };
-    std::uint64_t m_timestampNs { 0 };
-    ProtocolId m_protocol { RawProtocol };
+    MessageView(RawMessageView raw) noexcept;
+
+    VariantType m_view { RawMessageView { } };
     Common::Memory::ObserverPtr<Lease> m_lease { };
-    std::uint8_t m_version { EnvelopeVersion };
 };
 
 } // namespace Backend

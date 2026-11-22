@@ -227,7 +227,7 @@ TEST_CASE("Backend::MessageView binary wire packing and parsing", "[message][env
 
         // Non-allocating member view.withPayload(newPayload) preserves metadata and packs on IOutputChannel::send()
         auto reboundView = view->withPayload(updatedSpan);
-        CHECK_FALSE(reboundView.hasWireEnvelope());
+        CHECK_FALSE(reboundView.isEnveloped());
         CHECK(reboundView.protocol() == Backend::MetadataTraits<Core::Net::UdpMetadata>::protocol);
         const auto reboundMeta = reboundView.getMetadata<Core::Net::UdpMetadata>();
         REQUIRE(reboundMeta.has_value());
