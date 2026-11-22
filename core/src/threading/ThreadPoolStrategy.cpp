@@ -381,15 +381,15 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
 
     // 1. Launch pool worker threads with partitioned queues
     for (std::size_t i = 0; i < m_numWorkerThreads; ++i) {
-        m_workerThreads.emplace_back([this, &handler, i](Common::Compat::stop_token stoken) {
+        m_workerThreads.emplace_back([this, &handler, i](Common::Compat::stop_token stopToken) {
             const Common::Compat::span<const std::string> channelNamesSpan(m_channelNames.data(), m_channelNames.size());
             std::mutex* handlerMutex = m_serializeHandlerAccess ? &m_handlerMutex : nullptr;
 
             if (!m_strictFifo) {
-                runSharedQueueWorker(handler, *m_sharedQueue, channelNamesSpan, handlerMutex, stoken);
+                runSharedQueueWorker(handler, *m_sharedQueue, channelNamesSpan, handlerMutex, stopToken);
                 return;
             }
-            runStrictFifoWorker(handler, *m_workerQueues[i], channelNamesSpan, handlerMutex, stoken);
+            runStrictFifoWorker(handler, *m_workerQueues[i], channelNamesSpan, handlerMutex, stopToken);
         });
     }
 
@@ -400,39 +400,35 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
     handler.forEachInputChannel([this, channelTimeout, enforceFifo, singleInputChannel, &channelIdx, enqueueBlockingFallbackCounter, ingressPauseCounter, ingressResumeCounter](::Backend::IInputChannel& channel) {
         auto* channelPtr = &channel;
         const auto currentChannelIdx = channelIdx++;
-        m_channelThreads.emplace_back([this, channelName = channel.name(), channelPtr, currentChannelIdx, singleInputChannel, channelTimeout, enforceFifo, enqueueBlockingFallbackCounter, ingressPauseCounter, ingressResumeCounter](Common::Compat::stop_token stoken) {
+        m_channelThreads.emplace_back([this, channelName = channel.name(), channelPtr, currentChannelIdx, singleInputChannel, channelTimeout, enforceFifo, enqueueBlockingFallbackCounter, ingressPauseCounter, ingressResumeCounter](Common::Compat::stop_token stopToken) {
             std::array<::Backend::IngressFrame, 64> batchFrames;
+            PollerContext ctx {
+                channelName,
+                *channelPtr,
+                currentChannelIdx,
+                singleInputChannel,
+                Common::Compat::span<::Backend::IngressFrame>(batchFrames.data(), batchFrames.size()),
+                *enqueueBlockingFallbackCounter,
+                *ingressPauseCounter,
+                *ingressResumeCounter,
+                channelTimeout,
+                stopToken
+            };
 
-            while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {
-                PollerContext ctx {
-                    channelName,
-                    *channelPtr,
-                    currentChannelIdx,
-                    singleInputChannel,
-                    Common::Compat::span<::Backend::IngressFrame>(batchFrames.data(), batchFrames.size()),
-                    *enqueueBlockingFallbackCounter,
-                    *ingressPauseCounter,
-                    *ingressResumeCounter,
-                    channelTimeout,
-                    stoken
-                };
-
-                if (!enforceFifo) {
-                    if (!pollUnconstrained(ctx, *m_sharedQueue, m_sharedFlowController.get())) {
-                        break;
-                    }
-                } else {
-                    if (!pollStrictFifo(ctx, m_workerQueues, m_workerFlowControllers)) {
-                        break;
-                    }
+            while (!stopToken.stop_requested() && m_running.load(std::memory_order_acquire)) {
+                const bool ok = enforceFifo
+                    ? pollStrictFifo(ctx, m_workerQueues, m_workerFlowControllers)
+                    : pollUnconstrained(ctx, *m_sharedQueue, m_sharedFlowController.get());
+                if (!ok) {
+                    break;
                 }
             }
         });
     });
 
     // 3. Launch background periodic step() thread
-    m_stepThread = Common::Compat::jthread([this, &handler](Common::Compat::stop_token stoken) {
-        while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {
+    m_stepThread = Common::Compat::jthread([this, &handler](Common::Compat::stop_token stopToken) {
+        while (!stopToken.stop_requested() && m_running.load(std::memory_order_acquire)) {
             if (m_serializeHandlerAccess) {
                 std::lock_guard lock(m_handlerMutex);
                 handler.step();

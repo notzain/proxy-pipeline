@@ -2,6 +2,7 @@
 #include "XmlVerificationHandler.hpp"
 #include "backend/IBackend.hpp"
 #include "backend/inproc/InProcBackend.hpp"
+#include "backend/message/EnvelopeEncoder.hpp"
 #include "backend/message/MessageView.hpp"
 #include "backend/shm/ShmBackend.hpp"
 #include "backend/socket/SocketBackend.hpp"
@@ -159,7 +160,7 @@ int main(int argc, char* argv[])
         verifier.configure(directConfig);
 
         Common::Memory::ByteView rawXmlSpan(validXmlMsg);
-        auto envelope = Backend::MessageView::packRaw(rawXmlSpan).value();
+        auto envelope = Backend::EnvelopeEncoder::packRaw(rawXmlSpan).value();
         Common::Compat::span<const std::byte> msgSpan(envelope.data(), envelope.size());
 
         std::vector<double> latenciesUs;
@@ -259,7 +260,7 @@ int main(int argc, char* argv[])
         // Brief delay to allow UDP socket binding
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
-        auto envelope = Backend::MessageView::packRaw(Common::Memory::ByteView(validXmlMsg)).value();
+        auto envelope = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(validXmlMsg)).value();
         Common::Compat::span<const std::byte> msgSpan(envelope.data(), envelope.size());
 
         auto startAll = std::chrono::steady_clock::now();
@@ -371,7 +372,7 @@ int main(int argc, char* argv[])
         // Brief delay to allow UDS socket binding
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
-        auto envelope = Backend::MessageView::packRaw(Common::Memory::ByteView(validXmlMsg)).value();
+        auto envelope = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(validXmlMsg)).value();
         Common::Compat::span<const std::byte> msgSpan(envelope.data(), envelope.size());
 
         auto startAll = std::chrono::steady_clock::now();
@@ -485,7 +486,7 @@ int main(int argc, char* argv[])
 
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
-        auto envelope = Backend::MessageView::packRaw(Common::Memory::ByteView(validXmlMsg)).value();
+        auto envelope = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(validXmlMsg)).value();
         Common::Compat::span<const std::byte> msgSpan(envelope.data(), envelope.size());
 
         auto startAll = std::chrono::steady_clock::now();
@@ -588,7 +589,7 @@ int main(int argc, char* argv[])
 
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
-        auto envelope = Backend::MessageView::packRaw(Common::Memory::ByteView(validXmlMsg)).value();
+        auto envelope = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(validXmlMsg)).value();
         Common::Compat::span<const std::byte> msgSpan(envelope.data(), envelope.size());
 
         auto startAll = std::chrono::steady_clock::now();

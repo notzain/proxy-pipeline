@@ -1,4 +1,5 @@
 #include "backend/message/IngressFrame.hpp"
+#include "backend/message/EnvelopeEncoder.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/compat/Jthread.hpp"
 #include "common/compat/Span.hpp"
@@ -290,7 +291,7 @@ TEST_CASE("Backend::IngressFrame resolves MessageView cleanly across moves", "[s
 {
     const std::string meta = "meta123";
     const std::string body = "payload456";
-    auto wire = Backend::MessageView::pack(
+    auto wire = Backend::EnvelopeEncoder::pack(
         Backend::ProtocolId { 17 },
         Common::Compat::span<const std::byte>(reinterpret_cast<const std::byte*>(meta.data()), meta.size()),
         Common::Compat::span<const std::byte>(reinterpret_cast<const std::byte*>(body.data()), body.size()),

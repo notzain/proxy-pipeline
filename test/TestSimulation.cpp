@@ -1,3 +1,4 @@
+#include "backend/message/EnvelopeEncoder.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/memory/ByteView.hpp"
 #include "core/config/Configuration.hpp"
@@ -191,7 +192,7 @@ TEST_CASE("Core::Simulation::SimulationBackend integration with IHandler", "[sim
 
     // Push envelope into ingress
     std::string payload = "Deterministic Sim Payload";
-    auto env = Backend::MessageView::packRaw(Common::Memory::ByteView(payload), 100'000ULL).value();
+    auto env = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(payload), 100'000ULL).value();
     inCh->pushMessage(env, 100'000ULL);
 
     // Run handler asynchronously to process message
@@ -241,10 +242,10 @@ TEST_CASE("IHandler reports mixed per-message batch results to the backend", "[s
     BatchResultHandler handler(backend);
     std::string firstPayload = "valid";
     std::string secondPayload = "invalid";
-    auto firstEnvelope = Backend::MessageView::packRaw(
+    auto firstEnvelope = Backend::EnvelopeEncoder::packRaw(
         Common::Compat::as_bytes(Common::Compat::span<const char>(firstPayload.data(), firstPayload.size())))
                              .value();
-    auto secondEnvelope = Backend::MessageView::packRaw(
+    auto secondEnvelope = Backend::EnvelopeEncoder::packRaw(
         Common::Compat::as_bytes(Common::Compat::span<const char>(secondPayload.data(), secondPayload.size())))
                               .value();
     std::array<Backend::MessageView, 2> messages {

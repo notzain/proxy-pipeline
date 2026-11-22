@@ -1,4 +1,5 @@
 #include "backend/message/MessageResult.hpp"
+#include "backend/message/EnvelopeEncoder.hpp"
 #include "backend/message/MessageView.hpp"
 #include "backend/vendor/VendorBackend.hpp"
 #include "backend/vendor/VendorInputChannel.hpp"
@@ -289,7 +290,7 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
     {
         Backend::Vendor::VendorOutputChannel outputChannel("vendor_out", mockManager, mockSender);
         const std::string payload = "Clean Vendor Egress Payload";
-        auto envelope = Backend::MessageView::packRaw(Common::Memory::ByteView(payload)).value();
+        auto envelope = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(payload)).value();
 
         REQUIRE(outputChannel.send(Common::Memory::ByteView(envelope)));
         REQUIRE(mockSender->sentPayloads.size() == 1);
@@ -348,7 +349,7 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         VendorTestHandler handler(backend, /*shouldDrop=*/false);
         backend.channels().registerInputChannel(std::make_unique<Backend::Vendor::VendorInputChannel>("vendor_in", backend, mockReceiver));
 
-        const auto envelope = Backend::MessageView::packRaw(Common::Memory::ByteView(std::string_view("inner"))).value();
+        const auto envelope = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(std::string_view("inner"))).value();
         const std::string envelopeBytes(reinterpret_cast<const char*>(envelope.data()), envelope.size());
         mockReceiver->enqueue(4503, envelopeBytes);
 

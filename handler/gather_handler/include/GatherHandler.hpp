@@ -2,10 +2,10 @@
 
 #include "backend/channel/IInputChannel.hpp"
 #include "backend/channel/IOutputChannel.hpp"
-#include "backend/message/InspectionHeader.hpp"
 #include "backend/message/ProtocolId.hpp"
 #include "common/memory/ObserverPtr.hpp"
 #include "core/handler/FanInHandler.hpp"
+#include "core/pipeline/InspectionHeader.hpp"
 #include <chrono>
 #include <cstdint>
 #include <mutex>

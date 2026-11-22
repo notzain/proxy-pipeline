@@ -1,4 +1,5 @@
 #include "backend/message/EnvelopeHeader.hpp"
+#include "backend/message/EnvelopeEncoder.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/compat/Latch.hpp"
 #include "common/compat/Span.hpp"
@@ -41,7 +42,7 @@ public:
         : Backend::IInputChannel(std::move(name))
     {
         for (const auto& msg : messages) {
-            auto env = Backend::MessageView::packRaw(Common::Compat::as_bytes(Common::Compat::span<const char>(msg.data(), msg.size()))).value();
+            auto env = Backend::EnvelopeEncoder::packRaw(Common::Compat::as_bytes(Common::Compat::span<const char>(msg.data(), msg.size()))).value();
             m_messages.emplace_back(reinterpret_cast<const char*>(env.data()), env.size());
         }
         if (appendMalformed) {
@@ -551,7 +552,7 @@ TEST_CASE("Ingress accounting is consistent across execution models", "[channel]
     const auto initialLatency = latencyHistogram.count();
 
     const std::string payload = "valid";
-    const auto expectedBytes = Backend::MessageView::packRaw(
+    const auto expectedBytes = Backend::EnvelopeEncoder::packRaw(
         Common::Compat::as_bytes(Common::Compat::span<const char>(payload.data(), payload.size())))
                                    .value()
                                    .size();
@@ -1109,7 +1110,7 @@ TEST_CASE("Envelope packing and parsing enforce frame bounds", "[backend][envelo
 {
     const std::size_t maxPayloadSize = Backend::MaxEnvelopeFrameBytes - sizeof(Backend::EnvelopeHeader);
     std::vector<std::byte> payload(maxPayloadSize);
-    auto maxFrame = Backend::MessageView::packRaw(payload);
+    auto maxFrame = Backend::EnvelopeEncoder::packRaw(payload);
 
     REQUIRE(maxFrame.has_value());
     REQUIRE(maxFrame->size() == Backend::MaxEnvelopeFrameBytes);
@@ -1117,8 +1118,8 @@ TEST_CASE("Envelope packing and parsing enforce frame bounds", "[backend][envelo
 
     payload.push_back(std::byte { 0 });
     std::vector<std::byte> destination(Backend::MaxEnvelopeFrameBytes + 1);
-    CHECK(Backend::MessageView::packInto(destination, Backend::RawProtocol, { }, payload) == 0);
-    CHECK_FALSE(Backend::MessageView::packRaw(payload).has_value());
+    CHECK(Backend::EnvelopeEncoder::packInto(destination, Backend::RawProtocol, { }, payload) == 0);
+    CHECK_FALSE(Backend::EnvelopeEncoder::packRaw(payload).has_value());
 
     std::vector<std::byte> malformedHeader(sizeof(Backend::EnvelopeHeader));
     REQUIRE(Backend::writeEnvelopeHeader(
@@ -1129,7 +1130,7 @@ TEST_CASE("Envelope packing and parsing enforce frame bounds", "[backend][envelo
         == sizeof(Backend::EnvelopeHeader));
     CHECK_FALSE(Backend::MessageView::from(malformedHeader).has_value());
 
-    auto trailingBytes = Backend::MessageView::packRaw({ }).value();
+    auto trailingBytes = Backend::EnvelopeEncoder::packRaw({ }).value();
     trailingBytes.push_back(std::byte { 0 });
     CHECK_FALSE(Backend::MessageView::from(trailingBytes).has_value());
 
@@ -1146,7 +1147,7 @@ TEST_CASE("MessageView preserves version and unparsed metadata across withPayloa
     const std::vector<std::byte> originalPayload = { std::byte { 'O' }, std::byte { 'L' }, std::byte { 'D' } };
     const std::uint64_t ingressTimestamp = 1234567890ULL;
 
-    auto packed = Backend::MessageView::pack(
+    auto packed = Backend::EnvelopeEncoder::pack(
         Backend::RawProtocol,
         Common::Compat::span<const std::byte>(originalMeta.data(), originalMeta.size()),
         Common::Compat::span<const std::byte>(originalPayload.data(), originalPayload.size()),
@@ -1171,7 +1172,7 @@ TEST_CASE("MessageView preserves version and unparsed metadata across withPayloa
     CHECK(std::memcmp(reboundView.metadata().data(), originalMeta.data(), originalMeta.size()) == 0);
 
     // Pack rebound view and verify downstream unpacks identical metadata
-    auto repacked = Backend::MessageView::withPayload(*view, Common::Compat::span<const std::byte>(newPayload.data(), newPayload.size()));
+    auto repacked = Backend::EnvelopeEncoder::withPayload(*view, Common::Compat::span<const std::byte>(newPayload.data(), newPayload.size()));
     REQUIRE(repacked.has_value());
 
     auto downstreamView = Backend::MessageView::from(*repacked);
@@ -1188,7 +1189,7 @@ TEST_CASE("Output channels take zero-copy fast path when MessageView has wire en
 {
     const std::vector<std::byte> meta = { std::byte { 0xDE }, std::byte { 0xAD } };
     const std::vector<std::byte> payload = { std::byte { 'P' }, std::byte { 'A' }, std::byte { 'S' }, std::byte { 'S' } };
-    auto packed = Backend::MessageView::pack(
+    auto packed = Backend::EnvelopeEncoder::pack(
         Backend::RawProtocol,
         Common::Compat::span<const std::byte>(meta.data(), meta.size()),
         Common::Compat::span<const std::byte>(payload.data(), payload.size()),

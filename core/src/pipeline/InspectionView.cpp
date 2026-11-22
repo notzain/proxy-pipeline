@@ -1,9 +1,11 @@
-#include "backend/message/InspectionView.hpp"
+#include "core/pipeline/InspectionView.hpp"
+#include "backend/message/EnvelopeEncoder.hpp"
+#include <algorithm>
 #include <array>
 
-namespace Backend {
+namespace Core::Pipeline {
 
-std::optional<InspectionView> InspectionView::from(const MessageView& message) noexcept
+std::optional<InspectionView> InspectionView::from(const Backend::MessageView& message) noexcept
 {
     const auto meta = message.metadata();
     if (meta.size() < sizeof(InspectionHeader)) {
@@ -20,7 +22,7 @@ std::optional<InspectionView> InspectionView::from(const MessageView& message) n
     return InspectionView(message, header);
 }
 
-std::optional<std::vector<std::byte>> InspectionView::pack(const MessageView& message, const InspectionHeader& header)
+std::optional<std::vector<std::byte>> InspectionView::pack(const Backend::MessageView& message, const InspectionHeader& header)
 {
     const auto origMeta = message.metadata();
     const std::size_t combinedMetaSize = sizeof(InspectionHeader) + origMeta.size();
@@ -46,7 +48,7 @@ std::optional<std::vector<std::byte>> InspectionView::pack(const MessageView& me
         std::memcpy(metaPtr + sizeof(InspectionHeader), origMeta.data(), origMeta.size());
     }
 
-    return MessageView::pack(
+    return Backend::EnvelopeEncoder::pack(
         message.protocol(),
         Common::Compat::span<const std::byte>(metaPtr, combinedMetaSize),
         message.payload(),
@@ -64,4 +66,4 @@ Common::Compat::span<const std::byte> InspectionView::extractMetadata() const no
     return meta.subspan(sizeof(InspectionHeader), length);
 }
 
-} // namespace Backend
+} // namespace Core::Pipeline

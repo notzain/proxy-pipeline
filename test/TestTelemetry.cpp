@@ -1,3 +1,4 @@
+#include "backend/message/EnvelopeEncoder.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/memory/ByteView.hpp"
 #include "core/handler/IHandler.hpp"
@@ -162,7 +163,7 @@ TEST_CASE("Core::Telemetry integration with IHandler pipeline execution", "[tele
                               .count())
         - 50000; // 50 microseconds ago
 
-    auto env = Backend::MessageView::packRaw(Common::Memory::ByteView(payload), pastNs).value();
+    auto env = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(payload), pastNs).value();
     auto optView = Backend::MessageView::from(env);
     REQUIRE(optView.has_value());
 

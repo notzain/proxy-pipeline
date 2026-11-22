@@ -87,6 +87,26 @@ bool ShmRingBuffer::isValid() const noexcept
         && m_capacity != 0 && !m_corrupted.load(std::memory_order_relaxed);
 }
 
+namespace {
+
+    struct FileLock {
+        explicit FileLock(int descriptor)
+            : fd(descriptor)
+        {
+        }
+        ~FileLock() { unlock(); }
+        void unlock()
+        {
+            if (fd >= 0) {
+                ::flock(fd, LOCK_UN);
+                fd = -1;
+            }
+        }
+        int fd;
+    };
+
+} // namespace
+
 void ShmRingBuffer::mapMemory(std::size_t capacity)
 {
     unmapMemory();
@@ -122,39 +142,32 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
         return;
     }
 
-    struct FileLock {
-        explicit FileLock(int descriptor)
-            : fd(descriptor)
+    FileLock fileLock { m_fd };
+    struct MapRollbackGuard {
+        ShmRingBuffer& ring;
+        FileLock& lock;
+        bool committed { false };
+
+        ~MapRollbackGuard()
         {
-        }
-        ~FileLock() { unlock(); }
-        void unlock()
-        {
-            if (fd >= 0) {
-                ::flock(fd, LOCK_UN);
-                fd = -1;
+            if (!committed) {
+                lock.unlock();
+                ring.unmapMemory();
             }
         }
-        int fd;
-    } fileLock { m_fd };
+    } rollback { *this, fileLock };
 
     struct stat st { };
     if (::fstat(m_fd, &st) != 0) {
         PROXY_LOG_ERROR("Failed to inspect shared memory file '{filePath}': {errorMessage}", m_path, std::strerror(errno));
-        fileLock.unlock();
-        unmapMemory();
         return;
     }
     if (!S_ISREG(st.st_mode) || st.st_uid != ::geteuid()) {
         PROXY_LOG_ERROR("Shared memory path '{filePath}' is not a regular file owned by this user", m_path);
-        fileLock.unlock();
-        unmapMemory();
         return;
     }
     if (::fchmod(m_fd, S_IRUSR | S_IWUSR) != 0) {
         PROXY_LOG_ERROR("Failed to restrict permissions on '{filePath}': {errorMessage}", m_path, std::strerror(errno));
-        fileLock.unlock();
-        unmapMemory();
         return;
     }
 
@@ -163,14 +176,10 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
         if (::ftruncate(m_fd, static_cast<off_t>(totalBytes)) != 0) {
             PROXY_LOG_ERROR("Failed to truncate shared memory file '{filePath}': {errorMessage}",
                 m_path, std::strerror(errno), totalBytes);
-            fileLock.unlock();
-            unmapMemory();
             return;
         }
     } else if (st.st_size < 0 || static_cast<std::uintmax_t>(st.st_size) != totalBytes) {
         PROXY_LOG_ERROR("Shared memory file '{filePath}' has an incompatible size", m_path);
-        fileLock.unlock();
-        unmapMemory();
         return;
     }
 
@@ -178,8 +187,6 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
     if (m_mappedMemory == MAP_FAILED) {
         PROXY_LOG_ERROR("Failed to mmap shared memory file '{filePath}': {errorMessage}", m_path, std::strerror(errno));
         m_mappedMemory = nullptr;
-        fileLock.unlock();
-        unmapMemory();
         return;
     }
 
@@ -187,6 +194,20 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
     m_header = static_cast<ShmHeader*>(m_mappedMemory);
     m_slots = reinterpret_cast<ShmSlot*>(static_cast<char*>(m_mappedMemory) + sizeof(ShmHeader));
 
+    if (!initializeOrValidateHeader(capacity, isNewlyCreated)) {
+        return;
+    }
+
+    m_slotLeases.resize(capacity);
+    for (std::size_t i = 0; i < capacity; ++i) {
+        m_slotLeases[i].ring = this;
+        m_slotLeases[i].slot = &m_slots[i];
+    }
+    rollback.committed = true;
+}
+
+bool ShmRingBuffer::initializeOrValidateHeader(std::size_t capacity, bool isNewlyCreated)
+{
     if (isNewlyCreated) {
         m_header->version = ShmHeader::Version;
         m_header->capacity = static_cast<uint32_t>(capacity);
@@ -203,23 +224,19 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
         ShmSignaler::init(&m_header->notFullSync);
         std::atomic_thread_fence(std::memory_order_release);
         m_header->magic = ShmHeader::Magic;
-    } else if (m_header->magic != ShmHeader::Magic
+        return true;
+    }
+
+    if (m_header->magic != ShmHeader::Magic
         || m_header->version != ShmHeader::Version
         || m_header->capacity != capacity
         || m_header->capacity == 0
         || (m_header->capacity & (m_header->capacity - 1)) != 0
         || m_header->slotPayloadSize != MaxPayloadBytes) {
         PROXY_LOG_ERROR("Shared memory file '{filePath}' has an incompatible header", m_path);
-        fileLock.unlock();
-        unmapMemory();
-        return;
+        return false;
     }
-
-    m_slotLeases.resize(capacity);
-    for (std::size_t i = 0; i < capacity; ++i) {
-        m_slotLeases[i].ring = this;
-        m_slotLeases[i].slot = &m_slots[i];
-    }
+    return true;
 }
 
 void ShmRingBuffer::unmapMemory()

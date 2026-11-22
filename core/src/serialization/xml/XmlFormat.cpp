@@ -1,4 +1,5 @@
 #include "core/serialization/xml/XmlFormat.hpp"
+#include "XmlScalarParser.hpp"
 
 #if defined(PROXY_HAS_PUGIXML) && PROXY_HAS_PUGIXML
 
@@ -98,44 +99,13 @@ namespace {
         }
 
         if (childCount == 0 && attrCount == 0) {
-            // Leaf node text content
-            std::string_view text = node.text().as_string();
-            // Trim whitespace
-            auto start = text.find_first_not_of(" \t\r\n");
-            if (start == std::string::npos) {
-                // Empty element
+            const std::string_view trimmed = Detail::trimWhitespace(node.text().as_string());
+            if (trimmed.empty()) {
                 Ir::Value val;
                 val.raw() = Ir::ObjectType { };
                 return val;
             }
-            auto end = text.find_last_not_of(" \t\r\n");
-            std::string_view trimmed = text.substr(start, end - start + 1);
-
-            Ir::Value val;
-            // Infer primitive type or store string / string_view
-            if (trimmed == "true") {
-                val.raw() = true;
-            } else if (trimmed == "false") {
-                val.raw() = false;
-            } else {
-                char* endPtr = nullptr;
-                long long ival = std::strtoll(trimmed.data(), &endPtr, 10);
-                if (endPtr == trimmed.data() + trimmed.size()) {
-                    val.raw() = static_cast<std::int64_t>(ival);
-                } else {
-                    double dval = std::strtod(trimmed.data(), &endPtr);
-                    if (endPtr == trimmed.data() + trimmed.size()) {
-                        val.raw() = dval;
-                    } else {
-                        if (inPlace) {
-                            val.raw() = trimmed;
-                        } else {
-                            val.raw() = std::string(trimmed);
-                        }
-                    }
-                }
-            }
-            return val;
+            return Detail::parseScalarValue(trimmed, inPlace);
         }
 
         if (allItems && childCount > 0 && attrCount == 0) {
@@ -154,34 +124,8 @@ namespace {
 
         // Object with attributes and/or child elements
         Ir::ObjectType obj;
-
-        // Parse attributes into object fields
         for (const auto& attr : node.attributes()) {
-            std::string_view attrVal = attr.value();
-            Ir::Value parsedAttr;
-            if (attrVal == "true") {
-                parsedAttr.raw() = true;
-            } else if (attrVal == "false") {
-                parsedAttr.raw() = false;
-            } else {
-                char* endPtr = nullptr;
-                long long ival = std::strtoll(attrVal.data(), &endPtr, 10);
-                if (endPtr == attrVal.data() + attrVal.size()) {
-                    parsedAttr.raw() = static_cast<std::int64_t>(ival);
-                } else {
-                    double dval = std::strtod(attrVal.data(), &endPtr);
-                    if (endPtr == attrVal.data() + attrVal.size()) {
-                        parsedAttr.raw() = dval;
-                    } else {
-                        if (inPlace) {
-                            parsedAttr.raw() = attrVal;
-                        } else {
-                            parsedAttr.raw() = std::string(attrVal);
-                        }
-                    }
-                }
-            }
-            obj[attr.name()] = std::move(parsedAttr);
+            obj[attr.name()] = Detail::parseScalarValue(attr.value(), inPlace);
         }
 
         // Parse child elements into object fields

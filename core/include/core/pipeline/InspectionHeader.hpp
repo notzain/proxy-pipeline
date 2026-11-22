@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace Backend {
+namespace Core::Pipeline {
 
 inline constexpr std::uint64_t PipelineInspectionMagic = 0x50585F494E535043ULL; // "PX_INSPC"
 
@@ -34,4 +34,4 @@ struct InspectionHeader {
 
 static_assert(sizeof(InspectionHeader) == 30, "InspectionHeader must be packed to exactly 30 bytes");
 
-} // namespace Backend
+} // namespace Core::Pipeline

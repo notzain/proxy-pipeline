@@ -1,6 +1,5 @@
 #include "common/io/UniqueFd.hpp"
 #include "common/memory/Borrow.hpp"
-#include "common/memory/NotNull.hpp"
 #include "common/memory/ObserverPtr.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -82,45 +81,6 @@ TEST_CASE("Common::Io::UniqueFd lifecycle and RAII ownership")
         CHECK(ufd.get() == pfd[1]);
         ufd.reset(-1);
         CHECK_FALSE(ufd.isValid());
-    }
-}
-
-TEST_CASE("Common::Memory::NotNull guarantees and semantics")
-{
-    int value = 42;
-
-    SECTION("Construct from valid raw pointer")
-    {
-        Common::Memory::NotNull<int*> notNullPtr(&value);
-        CHECK(*notNullPtr == 42);
-        *notNullPtr = 99;
-        CHECK(value == 99);
-    }
-
-    SECTION("Construct from ObserverPtr")
-    {
-        value = 42;
-        Common::Memory::ObserverPtr<int> obs(&value);
-        Common::Memory::NotNull<Common::Memory::ObserverPtr<int>> notNullObs(obs);
-        CHECK(*notNullObs == 42);
-        *notNullObs = 123;
-        CHECK(value == 123);
-        CHECK(notNullObs.get() == obs);
-    }
-
-    SECTION("Implicit conversion to underlying pointer type")
-    {
-        Common::Memory::NotNull<int*> notNullPtr(&value);
-        int* raw = notNullPtr;
-        CHECK(raw == &value);
-    }
-
-    SECTION("Comparison with raw pointer and ObserverPtr")
-    {
-        Common::Memory::NotNull<int*> p1(&value);
-        Common::Memory::NotNull<int*> p2(&value);
-        CHECK(p1 == p2);
-        CHECK(p1 == &value);
     }
 }
 

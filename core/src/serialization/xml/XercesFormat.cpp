@@ -1,4 +1,5 @@
 #include "core/serialization/xml/XercesFormat.hpp"
+#include "XmlScalarParser.hpp"
 
 #if defined(PROXY_HAS_XERCES) && PROXY_HAS_XERCES
 
@@ -224,36 +225,13 @@ namespace {
 
         if (childCount == 0 && !hasAttrs) {
             TranscodeString text(elem->getTextContent());
-            std::string_view sv = text.view();
-            auto start = sv.find_first_not_of(" \t\r\n");
-            if (start == std::string_view::npos) {
+            const std::string_view trimmed = Detail::trimWhitespace(text.view());
+            if (trimmed.empty()) {
                 Ir::Value val;
                 val.raw() = Ir::ObjectType { };
                 return val;
             }
-            auto end = sv.find_last_not_of(" \t\r\n");
-            std::string_view trimmed = sv.substr(start, end - start + 1);
-
-            Ir::Value val;
-            if (trimmed == "true") {
-                val.raw() = true;
-            } else if (trimmed == "false") {
-                val.raw() = false;
-            } else {
-                char* endPtr = nullptr;
-                long long ival = std::strtoll(trimmed.data(), &endPtr, 10);
-                if (endPtr == trimmed.data() + trimmed.size()) {
-                    val.raw() = static_cast<std::int64_t>(ival);
-                } else {
-                    double dval = std::strtod(trimmed.data(), &endPtr);
-                    if (endPtr == trimmed.data() + trimmed.size()) {
-                        val.raw() = dval;
-                    } else {
-                        val.raw() = std::string(trimmed);
-                    }
-                }
-            }
-            return val;
+            return Detail::parseScalarValue(trimmed, false);
         }
 
         if (allItems && childCount > 0 && !hasAttrs) {
@@ -279,27 +257,7 @@ namespace {
                 auto* attr = static_cast<xercesc::DOMAttr*>(attrs->item(i));
                 TranscodeString nameStr(attr->getName());
                 TranscodeString valStr(attr->getValue());
-                std::string_view attrVal = valStr.view();
-                Ir::Value parsedAttr;
-                if (attrVal == "true") {
-                    parsedAttr.raw() = true;
-                } else if (attrVal == "false") {
-                    parsedAttr.raw() = false;
-                } else {
-                    char* endPtr = nullptr;
-                    long long ival = std::strtoll(attrVal.data(), &endPtr, 10);
-                    if (endPtr == attrVal.data() + attrVal.size()) {
-                        parsedAttr.raw() = static_cast<std::int64_t>(ival);
-                    } else {
-                        double dval = std::strtod(attrVal.data(), &endPtr);
-                        if (endPtr == attrVal.data() + attrVal.size()) {
-                            parsedAttr.raw() = dval;
-                        } else {
-                            parsedAttr.raw() = std::string(attrVal);
-                        }
-                    }
-                }
-                obj[std::string(nameStr.view())] = std::move(parsedAttr);
+                obj[std::string(nameStr.view())] = Detail::parseScalarValue(valStr.view(), false);
             }
         }
 

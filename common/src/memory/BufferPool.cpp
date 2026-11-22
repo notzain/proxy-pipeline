@@ -38,16 +38,6 @@ std::uint32_t BufferPool::popFreeIndex() noexcept
     }
 }
 
-std::optional<BufferSlice> BufferPool::acquire()
-{
-    const std::uint32_t idx = popFreeIndex();
-    if (idx == InvalidIndex) {
-        return std::nullopt;
-    }
-    std::byte* blockData = m_storage.data() + (static_cast<std::size_t>(idx) * m_blockSize);
-    return BufferSlice(blockData, m_blockSize, static_cast<std::size_t>(idx), shared_from_this());
-}
-
 std::optional<BufferPool::ClaimedBlock> BufferPool::acquireBlock() noexcept
 {
     const std::uint32_t idx = popFreeIndex();

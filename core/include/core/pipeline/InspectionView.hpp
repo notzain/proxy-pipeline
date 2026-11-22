@@ -1,22 +1,22 @@
 #pragma once
 
-#include "backend/message/InspectionHeader.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/compat/Span.hpp"
-#include <algorithm>
+#include "core/pipeline/InspectionHeader.hpp"
 #include <cstddef>
 #include <cstring>
 #include <optional>
+#include <type_traits>
 #include <vector>
 
-namespace Backend {
+namespace Core::Pipeline {
 
 /**
  * @brief Zero-copy, non-owning view wrapper around an in-flight inspection message.
  *
- * Inspects the metadata of a MessageView for a valid InspectionHeader.
+ * Inspects the metadata of a Backend::MessageView for a valid InspectionHeader.
  * Provides extractHeader() and extractMetadata() to access the tunneled payload,
- * and a static pack() helper to produce an inspection envelope wrapping a MessageView.
+ * and a static pack() helper to produce an inspection envelope wrapping a Backend::MessageView.
  */
 class InspectionView {
 public:
@@ -26,7 +26,7 @@ public:
      * @param message Message view to inspect.
      * @return std::optional<InspectionView> Valid view if magic matches and split indices are valid, else std::nullopt.
      */
-    static std::optional<InspectionView> from(const MessageView& message) noexcept;
+    static std::optional<InspectionView> from(const Backend::MessageView& message) noexcept;
 
     /**
      * @brief Creates a new serialized binary envelope wrapping @p message with an InspectionHeader.
@@ -39,12 +39,12 @@ public:
      * @return std::optional<std::vector<std::byte>> The serialized envelope, or std::nullopt if it exceeds wire limits.
      * @throws std::bad_alloc If envelope storage cannot be allocated.
      */
-    static std::optional<std::vector<std::byte>> pack(const MessageView& message, const InspectionHeader& header);
+    static std::optional<std::vector<std::byte>> pack(const Backend::MessageView& message, const InspectionHeader& header);
 
     /**
-     * @brief Returns the underlying MessageView.
+     * @brief Returns the underlying Backend::MessageView.
      */
-    [[nodiscard]] const MessageView& messageView() const noexcept { return m_message; }
+    [[nodiscard]] const Backend::MessageView& messageView() const noexcept { return m_message; }
 
     /**
      * @brief Returns the parsed InspectionHeader by value.
@@ -73,14 +73,14 @@ public:
     }
 
 private:
-    explicit InspectionView(const MessageView& message, const InspectionHeader& header) noexcept
+    explicit InspectionView(const Backend::MessageView& message, const InspectionHeader& header) noexcept
         : m_message(message)
         , m_header(header)
     {
     }
 
-    MessageView m_message;
+    Backend::MessageView m_message;
     InspectionHeader m_header;
 };
 
-} // namespace Backend
+} // namespace Core::Pipeline

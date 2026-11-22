@@ -1,9 +1,10 @@
 #include "GatherHandler.hpp"
 #include "backend/IBackend.hpp"
-#include "backend/message/InspectionHeader.hpp"
-#include "backend/message/InspectionView.hpp"
+#include "backend/message/EnvelopeEncoder.hpp"
 #include "backend/message/MessageView.hpp"
 #include "core/config/Configuration.hpp"
+#include "core/pipeline/InspectionHeader.hpp"
+#include "core/pipeline/InspectionView.hpp"
 #include "log/Log.hpp"
 #include <sstream>
 #include <string>
@@ -66,7 +67,7 @@ Backend::MessageResult GatherHandler::onMessageReceived(
     std::string_view channelName,
     const Backend::MessageView& message)
 {
-    auto inspViewOpt = Backend::InspectionView::from(message);
+    auto inspViewOpt = Core::Pipeline::InspectionView::from(message);
     if (!inspViewOpt.has_value()) {
         PROXY_LOG_WARN("Received message on '{}' without valid InspectionHeader (protocol={:#x}); passing raw or dropping",
             channelName, static_cast<unsigned>(message.protocol().value()));
@@ -94,7 +95,7 @@ Backend::MessageResult GatherHandler::onMessageReceived(
 
         auto it = m_pending.find(corrId);
         if (it == m_pending.end()) {
-            if (header.verdict == Backend::InspectionVerdict::Reject || header.verdict == Backend::InspectionVerdict::Error) {
+            if (header.verdict == Core::Pipeline::InspectionVerdict::Reject || header.verdict == Core::Pipeline::InspectionVerdict::Error) {
                 PROXY_LOG_WARN("Early rejection for correlationId={} on split {}", corrId, splitIdx);
                 return Backend::Dropped { .reason = "Inspection split reported rejection", .errorCode = static_cast<int>(header.errorCode) };
             }
@@ -118,7 +119,7 @@ Backend::MessageResult GatherHandler::onMessageReceived(
 
         auto& entry = it->second;
 
-        if (header.verdict == Backend::InspectionVerdict::Reject || header.verdict == Backend::InspectionVerdict::Error) {
+        if (header.verdict == Core::Pipeline::InspectionVerdict::Reject || header.verdict == Core::Pipeline::InspectionVerdict::Error) {
             entry.hasRejection = true;
             entry.rejectionErrorCode = header.errorCode;
             shouldDropFast = true;
@@ -141,31 +142,31 @@ Backend::MessageResult GatherHandler::onMessageReceived(
         return Backend::Dropped { .reason = dropReason, .errorCode = static_cast<int>(header.errorCode) };
     }
 
-    if (shouldForward) {
-        auto& outChan = outputChannel();
-        PROXY_LOG_INFO("All {} splits gathered for correlationId={} (restoring protocol={}, {} meta bytes); forwarding to '{}'",
-            totalSplits, corrId, static_cast<unsigned>(originalProtocol.value()), completedMetadata.size(), outChan.name());
-
-        const auto restoredMsg = Backend::MessageView::pack(
-            originalProtocol,
-            Common::Compat::span<const std::byte>(completedMetadata.data(), completedMetadata.size()),
-            Common::Compat::span<const std::byte>(completedPayload.data(), completedPayload.size()),
-            message.timestampNs());
-        if (!restoredMsg) {
-            PROXY_LOG_WARN("Could not restore gathered envelope: message exceeds envelope size limit");
-            return Backend::Dropped { .reason = "Gathered message exceeds envelope size limit", .errorCode = 413 };
-        }
-
-        auto optView = Backend::MessageView::from(Common::Compat::span<const std::byte>(restoredMsg->data(), restoredMsg->size()));
-        if (optView && outChan.send(*optView)) {
-            return Backend::Forwarded { .channel = outChan.name() };
-        }
-
-        PROXY_LOG_WARN("Failed to forward gathered message to '{}'", outChan.name());
-        return Backend::Dropped { .reason = "Failed to send to output channel", .errorCode = 500 };
+    if (!shouldForward) {
+        return Backend::Consumed { };
     }
 
-    return Backend::Consumed { };
+    auto& outChan = outputChannel();
+    PROXY_LOG_INFO("All {} splits gathered for correlationId={} (restoring protocol={}, {} meta bytes); forwarding to '{}'",
+        totalSplits, corrId, static_cast<unsigned>(originalProtocol.value()), completedMetadata.size(), outChan.name());
+
+    const auto restoredMsg = Backend::EnvelopeEncoder::pack(
+        originalProtocol,
+        Common::Compat::span<const std::byte>(completedMetadata.data(), completedMetadata.size()),
+        Common::Compat::span<const std::byte>(completedPayload.data(), completedPayload.size()),
+        message.timestampNs());
+    if (!restoredMsg) {
+        PROXY_LOG_WARN("Could not restore gathered envelope: message exceeds envelope size limit");
+        return Backend::Dropped { .reason = "Gathered message exceeds envelope size limit", .errorCode = 413 };
+    }
+
+    auto optView = Backend::MessageView::from(Common::Compat::span<const std::byte>(restoredMsg->data(), restoredMsg->size()));
+    if (optView && outChan.send(*optView)) {
+        return Backend::Forwarded { .channel = outChan.name() };
+    }
+
+    PROXY_LOG_WARN("Failed to forward gathered message to '{}'", outChan.name());
+    return Backend::Dropped { .reason = "Failed to send to output channel", .errorCode = 500 };
 }
 
 } // namespace Proxy::Handler
