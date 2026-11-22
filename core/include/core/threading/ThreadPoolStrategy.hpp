@@ -56,6 +56,9 @@ public:
     [[nodiscard]] bool isRunning() const noexcept override;
 
 private:
+    void ensureWorkerQueues();
+    void ensureSharedQueue();
+
     std::size_t m_numWorkerThreads;
     bool m_strictFifo { true };
     const bool m_serializeHandlerAccess;

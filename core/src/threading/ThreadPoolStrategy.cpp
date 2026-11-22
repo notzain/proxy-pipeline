@@ -101,30 +101,25 @@ namespace {
         return runEnd;
     }
 
-    bool channelFailed(std::string_view channelName, const Common::Net::ReceiveError& error)
+    void updateIngressFlowControl(
+        ::Backend::IInputChannel& channel,
+        bool throttled,
+        Core::Telemetry::Counter& pauseCounter,
+        Core::Telemetry::Counter& resumeCounter)
     {
-        if (error.is<Common::Net::ReceiveTimeout>()) {
-            return false;
+        if (throttled) {
+            if (!channel.isIngressPaused()) {
+                channel.pauseIngress();
+                pauseCounter.increment();
+            }
+            return;
         }
-        if (error.is<Common::Net::ReceiveClosed>()) {
-            PROXY_LOG_ERROR("Input channel '{channel}' is closed", channelName);
-            return true;
-        }
-        {
-            PROXY_LOG_ERROR("Input channel '{channel}' failed: {errorMessage}",
-                channelName, error.message());
-            return true;
+        if (channel.isIngressPaused()) {
+            channel.resumeIngress();
+            resumeCounter.increment();
         }
     }
 
-    bool channelFailed(std::string_view channelName, const Common::Net::BatchResult& result)
-    {
-        return !result.isOk() && channelFailed(channelName, result.unwrapErr().cause);
-    }
-
-    /**
-     * @brief Context bundle grouping all invariant dependencies required by channel poller loops.
-     */
     struct PollerContext {
         std::string_view channelName;
         ::Backend::IInputChannel& channel;
@@ -146,39 +141,24 @@ namespace {
         SharedQueueType& sharedQueue,
         Common::Net::FlowController* flowController)
     {
-        // Dynamic Ingress Flow Control via FlowController
         if (flowController) {
-            if (flowController->update(sharedQueue.size())) {
-                if (!ctx.channel.isIngressPaused()) {
-                    ctx.channel.pauseIngress();
-                    ctx.ingressPauseCounter.increment();
-                }
-            } else if (ctx.channel.isIngressPaused()) {
-                ctx.channel.resumeIngress();
-                ctx.ingressResumeCounter.increment();
-            }
-        }
-        if (ctx.channel.isIngressPaused()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            return true;
+            updateIngressFlowControl(
+                ctx.channel,
+                flowController->update(sharedQueue.size()),
+                ctx.ingressPauseCounter,
+                ctx.ingressResumeCounter);
         }
 
-        auto result = ctx.channel.receiveBatch(ctx.frames, ctx.timeout);
-        const bool failed = channelFailed(ctx.channelName, result);
-        const std::size_t received = result.isOk() ? result.unwrap() : result.unwrapErr().receivedCount;
-        if (failed && received == 0) {
-            return false;
-        }
-
+        const auto outcome = Detail::pollChannelBatch(ctx.channel, ctx.frames, ctx.timeout);
         const auto chIdx = static_cast<std::uint16_t>(ctx.channelIdx);
-        for (std::size_t i = 0; i < received; ++i) {
+        for (std::size_t i = 0; i < outcome.receivedCount; ++i) {
             ctx.frames[i].setChannelIndex(chIdx);
             if (!sharedQueue.tryPush(std::move(ctx.frames[i]))) {
                 ctx.enqueueBlockingFallbackCounter.increment();
                 sharedQueue.push(std::move(ctx.frames[i]), ctx.stoken);
             }
         }
-        return !failed;
+        return outcome.keepRunning;
     }
 
     /**
@@ -189,55 +169,27 @@ namespace {
         Common::Compat::span<const std::unique_ptr<QueueType>> queues,
         Common::Compat::span<const std::unique_ptr<Common::Net::FlowController>> flowControllers)
     {
-        // Dynamic Ingress Flow Control via per-worker FlowControllers
         bool anyThrottled = false;
         for (std::size_t i = 0; i < queues.size() && i < flowControllers.size(); ++i) {
             if (flowControllers[i] && flowControllers[i]->update(queues[i]->size())) {
                 anyThrottled = true;
             }
         }
+        updateIngressFlowControl(ctx.channel, anyThrottled, ctx.ingressPauseCounter, ctx.ingressResumeCounter);
 
-        if (anyThrottled) {
-            if (!ctx.channel.isIngressPaused()) {
-                ctx.channel.pauseIngress();
-                ctx.ingressPauseCounter.increment();
-            }
-        } else if (ctx.channel.isIngressPaused()) {
-            ctx.channel.resumeIngress();
-            ctx.ingressResumeCounter.increment();
-        }
-        if (ctx.channel.isIngressPaused()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            return true;
-        }
-
-        auto result = ctx.channel.receiveBatch(ctx.frames, ctx.timeout);
-
-        const bool failed = channelFailed(ctx.channelName, result);
-        const std::size_t received = result.isOk() ? result.unwrap() : result.unwrapErr().receivedCount;
-        if (failed && received == 0) {
-            return false;
-        }
-        if (received == 0) {
-            return !failed;
+        const auto outcome = Detail::pollChannelBatch(ctx.channel, ctx.frames, ctx.timeout);
+        if (outcome.receivedCount == 0) {
+            return outcome.keepRunning;
         }
 
         // Coalesce consecutive packets that hash to the same worker into a single pushBatch() call.
         const std::size_t numWorkers = queues.size();
         const auto chIdx = static_cast<std::uint16_t>(ctx.channelIdx);
         std::size_t runStart = 0;
-        while (runStart < received) {
-            const std::size_t workerIdx = computeFlowWorkerIndex(
-                ctx.channelIdx,
-                ctx.frames[runStart],
-                numWorkers);
+        while (runStart < outcome.receivedCount) {
+            const std::size_t workerIdx = computeFlowWorkerIndex(ctx.channelIdx, ctx.frames[runStart], numWorkers);
             const std::size_t runEnd = findContiguousFlowRun(
-                runStart,
-                received,
-                ctx.channelIdx,
-                ctx.frames,
-                workerIdx,
-                numWorkers);
+                runStart, outcome.receivedCount, ctx.channelIdx, ctx.frames, workerIdx, numWorkers);
             const std::size_t runCount = runEnd - runStart;
 
             auto populateFrames = [&](::Backend::IngressFrame& slot, std::size_t idx) {
@@ -245,11 +197,7 @@ namespace {
                 ctx.frames[pktIdx].setChannelIndex(chIdx);
                 slot = std::move(ctx.frames[pktIdx]);
             };
-            // Each worker owns a dedicated SpscQueue. When the handler has only 1 input channel, this poller
-            // thread is the sole producer for every worker queue (true 1-producer : 1-consumer per queue),
-            // so we can use the lockless single-producer path without acquiring SpscQueue::m_producerMutex.
-            // When the handler has multiple input channels, multiple poller threads can hash flows to the
-            // same worker queue (MPSC), requiring the mutex-serialized pushBatch() path.
+
             if (ctx.singleInputChannel) {
                 if (!queues[workerIdx]->tryPushBatchSingleProducer(runCount, populateFrames)) {
                     ctx.enqueueBlockingFallbackCounter.increment();
@@ -264,10 +212,99 @@ namespace {
 
             runStart = runEnd;
         }
-        return !failed;
+        return outcome.keepRunning;
+    }
+
+    void runSharedQueueWorker(
+        Handler::IHandler& handler,
+        SharedQueueType& sharedQueue,
+        Common::Compat::span<const std::string> channelNames,
+        std::mutex* handlerMutex,
+        Common::Compat::stop_token stoken)
+    {
+        std::size_t invalidEnvelopeCount = 0;
+        std::uint32_t idleSpins = 0;
+
+        auto drainOnce = [&]() -> std::size_t {
+            std::array<::Backend::IngressFrame, 32> batchFrames;
+            std::size_t loaded = 0;
+            const std::size_t count = sharedQueue.popBatch(32, [&](::Backend::IngressFrame&& frame) {
+                batchFrames[loaded++] = std::move(frame);
+            });
+            if (count > 0) {
+                drainWorkerFrames(
+                    handler,
+                    channelNames,
+                    Common::Compat::span<const ::Backend::IngressFrame>(batchFrames.data(), count),
+                    invalidEnvelopeCount,
+                    handlerMutex);
+            }
+            return count;
+        };
+
+        while (!stoken.stop_requested()) {
+            if (drainOnce() > 0) {
+                idleSpins = 0;
+            } else if (++idleSpins < 64) {
+                std::this_thread::yield();
+            } else {
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
+        }
+        while (drainOnce() > 0) { }
+    }
+
+    void runStrictFifoWorker(
+        Handler::IHandler& handler,
+        QueueType& workerQueue,
+        Common::Compat::span<const std::string> channelNames,
+        std::mutex* handlerMutex,
+        Common::Compat::stop_token stoken)
+    {
+        std::size_t invalidEnvelopeCount = 0;
+        auto dispatchSpan = [&](Common::Compat::span<const ::Backend::IngressFrame> frames) {
+            drainWorkerFrames(handler, channelNames, frames, invalidEnvelopeCount, handlerMutex);
+        };
+
+        while (!stoken.stop_requested()) {
+            workerQueue.drainContiguous(64, dispatchSpan, stoken);
+        }
+        while (workerQueue.tryDrainContiguous(64, dispatchSpan) > 0) { }
+    }
+
+    void joinThreads(std::vector<Common::Compat::jthread>& threads)
+    {
+        for (auto& t : threads) {
+            if (t.joinable()) {
+                t.join();
+            }
+        }
+        threads.clear();
     }
 
 } // namespace
+
+void ThreadPoolStrategy::ensureWorkerQueues()
+{
+    if (!m_workerQueues.empty()) {
+        return;
+    }
+    m_workerQueues.reserve(m_numWorkerThreads);
+    m_workerFlowControllers.reserve(m_numWorkerThreads);
+    for (std::size_t i = 0; i < m_numWorkerThreads; ++i) {
+        m_workerQueues.emplace_back(std::make_unique<QueueType>());
+        m_workerFlowControllers.emplace_back(std::make_unique<Common::Net::FlowController>(QueueType::BufferCapacity));
+    }
+}
+
+void ThreadPoolStrategy::ensureSharedQueue()
+{
+    if (m_sharedQueue) {
+        return;
+    }
+    m_sharedQueue = std::make_unique<SharedQueueType>();
+    m_sharedFlowController = std::make_unique<Common::Net::FlowController>(SharedQueueType::BufferCapacity);
+}
 
 ThreadPoolStrategy::ThreadPoolStrategy(
     std::size_t numWorkerThreads,
@@ -281,25 +318,20 @@ ThreadPoolStrategy::ThreadPoolStrategy(
         m_numWorkerThreads = std::max(2UL, static_cast<std::size_t>(std::thread::hardware_concurrency()));
     }
 
-    m_workerQueues.reserve(m_numWorkerThreads);
-    m_workerFlowControllers.reserve(m_numWorkerThreads);
-    for (std::size_t i = 0; i < m_numWorkerThreads; ++i) {
-        m_workerQueues.emplace_back(std::make_unique<QueueType>());
-        m_workerFlowControllers.emplace_back(std::make_unique<Common::Net::FlowController>(QueueType::BufferCapacity));
-    }
-
-    if (!m_strictFifo) {
-        m_sharedQueue = std::make_unique<SharedQueueType>();
-        m_sharedFlowController = std::make_unique<Common::Net::FlowController>(SharedQueueType::BufferCapacity);
+    if (m_strictFifo) {
+        ensureWorkerQueues();
+    } else {
+        ensureSharedQueue();
     }
 }
 
 void ThreadPoolStrategy::setStrictFifo(bool enable) noexcept
 {
     m_strictFifo = enable;
-    if (!enable && !m_sharedQueue) {
-        m_sharedQueue = std::make_unique<SharedQueueType>();
-        m_sharedFlowController = std::make_unique<Common::Net::FlowController>(SharedQueueType::BufferCapacity);
+    if (enable) {
+        ensureWorkerQueues();
+    } else {
+        ensureSharedQueue();
     }
 }
 
@@ -337,71 +369,23 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
         "Total number of times channel ingress was resumed after downstream queues cleared below low watermark");
     PROXY_LOG_INFO("Starting thread pool", Proxy::Log::LogField("workerCount", m_numWorkerThreads), channelCount);
 
+    if (m_strictFifo) {
+        ensureWorkerQueues();
+    } else {
+        ensureSharedQueue();
+    }
+
     // 1. Launch pool worker threads with partitioned queues
     for (std::size_t i = 0; i < m_numWorkerThreads; ++i) {
         m_workerThreads.emplace_back([this, &handler, i](Common::Compat::stop_token stoken) {
-            auto& myQueue = *m_workerQueues[i];
-            std::size_t invalidEnvelopeCount = 0;
             const Common::Compat::span<const std::string> channelNamesSpan(m_channelNames.data(), m_channelNames.size());
+            std::mutex* handlerMutex = m_serializeHandlerAccess ? &m_handlerMutex : nullptr;
 
-            if (m_sharedQueue) {
-                std::uint32_t idleSpins = 0;
-                auto drainSharedOnce = [&]() -> std::size_t {
-                    std::array<::Backend::IngressFrame, 32> batchFrames;
-                    std::size_t loaded = 0;
-                    std::size_t count = m_sharedQueue->popBatch(32, [&](::Backend::IngressFrame&& frame) {
-                        batchFrames[loaded++] = std::move(frame);
-                    });
-                    if (count > 0) {
-                        drainWorkerFrames(
-                            handler,
-                            channelNamesSpan,
-                            Common::Compat::span<const ::Backend::IngressFrame>(batchFrames.data(), count),
-                            invalidEnvelopeCount,
-                            m_serializeHandlerAccess ? &m_handlerMutex : nullptr);
-                    }
-                    return count;
-                };
-
-                while (!stoken.stop_requested()) {
-                    if (drainSharedOnce() > 0) {
-                        idleSpins = 0;
-                    } else {
-                        if (++idleSpins < 64) {
-                            std::this_thread::yield();
-                        } else {
-                            std::this_thread::sleep_for(std::chrono::microseconds(200));
-                        }
-                    }
-                }
-                while (drainSharedOnce() > 0) { }
+            if (!m_strictFifo) {
+                runSharedQueueWorker(handler, *m_sharedQueue, channelNamesSpan, handlerMutex, stoken);
                 return;
             }
-
-            while (!stoken.stop_requested()) {
-                myQueue.drainContiguous(
-                    64,
-                    [this, &handler, channelNamesSpan, &invalidEnvelopeCount](Common::Compat::span<const ::Backend::IngressFrame> frames) {
-                        drainWorkerFrames(
-                            handler,
-                            channelNamesSpan,
-                            frames,
-                            invalidEnvelopeCount,
-                            m_serializeHandlerAccess ? &m_handlerMutex : nullptr);
-                    },
-                    stoken);
-            }
-            while (myQueue.tryDrainContiguous(
-                       64,
-                       [this, &handler, channelNamesSpan, &invalidEnvelopeCount](Common::Compat::span<const ::Backend::IngressFrame> frames) {
-                           drainWorkerFrames(
-                               handler,
-                               channelNamesSpan,
-                               frames,
-                               invalidEnvelopeCount,
-                               m_serializeHandlerAccess ? &m_handlerMutex : nullptr);
-                       })
-                > 0) { }
+            runStrictFifoWorker(handler, *m_workerQueues[i], channelNamesSpan, handlerMutex, stoken);
         });
     }
 
@@ -481,23 +465,13 @@ void ThreadPoolStrategy::stop()
 
 void ThreadPoolStrategy::wait()
 {
-    for (auto& t : m_channelThreads) {
-        if (t.joinable()) {
-            t.join();
-        }
-    }
-    m_channelThreads.clear();
+    joinThreads(m_channelThreads);
 
     if (m_stepThread.joinable()) {
         m_stepThread.join();
     }
 
-    for (auto& t : m_workerThreads) {
-        if (t.joinable()) {
-            t.join();
-        }
-    }
-    m_workerThreads.clear();
+    joinThreads(m_workerThreads);
 }
 
 bool ThreadPoolStrategy::isRunning() const noexcept

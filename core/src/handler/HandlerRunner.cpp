@@ -4,7 +4,6 @@
 #include "core/telemetry/StatsDExporter.hpp"
 #include "core/threading/DedicatedThreadStrategy.hpp"
 #include "core/threading/SequentialStrategy.hpp"
-#include "core/threading/SimpleExecutionStrategy.hpp"
 #include "core/threading/ThreadPoolStrategy.hpp"
 #include "log/Log.hpp"
 #include <chrono>
@@ -74,11 +73,8 @@ void HandlerRunner::configureTelemetry(const Config::Configuration& config)
 void HandlerRunner::setExecutionModel(const ExecutionModel& model)
 {
     model.match(
-        [this](const SimpleModel&) {
-            m_strategy = std::make_unique<Threading::SimpleExecutionStrategy>();
-        },
-        [this](const SequentialModel&) {
-            m_strategy = std::make_unique<Threading::SequentialStrategy>();
+        [this](const SequentialModel& m) {
+            m_strategy = std::make_unique<Threading::SequentialStrategy>(m.maxBatchSize);
         },
         [this](const ThreadPoolModel& m) {
             m_strategy = std::make_unique<Threading::ThreadPoolStrategy>(

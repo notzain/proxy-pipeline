@@ -9,7 +9,6 @@
 #include "core/handler/IHandler.hpp"
 #include "core/threading/DedicatedThreadStrategy.hpp"
 #include "core/threading/SequentialStrategy.hpp"
-#include "core/threading/SimpleExecutionStrategy.hpp"
 #include "core/threading/ThreadPoolStrategy.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <cstdio>
@@ -192,7 +191,7 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         mockReceiver->enqueue(1001, "Vendor Order 1001 Data");
 
         Core::Handler::HandlerRunner runner(handler);
-        runner.setExecutionStrategy(std::make_unique<Core::Threading::SimpleExecutionStrategy>());
+        runner.setExecutionStrategy(std::make_unique<Core::Threading::SequentialStrategy>(1));
 
         runner.startAsync(false);
 
@@ -222,7 +221,7 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         mockReceiver->enqueue(2002, "Malformed Vendor Data");
 
         Core::Handler::HandlerRunner runner(handler);
-        runner.setExecutionStrategy(std::make_unique<Core::Threading::SimpleExecutionStrategy>());
+        runner.setExecutionStrategy(std::make_unique<Core::Threading::SequentialStrategy>(1));
 
         runner.startAsync(false);
 
@@ -354,7 +353,7 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         mockReceiver->enqueue(4503, envelopeBytes);
 
         Core::Handler::HandlerRunner runner(handler);
-        runner.setExecutionStrategy(std::make_unique<Core::Threading::SimpleExecutionStrategy>());
+        runner.setExecutionStrategy(std::make_unique<Core::Threading::SequentialStrategy>(1));
         runner.startAsync(false);
 
         auto start = std::chrono::steady_clock::now();
@@ -379,7 +378,7 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         mockReceiver->enqueue(5005, "Forwarded Vendor Order 5005");
 
         Core::Handler::HandlerRunner runner(handler);
-        runner.setExecutionStrategy(std::make_unique<Core::Threading::SimpleExecutionStrategy>());
+        runner.setExecutionStrategy(std::make_unique<Core::Threading::SequentialStrategy>(1));
 
         runner.startAsync(false);
 
@@ -441,7 +440,7 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
         mockReceiver->enqueue(7007, "Fanout Vendor Payload");
 
         Core::Handler::HandlerRunner runner(handler);
-        runner.setExecutionStrategy(std::make_unique<Core::Threading::SimpleExecutionStrategy>());
+        runner.setExecutionStrategy(std::make_unique<Core::Threading::SequentialStrategy>(1));
 
         runner.startAsync(false);
 

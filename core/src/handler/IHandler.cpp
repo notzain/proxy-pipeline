@@ -13,6 +13,87 @@
 
 namespace Core::Handler {
 
+namespace {
+
+    void observeMessageLatencies(Common::Compat::span<const Backend::MessageView> messages)
+    {
+        auto& latencyHist = Telemetry::MetricsRegistry::instance().latencyHistogram(
+            "message_processing_duration_us", "Message transit and processing duration in microseconds");
+        const uint64_t nowNs = Common::Compat::toEpochNs(Common::Compat::nowUtc());
+        for (const auto& message : messages) {
+            if (message.timestampNs() > 0 && nowNs >= message.timestampNs()) {
+                const double durationUs = static_cast<double>(nowNs - message.timestampNs()) / 1000.0;
+                latencyHist.observe(durationUs);
+            }
+        }
+    }
+
+    void reportBackendResults(
+        ::Backend::IBackend& backend,
+        std::string_view channelName,
+        Common::Compat::span<const Backend::MessageView> messages,
+        Common::Compat::span<const ::Backend::MessageResult> results)
+    {
+        if (!backend.tracksMessageResults()) {
+            return;
+        }
+        for (std::size_t i = 0; i < messages.size(); ++i) {
+            backend.onMessageResult(channelName, messages[i].rawBuffer(), results[i]);
+        }
+    }
+
+    void divertDroppedToRejectChannel(
+        Common::Memory::ObserverPtr<::Backend::IOutputChannel> rejectChannel,
+        Common::Compat::span<const Backend::MessageView> messages,
+        Common::Compat::span<const ::Backend::MessageResult> results)
+    {
+        if (!rejectChannel) {
+            return;
+        }
+        auto& dlqOverflowCounter = Telemetry::MetricsRegistry::instance().counter(
+            "dlq_overflow_dropped_total", "Total dropped messages lost due to full reject channel");
+        for (std::size_t i = 0; i < messages.size(); ++i) {
+            if (!results[i].is<::Backend::Dropped>()) {
+                continue;
+            }
+            const auto status = rejectChannel->sendWithStatus(messages[i]);
+            if (status == ::Backend::ChannelSendStatus::QueueFull) {
+                dlqOverflowCounter.increment();
+                PROXY_LOG_WARN("Reject channel '{}' is full; dropped message discarded", rejectChannel->name());
+            }
+        }
+    }
+
+    void settleFrames(
+        Common::Compat::span<const Backend::IngressFrame> frames,
+        Common::Compat::span<const std::size_t> validIndices,
+        Common::Compat::span<const ::Backend::MessageResult> results)
+    {
+        const auto settleCount = std::min(validIndices.size(), results.size());
+        for (std::size_t k = 0; k < settleCount; ++k) {
+            const auto idx = validIndices[k];
+            if (idx < frames.size()) {
+                const auto outcome = results[k].is<::Backend::Dropped>()
+                    ? ::Backend::Settlement::Reject
+                    : ::Backend::Settlement::Ack;
+                frames[idx].settle(outcome);
+            }
+        }
+    }
+
+    ::Backend::MessageResult makeForwardResult(std::string_view outName, bool succeeded)
+    {
+        if (succeeded) {
+            return ::Backend::Forwarded { .channel = outName };
+        }
+        return ::Backend::Dropped {
+            .reason = "Egress output channel send failure",
+            .errorCode = 503
+        };
+    }
+
+} // namespace
+
 IHandler::IHandler(::Backend::IBackend& backend) noexcept
     : m_backend(backend)
 {
@@ -77,48 +158,15 @@ void IHandler::processFrames(
     Common::Compat::span<const std::size_t> validIndices,
     Common::Compat::span<const Backend::MessageView> messages)
 {
-    auto& latencyHist = Telemetry::MetricsRegistry::instance().latencyHistogram(
-        "message_processing_duration_us", "Message transit and processing duration in microseconds");
-    const uint64_t nowNs = Common::Compat::toEpochNs(Common::Compat::nowUtc());
-    for (const auto& message : messages) {
-        if (message.timestampNs() > 0 && nowNs >= message.timestampNs()) {
-            double durationUs = static_cast<double>(nowNs - message.timestampNs()) / 1000.0;
-            latencyHist.observe(durationUs);
-        }
-    }
+    observeMessageLatencies(messages);
 
     Common::Memory::SmallSpanBuffer<::Backend::MessageResult, 128> resultsBuffer(messages.size());
     auto resultsSpan = resultsBuffer.span(messages.size());
     onBatchReceived(channelName, messages, resultsSpan);
 
-    if (m_backend.tracksMessageResults()) {
-        for (std::size_t i = 0; i < messages.size(); ++i) {
-            m_backend.onMessageResult(channelName, messages[i].rawBuffer(), resultsSpan[i]);
-        }
-    }
-
-    // Divert any dropped messages to reject channel if configured
-    if (m_rejectChannel) {
-        auto& dlqOverflowCounter = Telemetry::MetricsRegistry::instance().counter(
-            "dlq_overflow_dropped_total", "Total dropped messages lost due to full reject channel");
-        for (std::size_t i = 0; i < messages.size(); ++i) {
-            if (resultsSpan[i].is<::Backend::Dropped>()) {
-                auto status = m_rejectChannel->sendWithStatus(messages[i]);
-                if (status == ::Backend::ChannelSendStatus::QueueFull) {
-                    dlqOverflowCounter.increment();
-                    PROXY_LOG_WARN("Reject channel '{}' is full; dropped message discarded", m_rejectChannel->name());
-                }
-            }
-        }
-    }
-
-    const auto settleCount = std::min(validIndices.size(), messages.size());
-    for (std::size_t k = 0; k < settleCount; ++k) {
-        const auto idx = validIndices[k];
-        if (idx < frames.size()) {
-            frames[idx].settle(resultsSpan[k].is<::Backend::Dropped>() ? ::Backend::Settlement::Reject : ::Backend::Settlement::Ack);
-        }
-    }
+    reportBackendResults(m_backend, channelName, messages, resultsSpan);
+    divertDroppedToRejectChannel(m_rejectChannel, messages, resultsSpan);
+    settleFrames(frames, validIndices, resultsSpan);
 }
 
 ::Backend::IBackend& IHandler::backend() noexcept
@@ -168,16 +216,8 @@ void IHandler::forwardSelectedBatchTo(
 
     for (std::size_t k = 0; k < count; ++k) {
         const std::size_t batchIdx = selectedIndices[k];
-        if (batchIdx >= outResults.size()) {
-            continue;
-        }
-        if (k < sentCount) {
-            outResults[batchIdx] = ::Backend::Forwarded { .channel = outName };
-        } else {
-            outResults[batchIdx] = ::Backend::Dropped {
-                .reason = "Egress output channel send failure",
-                .errorCode = 503
-            };
+        if (batchIdx < outResults.size()) {
+            outResults[batchIdx] = makeForwardResult(outName, k < sentCount);
         }
     }
 }
@@ -199,14 +239,7 @@ void IHandler::forwardBatchTo(
     }
 
     for (std::size_t i = 0; i < count; ++i) {
-        if (i < sentCount) {
-            outResults[i] = ::Backend::Forwarded { .channel = outName };
-        } else {
-            outResults[i] = ::Backend::Dropped {
-                .reason = "Egress output channel send failure",
-                .errorCode = 503
-            };
-        }
+        outResults[i] = makeForwardResult(outName, i < sentCount);
     }
 }
 

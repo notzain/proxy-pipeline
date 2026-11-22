@@ -37,31 +37,18 @@ void DedicatedThreadStrategy::start(Handler::IHandler& handler)
             std::size_t invalidEnvelopeCount = 0;
 
             while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {
-                if (channelPtr->isIngressPaused()) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                    continue;
-                }
-                auto result = channelPtr->receiveBatch(frames, channelTimeout);
-
-                const std::size_t batchCount = result.isOk() ? result.unwrap() : result.unwrapErr().receivedCount;
-                if (batchCount > 0) {
+                const auto outcome = Detail::pollChannelBatch(*channelPtr, frames, channelTimeout);
+                if (outcome.receivedCount > 0) {
                     Detail::dispatchFrames(
                         handler,
                         channelName,
-                        Common::Compat::span<const ::Backend::IngressFrame>(frames.data(), batchCount),
+                        Common::Compat::span<const ::Backend::IngressFrame>(frames.data(), outcome.receivedCount),
                         invalidEnvelopeCount,
                         m_serializeHandlerAccess ? &m_handlerMutex : nullptr);
                 }
-                if (result.isOk() || result.unwrapErr().cause.is<Common::Net::ReceiveTimeout>()) {
-                    continue;
-                }
-                if (result.unwrapErr().cause.is<Common::Net::ReceiveClosed>()) {
-                    PROXY_LOG_ERROR("Input channel '{channel}' is closed", channelName);
+                if (!outcome.keepRunning) {
                     break;
                 }
-                PROXY_LOG_ERROR("Input channel '{channel}' failed: {errorMessage}",
-                    channelName, result.unwrapErr().cause.message());
-                break;
             }
 
             PROXY_LOG_DEBUG("Poller thread exited for channel '{channel}'", channelName);

@@ -17,8 +17,7 @@ namespace Core::Handler {
 enum class ExecutionStrategyType {
     Dedicated,
     ThreadPool,
-    Sequential,
-    Simple
+    Sequential
 };
 
 } // namespace Core::Handler
@@ -32,8 +31,7 @@ struct EnumTraits<Core::Handler::ExecutionStrategyType> {
         return std::array {
             Core::Serialization::enumEntry("dedicated", Core::Handler::ExecutionStrategyType::Dedicated),
             Core::Serialization::enumEntry("thread_pool", Core::Handler::ExecutionStrategyType::ThreadPool),
-            Core::Serialization::enumEntry("sequential", Core::Handler::ExecutionStrategyType::Sequential),
-            Core::Serialization::enumEntry("simple", Core::Handler::ExecutionStrategyType::Simple)
+            Core::Serialization::enumEntry("sequential", Core::Handler::ExecutionStrategyType::Sequential)
         };
     }
 };
@@ -43,15 +41,11 @@ struct EnumTraits<Core::Handler::ExecutionStrategyType> {
 namespace Core::Handler {
 
 /**
- * @brief Minimal, deterministic single-threaded execution model for tracing and debugging.
- */
-struct SimpleModel {
-};
-
-/**
  * @brief Single-threaded round-robin execution model.
  */
-struct SequentialModel { };
+struct SequentialModel {
+    std::size_t maxBatchSize { 128 };
+};
 
 /**
  * @brief Dedicated thread per registered input channel execution model.
@@ -76,13 +70,13 @@ struct ThreadPoolModel {
 /**
  * @brief Discriminated union of supported execution models and their parameters.
  */
-using ExecutionModel = Common::Types::Variant<SimpleModel, SequentialModel, DedicatedThreadModel, ThreadPoolModel>;
+using ExecutionModel = Common::Types::Variant<SequentialModel, DedicatedThreadModel, ThreadPoolModel>;
 
 /**
  * @brief Parses an ExecutionModel directly from a configuration object.
  *
  * Reads:
- * - `execution.model` (or `execution_model`): "simple", "sequential", "thread_pool", or "dedicated" (default).
+ * - `execution.model` (or `execution_model`): "sequential", "thread_pool", or "dedicated" (default).
  * - `execution.pool_size` (or `execution.threads`): Worker thread count for ThreadPoolModel (default: 0).
  * - `execution.strict_fifo`: Strict per-flow FIFO order flag (default: true).
  * - `execution.serialize_handler_access`: Serialize handler callbacks and step() (default: false).

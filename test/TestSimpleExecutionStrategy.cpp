@@ -10,7 +10,7 @@
 #include "core/handler/IHandler.hpp"
 #include "core/simulation/MockInputChannel.hpp"
 #include "core/simulation/SimulationBackend.hpp"
-#include "core/threading/SimpleExecutionStrategy.hpp"
+#include "core/threading/SequentialStrategy.hpp"
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
@@ -49,7 +49,7 @@ public:
 
 } // namespace
 
-TEST_CASE("SimpleExecutionStrategy runs deterministic message loop", "[threading][simple]")
+TEST_CASE("SequentialStrategy(1) runs deterministic single-frame message loop", "[threading][sequential]")
 {
     Core::Simulation::SimulationBackend backend;
     SimpleTestHandler handler(backend);
@@ -67,9 +67,7 @@ TEST_CASE("SimpleExecutionStrategy runs deterministic message loop", "[threading
         rawChannel->pushMessage(Common::Compat::span<const std::byte>(env.data(), env.size()));
 
         Core::Handler::HandlerRunner runner(handler);
-        Core::Config::Configuration config;
-        config.set("execution.model", "simple");
-        REQUIRE(runner.configure(config));
+        runner.setExecutionStrategy(std::make_unique<Core::Threading::SequentialStrategy>(1));
 
         runner.startAsync(false);
 

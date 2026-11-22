@@ -10,9 +10,6 @@ ExecutionModel parseExecutionModel(const ::Backend::IConfig& config)
     std::string modelStr = config.getOr<std::string>("execution.model", config.getOr<std::string>("execution_model", "dedicated"));
     auto strategyType = Core::Serialization::toEnum<ExecutionStrategyType>(modelStr).value_or(ExecutionStrategyType::Dedicated);
 
-    if (strategyType == ExecutionStrategyType::Simple) {
-        return SimpleModel { };
-    }
     if (strategyType == ExecutionStrategyType::Sequential) {
         return SequentialModel { };
     }

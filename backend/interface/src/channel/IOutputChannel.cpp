@@ -10,10 +10,11 @@ namespace Backend {
 
 namespace {
 
-    bool sendViewAsEnvelope(IOutputChannel& channel, const MessageView& message)
+    template <typename DispatchFn>
+    ChannelSendStatus packAndDispatch(const MessageView& message, DispatchFn&& dispatchFn)
     {
         if (message.isEnveloped()) {
-            return channel.send(message.rawBuffer());
+            return dispatchFn(message.rawBuffer());
         }
 
         const std::size_t totalSize = sizeof(EnvelopeHeader) + message.metadata().size() + message.payload().size();
@@ -26,7 +27,10 @@ namespace {
                 message.metadata(),
                 message.payload(),
                 message.timestampNs());
-            return written > 0 && channel.send(Common::Compat::span<const std::byte>(stackBuf.data(), written));
+            if (written == 0) {
+                return ChannelSendStatus::FatalError;
+            }
+            return dispatchFn(Common::Compat::span<const std::byte>(stackBuf.data(), written));
         }
 
         const auto packed = MessageView::pack(
@@ -35,9 +39,9 @@ namespace {
             message.payload(),
             message.timestampNs());
         if (!packed) {
-            return false;
+            return ChannelSendStatus::FatalError;
         }
-        return channel.send(Common::Compat::span<const std::byte>(packed->data(), packed->size()));
+        return dispatchFn(Common::Compat::span<const std::byte>(packed->data(), packed->size()));
     }
 
 } // namespace
@@ -74,40 +78,16 @@ ChannelSendStatus IOutputChannel::sendWithStatus(Common::Compat::span<const std:
 
 ChannelSendStatus IOutputChannel::sendWithStatus(const MessageView& message)
 {
-    if (message.isEnveloped()) {
-        return sendWithStatus(message.rawBuffer());
-    }
-
-    const std::size_t totalSize = sizeof(EnvelopeHeader) + message.metadata().size() + message.payload().size();
-    constexpr std::size_t StackBufferBytes = 4096;
-    if (totalSize <= StackBufferBytes) {
-        std::array<std::byte, StackBufferBytes> stackBuf;
-        const std::size_t written = MessageView::packInto(
-            Common::Compat::span<std::byte>(stackBuf.data(), totalSize),
-            message.protocol(),
-            message.metadata(),
-            message.payload(),
-            message.timestampNs());
-        if (written == 0) {
-            return ChannelSendStatus::FatalError;
-        }
-        return sendWithStatus(Common::Compat::span<const std::byte>(stackBuf.data(), written));
-    }
-
-    const auto packed = MessageView::pack(
-        message.protocol(),
-        message.metadata(),
-        message.payload(),
-        message.timestampNs());
-    if (!packed) {
-        return ChannelSendStatus::FatalError;
-    }
-    return sendWithStatus(Common::Compat::span<const std::byte>(packed->data(), packed->size()));
+    return packAndDispatch(message, [this](Common::Compat::span<const std::byte> frame) {
+        return sendWithStatus(frame);
+    });
 }
 
 bool IOutputChannel::send(const MessageView& message)
 {
-    return sendViewAsEnvelope(*this, message);
+    return packAndDispatch(message, [this](Common::Compat::span<const std::byte> frame) {
+        return send(frame) ? ChannelSendStatus::Success : ChannelSendStatus::QueueFull;
+    }) == ChannelSendStatus::Success;
 }
 
 std::size_t IOutputChannel::sendBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages)

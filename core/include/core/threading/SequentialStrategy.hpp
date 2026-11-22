@@ -3,7 +3,7 @@
 #include "common/compat/Jthread.hpp"
 #include "core/threading/IExecutionStrategy.hpp"
 #include <atomic>
-#include <thread>
+#include <cstddef>
 
 namespace Core::Threading {
 
@@ -15,7 +15,9 @@ namespace Core::Threading {
  */
 class SequentialStrategy : public IExecutionStrategy {
 public:
-    SequentialStrategy();
+    static constexpr std::size_t DefaultMaxBatchSize = 128;
+
+    explicit SequentialStrategy(std::size_t maxBatchSize = DefaultMaxBatchSize) noexcept;
     ~SequentialStrategy() override;
 
     void start(Handler::IHandler& handler) override;
@@ -24,6 +26,7 @@ public:
     [[nodiscard]] bool isRunning() const noexcept override;
 
 private:
+    std::size_t m_maxBatchSize;
     std::atomic<bool> m_running { false };
     Common::Compat::jthread m_workerThread;
 };

@@ -19,6 +19,19 @@ namespace {
         return payloadSize <= MaxEnvelopeFrameBytes - sizeof(EnvelopeHeader) - metadataSize;
     }
 
+    void copyEnvelopeSections(
+        std::byte* dst,
+        Common::Compat::span<const std::byte> metadata,
+        Common::Compat::span<const std::byte> payload) noexcept
+    {
+        if (!metadata.empty()) {
+            std::memcpy(dst + sizeof(EnvelopeHeader), metadata.data(), metadata.size());
+        }
+        if (!payload.empty()) {
+            std::memcpy(dst + sizeof(EnvelopeHeader) + metadata.size(), payload.data(), payload.size());
+        }
+    }
+
 } // namespace
 
 std::size_t MessageView::packInto(
@@ -53,14 +66,7 @@ std::size_t MessageView::packInto(
             Common::Compat::nowUtc());
     }
 
-    std::byte* dst = destination.data();
-    if (!metadata.empty()) {
-        std::memcpy(dst + sizeof(EnvelopeHeader), metadata.data(), metadata.size());
-    }
-    if (!payload.empty()) {
-        std::memcpy(dst + sizeof(EnvelopeHeader) + metadata.size(), payload.data(), payload.size());
-    }
-
+    copyEnvelopeSections(destination.data(), metadata, payload);
     return totalSize;
 }
 
@@ -112,14 +118,7 @@ std::optional<std::vector<std::byte>> MessageView::withPayload(
         return std::nullopt;
     }
 
-    std::byte* dst = buffer.data();
-    if (!meta.empty()) {
-        std::memcpy(dst + sizeof(EnvelopeHeader), meta.data(), meta.size());
-    }
-    if (!newPayload.empty()) {
-        std::memcpy(dst + sizeof(EnvelopeHeader) + meta.size(), newPayload.data(), newPayload.size());
-    }
-
+    copyEnvelopeSections(buffer.data(), meta, newPayload);
     return buffer;
 }
 
@@ -191,50 +190,44 @@ const MessageView::VariantType& MessageView::view() const noexcept
 
 Common::Compat::span<const std::byte> MessageView::payload() const noexcept
 {
-    if (auto env = m_view.get<EnvelopeView>()) {
-        return env->get().payload();
-    }
-    return m_view.get<RawMessageView>()->get().payload;
+    return m_view.match(
+        [](const EnvelopeView& env) { return env.payload(); },
+        [](const RawMessageView& raw) { return raw.payload; });
 }
 
 Common::Compat::span<const std::byte> MessageView::rawBuffer() const noexcept
 {
-    if (auto env = m_view.get<EnvelopeView>()) {
-        return env->get().frame();
-    }
-    return m_view.get<RawMessageView>()->get().payload;
+    return m_view.match(
+        [](const EnvelopeView& env) { return env.frame(); },
+        [](const RawMessageView& raw) { return raw.payload; });
 }
 
 Common::Compat::span<const std::byte> MessageView::metadata() const noexcept
 {
-    if (auto env = m_view.get<EnvelopeView>()) {
-        return env->get().metadata();
-    }
-    return m_view.get<RawMessageView>()->get().metadata;
+    return m_view.match(
+        [](const EnvelopeView& env) { return env.metadata(); },
+        [](const RawMessageView& raw) { return raw.metadata; });
 }
 
 ProtocolId MessageView::protocol() const noexcept
 {
-    if (auto env = m_view.get<EnvelopeView>()) {
-        return env->get().protocol();
-    }
-    return m_view.get<RawMessageView>()->get().protocol;
+    return m_view.match(
+        [](const EnvelopeView& env) { return env.protocol(); },
+        [](const RawMessageView& raw) { return raw.protocol; });
 }
 
 std::uint64_t MessageView::timestampNs() const noexcept
 {
-    if (auto env = m_view.get<EnvelopeView>()) {
-        return env->get().timestampNs();
-    }
-    return m_view.get<RawMessageView>()->get().timestampNs;
+    return m_view.match(
+        [](const EnvelopeView& env) { return env.timestampNs(); },
+        [](const RawMessageView& raw) { return raw.timestampNs; });
 }
 
 std::uint8_t MessageView::version() const noexcept
 {
-    if (auto env = m_view.get<EnvelopeView>()) {
-        return env->get().version();
-    }
-    return m_view.get<RawMessageView>()->get().version;
+    return m_view.match(
+        [](const EnvelopeView& env) { return env.version(); },
+        [](const RawMessageView& raw) { return raw.version; });
 }
 
 void MessageView::attachLease(Common::Memory::Borrow<Lease> lease) noexcept
