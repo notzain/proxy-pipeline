@@ -72,6 +72,9 @@ void dispatchFrames(
     auto& droppedCounter = Telemetry::MetricsRegistry::instance().counter(
         "messages_dropped_total", "Total malformed messages dropped");
 
+    // Stack-backed up to 128 frames to avoid heap allocations on the hot path.
+    // Valid views are packed contiguously so handlers receive a dense span, while
+    // validIndices maps each result back to its original IngressFrame for settlement.
     Common::Memory::SmallSpanBuffer<Backend::MessageView, 128> views(frames.size());
     Common::Memory::SmallSpanBuffer<std::size_t, 128> validIndices(frames.size());
     std::size_t validCount = 0;

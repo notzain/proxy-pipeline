@@ -99,8 +99,8 @@ public:
             }
             m_slots[m_stagedCount++] = StagedSlot {
                 .writable = claimed->writable,
-                .pool = claimed->leaseContext->pool,
-                .blockIndex = claimed->leaseContext->index
+                .pool = m_pool.get(),
+                .blockIndex = claimed->blockIndex
             };
         }
         return m_stagedCount;

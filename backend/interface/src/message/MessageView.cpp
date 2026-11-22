@@ -2,22 +2,10 @@
 #include "EnvelopeHeaderInternal.hpp"
 #include "backend/message/EnvelopeHeader.hpp"
 #include <cstring>
-#include <limits>
 
 namespace Backend {
 
 namespace {
-
-    bool isFrameSizeValid(std::size_t metadataSize, std::size_t payloadSize) noexcept
-    {
-        if (metadataSize > std::numeric_limits<std::uint16_t>::max()
-            || payloadSize > std::numeric_limits<std::uint32_t>::max()
-            || metadataSize > MaxEnvelopeFrameBytes - sizeof(EnvelopeHeader)) {
-            return false;
-        }
-
-        return payloadSize <= MaxEnvelopeFrameBytes - sizeof(EnvelopeHeader) - metadataSize;
-    }
 
     void copyEnvelopeSections(
         std::byte* dst,
@@ -41,7 +29,7 @@ std::size_t MessageView::packInto(
     Common::Compat::span<const std::byte> payload,
     std::uint64_t timestampNs)
 {
-    if (!isFrameSizeValid(metadata.size(), payload.size())) {
+    if (!Detail::isEnvelopeSizeValid(metadata.size(), payload.size())) {
         return 0;
     }
 
@@ -76,7 +64,7 @@ std::optional<std::vector<std::byte>> MessageView::pack(
     Common::Compat::span<const std::byte> payload,
     std::uint64_t timestampNs)
 {
-    if (!isFrameSizeValid(metadata.size(), payload.size())) {
+    if (!Detail::isEnvelopeSizeValid(metadata.size(), payload.size())) {
         return std::nullopt;
     }
 
@@ -100,7 +88,7 @@ std::optional<std::vector<std::byte>> MessageView::withPayload(
     Common::Compat::span<const std::byte> newPayload)
 {
     const auto meta = view.metadata();
-    if (!isFrameSizeValid(meta.size(), newPayload.size())) {
+    if (!Detail::isEnvelopeSizeValid(meta.size(), newPayload.size())) {
         return std::nullopt;
     }
 

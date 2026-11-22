@@ -3,31 +3,13 @@
 
 namespace Common::Memory {
 
-void BufferPool::BlockLease::settle(void* context, std::uint8_t /*outcome*/) noexcept
-{
-    recycle(context);
-}
-
-void BufferPool::BlockLease::recycle(void* context) noexcept
-{
-    auto* lease = static_cast<BlockLease*>(context);
-    if (lease && lease->pool) {
-        lease->pool->release(lease->index);
-    }
-}
-
 BufferPool::BufferPool(std::size_t blockSize, std::size_t blockCount)
     : m_blockSize(blockSize)
     , m_blockCount(blockCount)
     , m_storage(blockSize * blockCount)
-    , m_blockLeases(blockCount)
     , m_nextFree(blockCount)
     , m_available(blockCount)
 {
-    for (std::size_t i = 0; i < blockCount; ++i) {
-        m_blockLeases[i].pool = this;
-        m_blockLeases[i].index = static_cast<std::uint32_t>(i);
-    }
     if (blockCount > 0) {
         for (std::size_t i = 0; i + 1 < blockCount; ++i) {
             m_nextFree[i].store(static_cast<std::uint32_t>(i + 1), std::memory_order_relaxed);
@@ -75,7 +57,7 @@ std::optional<BufferPool::ClaimedBlock> BufferPool::acquireBlock() noexcept
     std::byte* blockData = m_storage.data() + (static_cast<std::size_t>(idx) * m_blockSize);
     return ClaimedBlock {
         .writable = Common::Compat::span<std::byte>(blockData, m_blockSize),
-        .leaseContext = &m_blockLeases[idx]
+        .blockIndex = idx
     };
 }
 

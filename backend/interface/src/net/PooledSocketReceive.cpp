@@ -1,4 +1,4 @@
-#include "backend/memory/PooledSocketReceive.hpp"
+#include "backend/net/PooledSocketReceive.hpp"
 #include "backend/message/EnvelopeHeader.hpp"
 #include <algorithm>
 #include <array>
@@ -24,6 +24,8 @@ Common::Net::BatchResult receivePooledSocketBatch(
             0, Common::Net::ReceiveFailure { std::make_error_code(std::errc::not_connected) } });
     }
 
+    // Stage only the delta needed to reach `requested`; unconsumed slots remain staged across
+    // timeouts/partial batches, avoiding BufferPool CAS churn on empty polls.
     constexpr std::size_t MaxBatch = 64;
     const std::size_t requested = std::min(frames.size(), MaxBatch);
     const std::size_t batchSize = poolWindow.prepare(requested);

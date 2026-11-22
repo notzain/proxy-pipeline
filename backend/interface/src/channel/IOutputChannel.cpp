@@ -17,6 +17,7 @@ namespace {
             return dispatchFn(message.rawBuffer());
         }
 
+        // Stack-pack typical messages to avoid heap allocation, falling back to heap for jumbo frames.
         const std::size_t totalSize = sizeof(EnvelopeHeader) + message.metadata().size() + message.payload().size();
         constexpr std::size_t StackBufferBytes = 4096;
         if (totalSize <= StackBufferBytes) {
@@ -107,6 +108,8 @@ std::size_t IOutputChannel::sendBatch(Common::Compat::span<const MessageView> me
         return 0;
     }
 
+    // Fast path: if all messages already have wire envelopes, extract their raw spans
+    // to hit the transport's vectorized sendBatch() (e.g. sendmmsg) without per-item packing.
     bool allHaveWireEnvelope = true;
     for (const auto& msg : messages) {
         if (!msg.isEnveloped()) {

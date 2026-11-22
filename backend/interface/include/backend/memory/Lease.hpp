@@ -24,7 +24,7 @@ public:
     /**
      * @brief Constructs an active lease wrapping @p context.
      *
-     * @param context Opaque pointer to the transport-specific state (e.g. BlockLease*, ShmSlotLease*, VendorRelayNode*).
+     * @param context Opaque pointer to the transport-specific state (e.g. ShmSlotLease*, VendorRelayNode*).
      * @param settler Callback invoked exactly once upon settlement.
      * @param deleter Optional callback invoked when the lease is destroyed (e.g. recycling to a pool).
      */

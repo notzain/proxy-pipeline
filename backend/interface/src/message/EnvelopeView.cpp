@@ -1,24 +1,8 @@
 #include "backend/message/EnvelopeView.hpp"
 #include "EnvelopeHeaderInternal.hpp"
 #include "common/io/WireFormat.hpp"
-#include <limits>
 
 namespace Backend {
-
-namespace {
-
-    bool isEnvelopeSizeValid(std::size_t metadataSize, std::size_t payloadSize) noexcept
-    {
-        if (metadataSize > std::numeric_limits<std::uint16_t>::max()
-            || payloadSize > std::numeric_limits<std::uint32_t>::max()
-            || metadataSize > MaxEnvelopeFrameBytes - sizeof(EnvelopeHeader)) {
-            return false;
-        }
-
-        return payloadSize <= MaxEnvelopeFrameBytes - sizeof(EnvelopeHeader) - metadataSize;
-    }
-
-} // namespace
 
 EnvelopeView::EnvelopeView(
     const std::byte* frameData,
@@ -54,7 +38,7 @@ std::optional<EnvelopeView> EnvelopeView::from(Common::Compat::span<const std::b
     const std::uint32_t payloadLength = Common::IO::Wire::readUint32Be(data + 6);
     const std::uint64_t timestampNs = Common::IO::Wire::readUint64Be(data + 10);
 
-    if (!isEnvelopeSizeValid(metadataLength, payloadLength)) {
+    if (!Detail::isEnvelopeSizeValid(metadataLength, payloadLength)) {
         return std::nullopt;
     }
 

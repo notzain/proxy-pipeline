@@ -182,7 +182,7 @@ namespace {
             return outcome.keepRunning;
         }
 
-        // Coalesce consecutive packets that hash to the same worker into a single pushBatch() call.
+        // Coalesce consecutive frames hashing to the same worker to amortize queue atomic/mutex overhead.
         const std::size_t numWorkers = queues.size();
         const auto chIdx = static_cast<std::uint16_t>(ctx.channelIdx);
         std::size_t runStart = 0;
@@ -198,6 +198,8 @@ namespace {
                 slot = std::move(ctx.frames[pktIdx]);
             };
 
+            // With 1 input channel, this poller is the sole producer for every worker SpscQueue (true 1P:1C),
+            // bypassing the producer mutex. Multiple channels can hash to the same worker and must synchronize.
             if (ctx.singleInputChannel) {
                 if (!queues[workerIdx]->tryPushBatchSingleProducer(runCount, populateFrames)) {
                     ctx.enqueueBlockingFallbackCounter.increment();
@@ -246,6 +248,7 @@ namespace {
             if (drainOnce() > 0) {
                 idleSpins = 0;
             } else if (++idleSpins < 64) {
+                // Brief yield phase absorbs micro-bursts at low latency before sleeping to save CPU.
                 std::this_thread::yield();
             } else {
                 std::this_thread::sleep_for(std::chrono::microseconds(200));
@@ -267,6 +270,7 @@ namespace {
         };
 
         while (!stoken.stop_requested()) {
+            // drainContiguous yields a direct span into the ring buffer, avoiding per-frame moves out of the queue.
             workerQueue.drainContiguous(64, dispatchSpan, stoken);
         }
         while (workerQueue.tryDrainContiguous(64, dispatchSpan) > 0) { }

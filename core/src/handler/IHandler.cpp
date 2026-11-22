@@ -202,6 +202,8 @@ void IHandler::forwardSelectedBatchTo(
         return;
     }
 
+    // Gather scattered matches into a contiguous stack span so sendBatch() can
+    // dispatch them in one vectorized transport call (e.g. sendmmsg) instead of N send()s.
     const std::size_t count = selectedIndices.size();
     Common::Memory::SmallSpanBuffer<::Backend::MessageView, 128> selectedMessages(count);
     for (std::size_t k = 0; k < count; ++k) {
