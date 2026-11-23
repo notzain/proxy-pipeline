@@ -9,43 +9,49 @@ In low-latency proxy environments handling burst traffic (e.g., 1,000,000+ packe
 - **Context Switches**: Mutex contention forces the operating system to park threads, causing expensive kernel context switches (taking 1,000 to 5,000 nanoseconds per block).
 
 ### The Solution
-The `common/` library provides a high-performance foundation of **zero-allocation memory pools** and **lock-free concurrency primitives**:
-- **`BufferPool` & `BufferSlice`**: Fixed-block slab allocator avoiding heap allocations on ingress hot paths.
-- **`SpscQueue` & `MpmcQueue`**: Hardware cache-line aligned (alignas(64)) circular ring queues with power-of-two bitmask indexing.
-- **Safe RAII Primitives**: `NotNull`, `Borrow`, `ObserverPtr`, and `UniqueFd` providing compile-time ownership guarantees without shared-pointer overhead.
+The `common/` and `backend/interface/` libraries provide a high-performance foundation of **zero-allocation memory pools** and **lock-free concurrency primitives**:
+- **`BufferPool`, `StagedPoolWindow`, & `IngressFrame`**: Fixed-block slab allocator with a 64-bit tagged Treiber free-list avoiding heap allocations and ABA races on ingress hot paths.
+- **`SpscQueue` & `MpmcQueue`**: Hardware cache-line aligned (`alignas(64)`) circular ring queues with power-of-two bitmask indexing.
+- **Safe RAII & Stack-First Primitives**: `SmallSpanBuffer`, `NotNull`, `Borrow`, `ObserverPtr`, and `UniqueFd` providing compile-time ownership guarantees without shared-pointer overhead.
 
 ---
 
-## 2. Memory Pool Architecture (`BufferPool` & `BufferSlice`)
+## 2. Memory Pool Architecture (`BufferPool`, `StagedPoolWindow` & `IngressFrame`)
 
 ```mermaid
 flowchart TD
     subgraph Pool ["BufferPool (Pre-allocated Contiguous Memory)"]
-        B0["Block 0 (64 KB, alignas 64)"]
-        B1["Block 1 (64 KB, alignas 64)"]
-        B2["Block 2 (64 KB, alignas 64)"]
-        BN["Block N-1 (64 KB, alignas 64)"]
+        B0["Block 0 (64 KB)"]
+        B1["Block 1 (64 KB)"]
+        B2["Block 2 (64 KB)"]
+        BN["Block N-1 (64 KB)"]
     end
 
-    subgraph State ["Wait-Free Block Tracking"]
-        FREE["Atomic Free Stack / Bitmask"]
+    subgraph State ["64-bit Tagged Treiber Free-List (32b ABA Tag + 32b Index)"]
+        FREE["std::atomic<uint64_t> m_head + atomic m_nextFree[]"]
     end
 
-    subgraph UserSlices ["Acquired References"]
-        S1["BufferSlice (Block 0)"]
-        S2["BufferSlice (Block 1)"]
+    subgraph Window ["Per-Channel StagedPoolWindow"]
+        W["StagedSlot[0..MaxBatch] (zero churn on timeouts)"]
+    end
+
+    subgraph UserFrames ["In-Flight Ownership"]
+        F1["IngressFrame (PooledFrameBacking, Block 0)"]
+        F2["IngressFrame (PooledFrameBacking, Block 1)"]
     end
 
     Pool --- State
-    State -->|acquire| S1
-    State -->|acquire| S2
-    S1 -->|RAII Destructor: release| State
+    State -->|acquireBlock| W
+    W -->|assignFrame| F1
+    W -->|assignFrame| F2
+    F1 -->|settle / ~IngressFrame: release| State
 ```
 
 ### Key Characteristics:
 - **Contiguous Allocation**: Memory is allocated once during initialization as a single contiguous block, eliminating memory fragmentation.
-- **Wait-Free Acquisition**: Acquiring a block slice is wait-free via atomic stack operations.
-- **Deterministic Lifetime via `BufferSlice`**: A lightweight RAII wrapper that automatically returns the block index to the pool when destructed or moved.
+- **Lock-Free & ABA-Safe Acquisition**: Acquiring a `ClaimedBlock` uses a 64-bit atomic head packing a 32-bit ABA tag and 32-bit block index, preventing ABA corruption under concurrent poller/worker contention.
+- **Zero-Churn Staging via `StagedPoolWindow`**: Each `IInputChannel` stages up to `MaxBatch` blocks in a private window and only refills slots actually consumed by `receiveBatch()`, avoiding atomic pops/pushes on timeouts or partial batches.
+- **Deterministic Lifetime via `IngressFrame` (`PooledFrameBacking`)**: Destroying, resetting, or settling an `IngressFrame` automatically returns its `blockIndex` to `BufferPool`.
 
 ---
 
@@ -87,6 +93,8 @@ flowchart LR
 
 ## 4. RAII Memory & Ownership Primitives
 
+- **`Common::Memory::SmallSpanBuffer<T, N>`**:
+  Stack-backed buffer for up to `N` elements with automatic heap fallback only when a batch exceeds `N`, keeping hot-path batch dispatch allocation-free.
 - **`Common::Memory::NotNull<T*>`**:
   A non-nullable pointer wrapper guaranteeing at compile-time and debug-assertion time that a pointer cannot be null, eliminating defensive null checks in inner loops.
 - **`Common::Memory::ObserverPtr<T>`**:

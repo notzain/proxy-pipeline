@@ -16,7 +16,7 @@ namespace Backend::Vendor {
  *
  * Managed in an ObjectPool<VendorRelayNode>. Guarantees that VendorMessage
  * remains at a stable memory location across queue handoffs without heap allocations.
- * Ownership is transferred across thread boundaries via SettlementToken.
+ * Ownership is transferred across thread boundaries via Backend::Lease.
  */
 struct VendorRelayNode {
     Sdk::VendorMessage message;

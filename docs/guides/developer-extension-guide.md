@@ -222,7 +222,7 @@ input_channel = "stage2"
 
 Run the pipeline:
 ```bash
-./scripts/chain_runner.py chains/my_chain.toml
+proxyctl run chains/my_chain.toml --preset debug
 ```
 
 ---
@@ -249,7 +249,7 @@ backend/rdma/
 ```
 
 ### Step 2: Implement Channels and Backend Contract
-1. **`IInputChannel`**: Implement `receive(std::chrono::milliseconds timeout)` and optional batch reception returning `ReceiveResult`.
+1. **`IInputChannel`**: Implement `receiveBatch(Common::Compat::span<IngressFrame> frames, Timeout timeout)` returning `BatchResult`.
 2. **`IOutputChannel`**: Implement `send(Common::Compat::span<const std::byte> message)` and batch transmission.
 3. **`IBackend`**: Implement `createInputChannel(std::string_view name, const IConfig& config)`, `createOutputChannel(std::string_view name, const IConfig& config)`, and `configure(const IConfig& config)`. Provide the exported factory `Backend::createBackend()`.
 

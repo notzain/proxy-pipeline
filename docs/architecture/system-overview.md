@@ -30,13 +30,13 @@ flowchart TB
         SIG["PosixSignalManager (Process Signal Ownership & Safety)"]
         EXEC["ExecutionStrategy (Sequential, DedicatedThread, ThreadPool)"]
         CONF["Core::Config::Configuration (Value-Based Store, Ir::Value AST, Valid by Default)"]
-        ENV["MessageEnvelope & WireFormat"]
+        ENV["EnvelopeView, MessageView, & EnvelopeEncoder"]
         MC["MetadataCatalog (Decentralized Protocol Reflection)"]
         STAT["MetricsRegistry & StatsDExporter"]
     end
 
     subgraph Transport_Layer ["Transport Layer (backend/*)"]
-        BI["backend-interface (IBackend, IInputChannel, IOutputChannel, IConfig, ISocketPoller)"]
+        BI["backend-interface (IBackend, IInputChannel, IOutputChannel, IngressFrame, StagedPoolWindow)"]
         B_SHM["backend-shm (POSIX Shared Memory IPC)"]
         B_SOCK["backend-socket (UDP with io_uring / kqueue)"]
         B_UDS["backend-uds (Unix Domain Sockets)"]
@@ -48,7 +48,7 @@ flowchart TB
 
     subgraph Foundation ["Common Foundation (common/*)"]
         COMPAT["Common::Compat (span, jthread, stop_token, latch, atomic_wait)"]
-        MEM["BufferPool, BufferSlice, NotNull, Borrow, SmallSpanBuffer, ByteView"]
+        MEM["BufferPool, NotNull, Borrow, SmallSpanBuffer, ByteView"]
         QUEUES["Lock-Free SpscQueue, MpmcQueue"]
     end
 
@@ -83,13 +83,13 @@ Handlers **never** include concrete backend transport headers (e.g. `SocketInput
 
 ### Pillar II: Zero-Allocation Hot Paths
 Heap allocation (`malloc`/`new`) on packet ingress paths causes CPU cache thrashing and memory allocator lock contention. The architecture employs zero-allocation primitives:
-- **`BufferPool` & `BufferSlice`**: Pre-allocated contiguous memory pools with reference-counted segmented slices.
-- **`BufferSlot`**: Pre-sized, reusable spans used to drain batches of datagrams directly from kernel sockets or shared memory.
-- **`MessageView`**: Non-owning span views over raw message bytes. Handlers parse payload fields directly in place via `std::string_view` without allocating `std::string`.
+- **`BufferPool` & `StagedPoolWindow`**: Pre-allocated contiguous memory pools with a 64-bit tagged Treiber free-list and per-channel staging windows that eliminate atomic churn on timeouts or partial batches.
+- **`IngressFrame` (`PooledFrameBacking` / `LeasedFrameBacking`)**: 64-byte cache-line-aligned descriptors that unify pooled socket/UDS buffers and zero-copy leased slices (`ShmSlot`, `Vendor` SDK) across queues and dispatch.
+- **`EnvelopeView` & `MessageView`**: Non-owning span views over raw message bytes (`Enveloped` or `Raw`). Handlers parse payload fields directly in place via `std::string_view` without allocating `std::string`.
 
 ### Pillar III: Standardized Wire Framing & Origin Provenance
-Messages moving across the pipeline are encapsulated in a binary wire format ([`MessageEnvelope`](message-envelope-and-framing.md)):
-- **Envelope Header**: Encapsulates magic identifier (`0x50525859`), version, payload length, payload CRC32 checksum, timestamp, and protocol ID.
+Messages moving across the pipeline are encapsulated in a binary wire format ([`EnvelopeHeader` & `MessageView`](message-envelope-and-framing.md)):
+- **Envelope Header**: 18-byte big-endian header encapsulating magic identifier (`0x5058`, `'PX'`), version, protocol ID, metadata length, payload length, and nanosecond UTC timestamp.
 - **Ingress Metadata (`UdpMetadata`)**: When packets enter from an external UDP network, the ingress handler records the origin client IPv4/IPv6 address and port in the envelope metadata.
 - **Origin-Preserving Routing**: Subsequent validation and transformation handlers forward the envelope preserving the metadata block intact, enabling egress gateways to reply directly to the original client without database lookups.
 
@@ -117,7 +117,7 @@ As message headers and interfaces evolve across distributed deployments:
 | Decision | Rationale | Alternatives Considered & Rejected |
 | :--- | :--- | :--- |
 | **Separate Executables per Backend (`<h>_<b>`)** | Eliminates virtual dispatch overhead on transport hot paths and allows minimal container footprints. | Single monolithic binary with dynamic plugin loading (adds dlopen overhead, runtime resolution failures, and larger binary footprints). |
-| **Cache-Line Aligned SPSC Shared Memory Rings** | Sub-microsecond IPC with zero kernel boundary crossings; separate 64-byte aligned read/write indices prevent false sharing. | Unix Domain Sockets (requires kernel mode transitions); MPMC shared memory (requires atomic CAS contention). |
+| **Cache-Line Aligned MPMC/SPSC Shared Memory Rings** | Sub-microsecond IPC with zero kernel boundary crossings; separate 64-byte aligned read/write indices and `ShmSlot` sequence counters prevent false sharing while supporting multi-producer/multi-consumer rings. | Unix Domain Sockets (requires kernel mode transitions for every datagram). |
 | **Declarative Multi-Process Topologies (`.toml`)** | Clear, version-controlled pipeline configuration decoupled from compiled binaries; reproducible in CI and production. | Hardcoded shell scripts (fragile, platform-dependent, error-prone signal handling). |
 | **Unified Web Studio & Decoupled Supervisor** | `frontend_runner.py` provides persistent multi-tool UI lifecycle; `chain_runner.py` focuses purely on headless process supervision and signal handling. | Monolithic runner embedding web servers inside worker processes, killing browser connections on chain restarts. |
 | **Interactive Step-Wise Simulation via Hold Sockets** | Allows native C++ binaries to be paused, inspected, and stepped packet-by-packet in a browser UI without modifying production C++ code. | Running in GDB/LLDB (slow, hard to coordinate across 5 simultaneous processes); pure Python mock simulation (fails to test actual C++ binary bugs). |

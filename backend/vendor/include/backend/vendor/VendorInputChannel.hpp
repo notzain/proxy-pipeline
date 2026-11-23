@@ -22,7 +22,7 @@ class VendorBackend;
  *
  * Supports both vendor payload delivery modes with zero heap allocations on ingress:
  * 1. In-memory `{ byte*, length }` struct (Mode A): exposes a zero-copy leased raw view
- *    (`BufferSlot::assignLeased`) directly over the VendorMessage memory without copying.
+ *    (`IngressFrame::assign` with `LeasedFrameBacking`) directly over the VendorMessage memory without copying.
  * 2. Payload file path (Mode B): directly memory-maps the file (`Common::Io::MappedFile`),
  *    completely eliminating userland buffer pool contention and 64 KB memory copies.
  */

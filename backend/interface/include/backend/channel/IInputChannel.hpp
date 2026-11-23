@@ -17,8 +17,8 @@ namespace Backend {
  * An input channel provides message ingestion from an underlying transport endpoint
  * (e.g. watching a specific directory, listening on a UDP/UDS socket, or draining an SHM/Vendor ring).
  * Every received message is emitted as a zero-copy `IngressFrame` pairing a read-only byte span
- * with a `Lease` (`SettlementToken`) that recycles or settles the underlying transport/pool memory
- * when the handler completes.
+ * with a `FrameBacking` (`PooledFrameBacking` or `LeasedFrameBacking`/`Lease`) that recycles or
+ * settles the underlying transport/pool memory when the handler completes.
  *
  * Built-in execution strategies poll each registered input channel from a single thread.
  * Callers that invoke receive methods from other threads must provide their own synchronization.

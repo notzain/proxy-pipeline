@@ -49,8 +49,7 @@ classDiagram
     class MockInputChannel {
         -queue deque~vector~byte~~
         +injectMessage(data) void
-        +receive(destination, timeout) BytesResult
-        +receiveBatch(slots, timeout) BatchResult
+        +receiveBatch(frames, timeout) BatchResult
     }
 
     class MockOutputChannel {
@@ -137,7 +136,7 @@ flowchart LR
 
     subgraph Downstream ["Downstream Handler (C++)"]
         InSock["/tmp/proxy_sim_<channel>.sock"]
-        H2["SimInputChannel::receive()"]
+        H2["SimInputChannel::receiveBatch()"]
     end
 
     H1 -->|sendto| HoldSock

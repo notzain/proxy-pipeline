@@ -9,7 +9,7 @@ class ShmRingBuffer;
 struct ShmSlot;
 
 /**
- * @brief Pre-allocated completion context linking a leased in-flight `ShmSlot` to its `Backend::SettlementToken`.
+ * @brief Pre-allocated completion context linking a leased in-flight `ShmSlot` to its `Backend::Lease`.
  *
  * When a consumer receives a zero-copy leased view directly from shared memory (`ShmRingBuffer::popSlot`),
  * the ring slot cannot be recycled for producer overwrites until the handler finishes processing the message.
@@ -23,7 +23,7 @@ struct ShmSlotLease {
     bool notifyNotFull { false };
 
     /**
-     * @brief Settlement callback invoked by `Backend::SettlementToken` when the message lease is settled or destroyed.
+     * @brief Settlement callback invoked by `Backend::Lease` when the message lease is settled or destroyed.
      */
     static void settle(void* context, ::Backend::Settlement outcome) noexcept;
 };
