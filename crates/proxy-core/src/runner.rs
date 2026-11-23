@@ -1,4 +1,4 @@
-use crate::backend::Backend;
+use crate::backend::{Backend, MessageResultObserver};
 use crate::channel::{ChannelError, InputChannel, OutputChannel};
 use crate::config::Config;
 use crate::envelope::MessageView;
@@ -6,6 +6,7 @@ use crate::error::ProxyError;
 use crate::frame::IngressFrame;
 use crate::handler::{DispatchMetrics, Handler};
 use crate::result::MessageResult;
+use crate::telemetry::{configure_statsd_from_config, StatsDExporter};
 use crate::threading::{
     DedicatedThreadStrategy, ExecutionStrategy, SequentialStrategy, ThreadPoolStrategy,
 };
@@ -62,11 +63,18 @@ impl Handler for SerializedHandler {
         frames: &mut [IngressFrame],
         valid_indices: &[usize],
         reject_channel: Option<&dyn OutputChannel>,
+        observer: Option<&dyn MessageResultObserver>,
         metrics: &DispatchMetrics,
     ) {
         let _guard = self.lock.lock().unwrap();
-        self.inner
-            .process_frames(channel_name, frames, valid_indices, reject_channel, metrics);
+        self.inner.process_frames(
+            channel_name,
+            frames,
+            valid_indices,
+            reject_channel,
+            observer,
+            metrics,
+        );
     }
 
     fn step(&self) {
@@ -84,6 +92,7 @@ pub struct HandlerRunner {
     input_channels: Vec<Box<dyn InputChannel>>,
     output_channels: Vec<Box<dyn OutputChannel>>,
     reject_channel: Option<Box<dyn OutputChannel>>,
+    _telemetry_exporter: Option<StatsDExporter>,
     running: Arc<AtomicBool>,
 }
 
@@ -129,6 +138,8 @@ impl HandlerRunner {
             "Selected execution strategy from configuration"
         );
 
+        let telemetry_exporter = configure_statsd_from_config(&config);
+
         let mut runner = Self {
             config,
             backend,
@@ -137,10 +148,12 @@ impl HandlerRunner {
             input_channels: Vec::new(),
             output_channels: Vec::new(),
             reject_channel: None,
+            _telemetry_exporter: telemetry_exporter,
             running: Arc::new(AtomicBool::new(true)),
         };
 
         runner.setup_signals()?;
+        runner.backend.configure(&runner.config)?;
         runner.auto_bind_channels()?;
         Ok(runner)
     }
@@ -250,9 +263,13 @@ impl HandlerRunner {
         let inputs = std::mem::take(&mut self.input_channels);
         let dlq = self.reject_channel.take();
         let strategy = self.strategy;
+        let observer = self.backend.result_observer();
         let running = self.running;
 
-        thread::spawn(move || strategy.execute(inputs, dlq, wrapped, running))
+        let handle =
+            thread::spawn(move || strategy.execute(inputs, dlq, wrapped, observer, running));
+        self.backend.on_handler_started();
+        handle
     }
 
     /// Executes the configured strategy dispatching received messages to the handler.
@@ -267,9 +284,11 @@ impl HandlerRunner {
         let wrapped = self.wrap_handler(handler);
         let inputs = std::mem::take(&mut self.input_channels);
         let dlq = self.reject_channel.take();
+        let observer = self.backend.result_observer();
 
+        self.backend.on_handler_started();
         self.strategy
-            .execute(inputs, dlq, wrapped, self.running.clone())?;
+            .execute(inputs, dlq, wrapped, observer, self.running.clone())?;
 
         info!("HandlerRunner exiting cleanly");
         Ok(())
@@ -292,4 +311,156 @@ macro_rules! run_handler {
             Ok(())
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::envelope::PayloadFormat;
+    use crate::lease::Lease;
+    use crate::result::DropError;
+    use std::sync::atomic::AtomicUsize;
+
+    struct TrackingObserver {
+        results_seen: AtomicUsize,
+    }
+
+    impl MessageResultObserver for TrackingObserver {
+        fn on_message_result(
+            &self,
+            input_channel: &str,
+            raw_message: &[u8],
+            result: &MessageResult,
+        ) {
+            assert_eq!(input_channel, "in0");
+            assert_eq!(raw_message, b"hello");
+            assert_eq!(*result, MessageResult::Dropped(DropError::VALIDATION_FAILED));
+            self.results_seen.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    struct TrackingBackend {
+        configured: AtomicBool,
+        started: AtomicBool,
+        observer: Arc<TrackingObserver>,
+        running_flag: Mutex<Option<Arc<AtomicBool>>>,
+    }
+
+    impl TrackingBackend {
+        fn new() -> Self {
+            Self {
+                configured: AtomicBool::new(false),
+                started: AtomicBool::new(false),
+                observer: Arc::new(TrackingObserver {
+                    results_seen: AtomicUsize::new(0),
+                }),
+                running_flag: Mutex::new(None),
+            }
+        }
+    }
+
+    struct OneShotInput {
+        sent: bool,
+        running: Arc<AtomicBool>,
+    }
+
+    impl InputChannel for OneShotInput {
+        fn name(&self) -> &str {
+            "in0"
+        }
+
+        fn receive_batch(
+            &mut self,
+            frames: &mut [IngressFrame],
+            _timeout: Option<std::time::Duration>,
+        ) -> Result<usize, ChannelError> {
+            if self.sent || frames.is_empty() {
+                self.running.store(false, Ordering::SeqCst);
+                return Err(ChannelError::Timeout);
+            }
+            self.sent = true;
+            frames[0].assign_static(b"hello", Lease::empty(), PayloadFormat::Raw);
+            Ok(1)
+        }
+    }
+
+    impl Backend for TrackingBackend {
+        fn name(&self) -> &str {
+            "tracking"
+        }
+
+        fn configure(&self, _config: &Config) -> Result<(), ChannelError> {
+            self.configured.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn create_input_channel(
+            &self,
+            _name: &str,
+            _config: &Config,
+        ) -> Result<Box<dyn InputChannel>, ChannelError> {
+            let running = self.running_flag.lock().unwrap().clone().unwrap();
+            Ok(Box::new(OneShotInput {
+                sent: false,
+                running,
+            }))
+        }
+
+        fn create_output_channel(
+            &self,
+            _name: &str,
+            _config: &Config,
+        ) -> Result<Box<dyn OutputChannel>, ChannelError> {
+            unreachable!()
+        }
+
+        fn on_handler_started(&self) {
+            self.started.store(true, Ordering::SeqCst);
+        }
+
+        fn result_observer(&self) -> Option<Arc<dyn MessageResultObserver>> {
+            Some(self.observer.clone())
+        }
+    }
+
+    struct RejectingHandler;
+    impl Handler for RejectingHandler {
+        fn on_message_received(
+            &self,
+            _channel_name: &str,
+            _message: &MessageView<'_>,
+        ) -> MessageResult {
+            MessageResult::Dropped(DropError::VALIDATION_FAILED)
+        }
+    }
+
+    #[test]
+    fn test_backend_lifecycle_and_result_hooks() {
+        let backend = Arc::new(TrackingBackend::new());
+        let config = Config::from_value(serde_json::json!({
+            "execution": { "model": "sequential" }
+        }));
+
+        let runner = HandlerRunner::with_config(backend.clone(), config).unwrap();
+        assert!(backend.configured.load(Ordering::SeqCst));
+        let flag = runner.running_flag();
+        let input = Box::new(OneShotInput {
+            sent: false,
+            running: flag,
+        });
+        let strategy = ExecutionStrategy::Sequential(SequentialStrategy::default());
+        backend.on_handler_started();
+        strategy
+            .execute(
+                vec![input],
+                None,
+                Arc::new(RejectingHandler),
+                backend.result_observer(),
+                runner.running_flag(),
+            )
+            .unwrap();
+
+        assert!(backend.started.load(Ordering::SeqCst));
+        assert_eq!(backend.observer.results_seen.load(Ordering::SeqCst), 1);
+    }
 }

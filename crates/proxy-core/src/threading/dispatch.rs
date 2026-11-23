@@ -1,3 +1,4 @@
+use crate::backend::MessageResultObserver;
 use crate::channel::OutputChannel;
 use crate::diagnostics::should_log_event_count;
 use crate::frame::IngressFrame;
@@ -15,6 +16,7 @@ pub fn dispatch_frames(
     channel_name: &str,
     frames: &mut [IngressFrame],
     reject_channel: Option<&dyn OutputChannel>,
+    observer: Option<&dyn MessageResultObserver>,
     invalid_envelope_count: &mut u64,
     metrics: &DispatchMetrics,
 ) {
@@ -55,7 +57,14 @@ pub fn dispatch_frames(
     metrics.messages_ingress.increment(valid_indices.len() as u64);
     metrics.bytes_ingress.increment(batch_bytes as u64);
 
-    handler.process_frames(channel_name, frames, &valid_indices, reject_channel, metrics);
+    handler.process_frames(
+        channel_name,
+        frames,
+        &valid_indices,
+        reject_channel,
+        observer,
+        metrics,
+    );
 }
 
 #[cfg(test)]
@@ -176,6 +185,7 @@ mod tests {
                 "in_ch",
                 &mut frames,
                 Some(&dlq),
+                None,
                 &mut invalid_count,
                 &metrics,
             );

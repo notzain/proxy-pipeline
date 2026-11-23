@@ -1,3 +1,4 @@
+use crate::backend::MessageResultObserver;
 use crate::channel::OutputChannel;
 use crate::config::Config;
 use crate::envelope::MessageView;
@@ -77,6 +78,7 @@ pub trait Handler: Send + Sync {
         frames: &mut [IngressFrame],
         valid_indices: &[usize],
         reject_channel: Option<&dyn OutputChannel>,
+        observer: Option<&dyn MessageResultObserver>,
         metrics: &DispatchMetrics,
     ) {
         if valid_indices.is_empty() {
@@ -107,6 +109,9 @@ pub trait Handler: Send + Sync {
         }
 
         for (k, &idx) in valid_indices.iter().enumerate() {
+            if let Some(obs) = observer {
+                obs.on_message_result(channel_name, frames[idx].payload(), &results[k]);
+            }
             match &results[k] {
                 MessageResult::Forwarded { .. } | MessageResult::Consumed => {
                     frames[idx].settle(Settlement::Ack);

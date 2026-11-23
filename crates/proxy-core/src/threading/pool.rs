@@ -1,4 +1,5 @@
 use super::dispatch::dispatch_frames;
+use crate::backend::MessageResultObserver;
 use crate::channel::{ChannelError, InputChannel, OutputChannel};
 use crate::envelope::{EnvelopeView, PayloadFormat};
 use crate::error::ProxyError;
@@ -98,6 +99,7 @@ impl ThreadPoolStrategy {
         channel_names: &[Arc<str>],
         handler: &dyn Handler,
         reject_channel: Option<&dyn OutputChannel>,
+        observer: Option<&dyn MessageResultObserver>,
         invalid_envelope_count: &mut u64,
         metrics: &DispatchMetrics,
     ) {
@@ -122,6 +124,7 @@ impl ThreadPoolStrategy {
                 ch_name,
                 &mut frames[batch_start..batch_end],
                 reject_channel,
+                observer,
                 invalid_envelope_count,
                 metrics,
             );
@@ -135,6 +138,7 @@ impl ThreadPoolStrategy {
         input_channels: Vec<Box<dyn InputChannel>>,
         reject_channel: Option<Box<dyn OutputChannel>>,
         handler: Arc<dyn Handler>,
+        observer: Option<Arc<dyn MessageResultObserver>>,
         running: Arc<AtomicBool>,
         metrics: &DispatchMetrics,
     ) -> Result<(), ProxyError> {
@@ -230,6 +234,7 @@ impl ThreadPoolStrategy {
             let r_worker = running.clone();
             let h_worker = handler.clone();
             let rej_worker = shared_reject.clone();
+            let obs_worker = observer.clone();
             let names_worker = channel_names.clone();
             let m_worker = metrics.clone();
 
@@ -258,6 +263,7 @@ impl ThreadPoolStrategy {
                         &names_worker,
                         h_worker.as_ref(),
                         rej_worker.as_deref(),
+                        obs_worker.as_deref(),
                         &mut invalid_envelope_count,
                         &m_worker,
                     );
@@ -280,6 +286,7 @@ impl ThreadPoolStrategy {
                         &names_worker,
                         h_worker.as_ref(),
                         rej_worker.as_deref(),
+                        obs_worker.as_deref(),
                         &mut invalid_envelope_count,
                         &m_worker,
                     );

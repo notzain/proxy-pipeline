@@ -7,6 +7,7 @@ pub use dedicated::DedicatedThreadStrategy;
 pub use pool::ThreadPoolStrategy;
 pub use sequential::SequentialStrategy;
 
+use crate::backend::MessageResultObserver;
 use crate::channel::{InputChannel, OutputChannel};
 use crate::error::ProxyError;
 use crate::handler::{DispatchMetrics, Handler};
@@ -42,13 +43,14 @@ impl ExecutionStrategy {
         input_channels: Vec<Box<dyn InputChannel>>,
         reject_channel: Option<Box<dyn OutputChannel>>,
         handler: Arc<dyn Handler>,
+        observer: Option<Arc<dyn MessageResultObserver>>,
         running: Arc<AtomicBool>,
     ) -> Result<(), ProxyError> {
         let metrics = DispatchMetrics::new();
         match self {
-            Self::Sequential(s) => s.execute(input_channels, reject_channel, handler, running, &metrics),
-            Self::Dedicated(s) => s.execute(input_channels, reject_channel, handler, running, &metrics),
-            Self::ThreadPool(s) => s.execute(input_channels, reject_channel, handler, running, &metrics),
+            Self::Sequential(s) => s.execute(input_channels, reject_channel, handler, observer, running, &metrics),
+            Self::Dedicated(s) => s.execute(input_channels, reject_channel, handler, observer, running, &metrics),
+            Self::ThreadPool(s) => s.execute(input_channels, reject_channel, handler, observer, running, &metrics),
         }
     }
 }
@@ -177,7 +179,7 @@ mod tests {
         });
 
         strategy
-            .execute(vec![input], None, handler.clone(), running)
+            .execute(vec![input], None, handler.clone(), None, running)
             .expect("strategy execute failed");
 
         assert_eq!(handler.ack_count.load(Ordering::SeqCst), 2);

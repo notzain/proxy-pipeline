@@ -1,4 +1,5 @@
 use super::dispatch::dispatch_frames;
+use crate::backend::MessageResultObserver;
 use crate::channel::{ChannelError, InputChannel, OutputChannel};
 use crate::error::ProxyError;
 use crate::frame::IngressFrame;
@@ -29,6 +30,7 @@ impl SequentialStrategy {
         mut input_channels: Vec<Box<dyn InputChannel>>,
         reject_channel: Option<Box<dyn OutputChannel>>,
         handler: Arc<dyn Handler>,
+        observer: Option<Arc<dyn MessageResultObserver>>,
         running: Arc<AtomicBool>,
         metrics: &DispatchMetrics,
     ) -> Result<(), ProxyError> {
@@ -57,6 +59,7 @@ impl SequentialStrategy {
                             channel.name(),
                             &mut frames[..count],
                             dlq,
+                            observer.as_deref(),
                             &mut invalid_envelope_count,
                             metrics,
                         );
