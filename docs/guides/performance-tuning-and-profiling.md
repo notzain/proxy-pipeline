@@ -64,7 +64,7 @@ sudo cpupower frequency-set --governor performance
 In multi-threaded pipelines, thread migration across NUMA nodes or CPU sockets destroys L1/L2 data cache locality.
 
 ### Dedicated Thread Pinning
-When using `DedicatedThreadStrategy` or running multi-process pipelines via `chain_runner.py`, bind processes or threads to isolated CPU cores using `taskset` or `numactl`:
+When using `DedicatedThreadStrategy` or running multi-process pipelines via `proxyctl` / `chain_runner.py`, bind processes or threads to isolated CPU cores using `taskset` or `numactl`:
 
 ```bash
 # Pin ingress handler to Core 2:

@@ -71,8 +71,8 @@ Successfully wrote 500 packets to test_traffic.pcap (Capture ready for replay).
 ### Workflow 1: Feeding the Interactive Simulation Web UI
 ```bash
 # Launch interactive step-wise simulation using the generated PCAP
-./scripts/chain_runner.py chains/example_socket_chain.toml \
-  --pcap test_traffic.pcap
+proxyctl run chains/example_socket_chain.toml --preset debug --pcap test_traffic.pcap
+# (or directly via ./scripts/chain_runner.py chains/example_socket_chain.toml --pcap test_traffic.pcap)
 ```
 Navigate to `http://localhost:8090` to inspect the generated packets, step through C++ handler decisions, and verify that the corrupted 5th packets are dropped with the expected validation error reasons.
 

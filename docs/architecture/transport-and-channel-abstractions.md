@@ -3,7 +3,7 @@
 ## 1. Overview & Objectives
 The transport layer (`backend/`) defines the communication substrate for the Proxy ecosystem. It abstracts the physical or operating-system-level mechanism of passing binary buffers between handlers, providing:
 1. **Interface Segregation**: Clean separation between receiving (`IInputChannel`), sending (`IOutputChannel`), and transport configuration (`IBackend`).
-2. **Batch Ingress & Vectorization**: Native support for passing batches of buffers (`BufferSlot`) to minimize system call overhead.
+2. **Batch Ingress & Vectorization**: Native support for passing batches of `IngressFrame` descriptors (`PooledFrameBacking` or `LeasedFrameBacking`) to minimize system call overhead and eliminate per-message heap allocations.
 3. **Pluggable Transports**: Uniform behavior across Shared Memory (`shm`), Network UDP (`socket`), Unix Domain Sockets (`uds`), In-Process ring buffers (`inproc`), Files (`file`), and Simulation (`sim`).
 
 ---
@@ -15,8 +15,10 @@ classDiagram
     class IInputChannel {
         <<interface>>
         +name() string_view
-        +receive(destination, timeout) BytesResult*
-        +receiveBatch(slots, timeout) BatchResult*
+        +receiveBatch(frames, timeout) BatchResult*
+        +pauseIngress() void
+        +resumeIngress() void
+        +isIngressPaused() bool
     }
 
     class IOutputChannel {
@@ -55,8 +57,8 @@ classDiagram
 - **Authoritative In-Tree Implementation**: Implemented by `Core::Config::Configuration`, which provides value-based tree navigation (`get()`, `children()`), direct struct reflection (`as<T>()`), and JSON ingestion (`fromJson()`, `fromJsonFile()`).
 
 ### `IInputChannel`
-- **`receive(destination, timeout)`**: Receives a single datagram into a caller-provided destination span.
-- **`receiveBatch(slots, timeout)`**: Populates a span of `BufferSlot` instances in a single polling pass (using `recvmmsg` or sequential ring reads), returning a strongly-typed `BatchResult`.
+- **`receiveBatch(frames, timeout)`**: Populates a span of `IngressFrame` instances in a single polling pass (using `recvmmsg`, `MSG_DONTWAIT` drain loops, or `ShmRingBuffer::popBatch`), returning a strongly-typed `BatchResult`.
+- **Backpressure Controls**: `pauseIngress()`, `resumeIngress()`, and `isIngressPaused()` allow `FlowController` hysteresis to throttle upstream polling when downstream queues saturate.
 - **Ownership of Name**: Every channel owns its canonical name string view, simplifying metrics reporting and logging.
 
 ### `IOutputChannel`
@@ -112,7 +114,7 @@ graph TD
 
 ### 7. `backend-vendor` (3rd-Party Transport SDK & Leased Views)
 - **Use Case**: Proprietary vendor SDK integration with mandatory settlement and opaque message lifecycles.
-- **Implementation**: Leverages out-of-band `Backend::Lease` attached to `BufferSlot` and `MessageView`. Supports zero-copy in-memory payload slices or file-mapped dynamic buffers, consuming-forward semantics without intermediate copies, and lock-free Treiber free-list `BufferPool` sharing via `IBackend`.
+- **Implementation**: Leverages out-of-band `Backend::Lease` inside `IngressFrame` (`LeasedFrameBacking`). Supports zero-copy in-memory payload slices, consuming-forward semantics without intermediate copies, and lock-free Treiber free-list `BufferPool` sharing via `IBackend`.
 
 ---
 

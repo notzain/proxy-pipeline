@@ -14,11 +14,11 @@ class ObjectPool;
 /**
  * @brief Move-only RAII handle representing a borrowed object lease from an ObjectPool.
  *
- * Symmetrical to BufferSlice in Common::Memory::BufferPool.
+ * Symmetrical to PooledFrameBacking in Backend::IngressFrame.
  * When an ObjectHandle is destroyed or goes out of scope, it automatically returns
  * the borrowed object back to its owning ObjectPool.
  *
- * To transfer raw ownership to an external lifecycle manager (such as a SettlementToken),
+ * To transfer raw ownership to an external lifecycle manager (such as a Backend::Lease),
  * call release() to detach the object from the handle without recycling.
  *
  * @tparam T Object type.

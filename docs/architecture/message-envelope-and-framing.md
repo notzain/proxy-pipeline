@@ -9,7 +9,7 @@ In multi-stage distributed message pipelines, passing naked application payloads
 - **Protocol Ambiguity**: Pipelines processing multiple simultaneous protocols (e.g. FIX, ITCH/OUCH, XML) cannot inspect protocol identity without parsing each message's internal payload.
 
 ### The Solution
-The system encapsulates every message in a standardized, compact binary **`MessageEnvelope`**. The envelope prepends a fixed-size header containing timestamps, protocol IDs, and an extensible metadata section (**`UdpMetadata`**) that preserves network origin across arbitrary pipeline stages. The current envelope does not contain an integrity checksum or authentication tag.
+The system encapsulates wire messages in a standardized, compact binary **envelope** (`EnvelopeHeader` + metadata + payload), parsed via `EnvelopeView` / `MessageView` (`Enveloped` or `Raw`) and packed via `EnvelopeEncoder`. The envelope prepends a fixed-size 18-byte header containing timestamps, protocol IDs, and an extensible metadata section (**`UdpMetadata`**) that preserves network origin across arbitrary pipeline stages. The current envelope does not contain an integrity checksum or authentication tag.
 
 ---
 
@@ -97,7 +97,7 @@ sequenceDiagram
 
 The current wire-frame ceiling is `Backend::MaxEnvelopeFrameBytes` (65,535 bytes total, including the 18-byte `EnvelopeHeader` and metadata). A transport may impose a lower limit. This shared ceiling matches the fixed ingress scratch-slot size; it is not a configurable per-channel setting.
 
-`MessageView::from()` accepts only complete frames whose declared header, metadata, and payload lengths exactly consume the provided byte span. Length arithmetic and wire-field conversions are checked before reading or writing a frame. Packing that cannot be represented by the wire format reports failure through `packInto()` returning zero or the allocating helpers returning `std::nullopt`.
+`EnvelopeView::from()` / `MessageView::from()` accepts only complete frames whose declared header, metadata, and payload lengths exactly consume the provided byte span. Length arithmetic and wire-field conversions are checked before reading or writing a frame. Packing via `EnvelopeEncoder::packInto()` / `EnvelopeEncoder::pack()` that cannot be represented by the wire format reports failure by returning zero or `std::nullopt`.
 
 Datagram pollers use receive flags that expose truncation. A truncated datagram is returned as `std::errc::message_size` and is not parsed or dispatched as a complete frame. Batched pollers mark individual truncated slots and preserve that information through channel wrappers. File, in-process, simulation, and mock input paths reject oversized input rather than silently accepting a prefix.
 
@@ -115,7 +115,7 @@ Wire formats and message headers adhere strictly to Semantic Versioning (`MAJOR.
 ### 2. Full-Chain Compatibility & The Transit Problem
 In multi-stage pipelines ($\text{Producer } v2 \to \text{Handler } v1 \to \text{Consumer } v2$):
 - **Unknown Extensions Preservation**: Intermediate handlers on older versions ($v1$) that deserialize frames must preserve unparsed metadata extension bytes in `MessageView` and re-attach them intact upon re-serialization, preventing downstream $v2$ consumers from losing critical routing or tracing metadata.
-- **Zero-Copy Pass-Through**: Routing, filtering, and inspection handlers (`RouteHandler`, `SplitHandler`, `ScatterHandler`) forward original byte spans (`BufferSlice` / `MessageView`) directly without deserialization/re-serialization cycles, guaranteeing byte-exact preservation across version hops.
+- **Zero-Copy Pass-Through**: Routing, filtering, and inspection handlers (`RouteHandler`, `SplitHandler`, `ScatterHandler`) forward original byte spans (`IngressFrame` / `MessageView`) directly without deserialization/re-serialization cycles, guaranteeing byte-exact preservation across version hops.
 - **Tolerant Reader**: All deserializers ignore unrecognized trailing metadata or payload fields, and apply sensible fallback defaults when encountering older frames missing newly introduced optional fields.
 - **Detailed Reference**: See [docs/features/message/021-message-versioning-wire-evolution-and-chain-compatibility.md](../features/message/021-message-versioning-wire-evolution-and-chain-compatibility.md).
 

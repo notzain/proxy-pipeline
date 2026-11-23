@@ -1,92 +1,76 @@
-# Running Issues & Tactical Workarounds Log
+# Running Issues & Engineering Backlog
 
-This document tracks active issues, friction points, design tensions, and temporary tactical workarounds ("hacks") implemented during development. It serves as a backlog of technical debt and architectural improvements to replace with permanent solutions.
-
----
-
-## Active Issues & Workarounds
-
-### 1. Studio Binary & Preset Resolution (Current Hack)
-- **Problem**: `proxyctl run` strictly requires `--preset` (`-p`) or `--bin-dir` (`-B`). However, the Studio Web UI (Portal landing page at `/` and Builder at `/builder/`) had no mechanism for the user to choose a build preset, nor did `proxyctl studio` forward preset/bin-dir arguments to the underlying `frontend_runner.py` and child `proxyctl run` invocations.
-- **Current Tactical Workaround (Hack)**:
-  - Force `proxyctl studio` CLI to require/accept `--bin-dir` (`-B`) and `--preset` (`-p`).
-  - Pass the resolved binary directory or preset directly into `frontend_runner.py` as default execution context.
-  - In `frontend_runner.py`, pass `--bin-dir` / `--preset` down when spawning `proxyctl run` processes.
-- **Long-Term Target Architecture**:
-  - **Version-Driven Auto-Resolution**: When handlers support version keys in chain configurations (see `012-handler-definition-discovery-and-versioning-across-decoupled-repositories.md`), `proxyctl` should automatically locate and run the appropriate handler binary from the Conan 2 package cache or local builds based on the requested version without requiring manual bin-dir pathing.
-  - **Studio UI File/Preset Picker**: Add a dynamic build preset / binary directory selector or file picker directly in the Web UI control deck so users can switch between build targets on the fly.
+This document is the single consolidated backlog of active issues, tactical workarounds, remaining architectural gaps, and unimplemented roadmap items across the C++ and Rust implementations.
 
 ---
 
-### 2. Schema Discovery in Decoupled / Monorepo Transitions
-- **Problem**: `proxyctl validate` must check configuration options against handler schemas without requiring binaries to be compiled. Currently, it scans `handler/*/handler.schema.json` via local monorepo path assumptions.
-- **Current State**: Works well in-tree, but fails if `proxyctl` is extracted to an independent repository or if third-party handlers are imported.
-- **Long-Term Target Architecture**:
-  - Implement Tier 3 discovery: querying Conan 2 package metadata (`conan cache path <handler>/<version>`) to read `res/handler.schema.json`.
+## 1. Active Tooling & Configuration Issues
+
+### 1.1 Studio Binary & Preset Resolution (Tactical Workaround)
+- **Problem**: `proxyctl run` requires `--preset` (`-p`) or `--bin-dir` (`-B`), but the Studio Web UI (`/` and `/builder/`) has no built-in build-preset selector, requiring `proxyctl studio` to forward `--bin-dir` / `--preset` into `tools/studio/frontend_runner.py` and child `proxyctl run` invocations.
+- **Target Architecture**:
+  - **Version-Driven Auto-Resolution**: Locate and run handler binaries from the Conan 2 package cache or local builds based on requested handler versions in chain configurations.
+  - **Studio UI Preset Picker**: Add a dynamic build preset / binary directory selector in the Web UI control deck.
+
+### 1.2 Schema Discovery in Decoupled / Monorepo Transitions
+- **Problem**: `tools/proxy_runner/schema_validator.py` still discovers handler schemas by globbing `handler/*/handler.schema.json` using local monorepo path assumptions, which breaks when `proxyctl` is extracted or third-party handlers are imported.
+- **Target Architecture**: Implement Tier 3 discovery by querying Conan 2 package metadata (`conan cache path <handler>/<version>`) to read `res/handler.schema.json`.
 
 ---
 
-### 3. Trace Assertions Backend Requirement (Resolved)
-- **Problem**: When running trace assertions (`--assert-trace`), chains originally configured with `backend = "shm"` or `backend = "socket"` failed trace diffs because live transports produce different timing, thread IDs, and memory addresses compared to the deterministic simulator.
-- **Resolution**:
-  - Formalized backend trace capability contracts in `tools/proxy_runner/contracts.py`:
-    - `sim` declares `DETERMINISTIC_REPLAY`, supporting lock-step stepping, PCAP injection, and golden trace assertions.
-    - Live transports (`shm`, `file`, `socket`, `uds`) declare `LIVE_TELEMETRY_ONLY`.
-  - In `proxyctl run`, if trace assertions or PCAP replays are requested without an explicit backend override, the CLI defaults to the deterministic `sim` contract. If an incompatible backend is explicitly forced (e.g. `--backend shm --assert-trace ...`), `proxyctl` rejects the execution with an actionable diagnostic message.
-  - Resolved downstream envelope timestamp correlation in `coordinator.py` by extracting the authoritative `timestampNs` from staged `EnvelopeHeader` buffers, eliminating unconfirmed egress timeouts.
-  - Documented in `docs/features/simulation/013-transport-backend-trace-capability-contracts.md`.
+## 2. Remaining C++ & Rust Architectural Gaps
 
----
+### 2.1 `backend-shm` 1,976-Byte Payload Cap
+- **Problem**: `EnvelopeHeader` supports frames up to `MaxEnvelopeFrameBytes` (`65535`), but `ShmSlot` in `backend/shm/include/backend/shm/ShmRingBuffer.hpp` (and its Rust counterpart in `crates/proxy-shm`) hardcodes a `1976`-byte payload array (`sizeof(ShmSlot) == 2048`). Payloads exceeding `1976` bytes cannot be sent over SHM.
+- **Target**: Support larger or variable/chunked SHM payloads (or an out-of-band large-payload slab) without breaking the fixed-slot fast path.
 
-### 4. Studio Control Deck Chain Visualization (Resolved)
-- **Problem**: In the Studio Portal landing page (`/`), selecting a chain only showed the file name, handler count, and default backend in a dropdown. The operator had no quick visual feedback on the chain's topology, channel wiring, or execution stages before clicking "Start Chain".
-- **Resolution**:
-  - `list_chains()` in `frontend_runner.py` now projects and exports the chain's topology (`nodes` and `edges`) in the `/api/runner/chains` response.
-  - The Control Deck renders an inline staged topology flow strip grouping handlers into topological stages:
-    - Splits and merges naturally render multiple handlers stacked vertically within their stage column.
-    - Connectors between stages are clean directional transition arrows (`➔`) without link names, keeping the preview legible and robust across complex fan-outs and fan-ins.
-  - Updates reactively when switching between chains in the dropdown.
+### 2.2 Rust Backpressure & Flow Control Unwired
+- **Problem**: `InputChannel::pause_ingress` in `crates/proxy-core/src/channel.rs` is an unwired default no-op, and `ChannelRegistry` / `FlowController` hysteresis (80%/50% watermarks) is not yet implemented in Rust.
+- **Target**: Wire `FlowController` watermark feedback from Rust output channels and worker queues to `InputChannel::pause_ingress()` / `resume_ingress()`.
 
----
+### 2.3 Rust Typed Metadata (`ProtocolMetadata`)
+- **Problem**: C++ provides compile-time `MetadataTraits<T>` and runtime `MetadataCatalog` reflection, whereas Rust (`crates/proxy-core`) only exposes raw `&[u8]` slices via `EnvelopeView::metadata()`.
+- **Target**: Add a `ProtocolMetadata: FromBytes + IntoBytes + Immutable` trait and typed helpers (`metadata_as::<T>()`, `pack_typed(...)`) using `zerocopy`.
 
-### 5. Studio Control Deck Ingress PCAP Capture Visibility & Backend Dropdown Independence (Resolved)
+### 2.4 C++ Interface `const`-Correctness & Strategy Ownership
 - **Problem**:
-  - In the Studio Portal Control Deck (`/`), the "Ingress PCAP Capture (Optional)" dropdown was visible across all transport backends (`file`, `socket`, `shm`, `uds`, `sim`), even though PCAP replay is strictly a capability of the simulation (`sim`) backend.
-  - Furthermore, selecting a different backend in the transport dropdown inadvertently re-triggered `onChainSelected()`, which reset `selectedBackend` back to the default backend declared in the selected chain file, preventing manual backend override.
-- **Resolution**:
-  - Added `v-if="selectedBackend === 'sim'"` to dynamically reveal the PCAP dropdown only when running under simulation mode, hiding it for live transport backends (`socket`, `file`, `shm`, `uds`).
-  - Separated the backend selection event handler to `onBackendChanged()`, allowing operators to freely override the transport backend without it resetting to the chain's default backend.
+  - `IHandler::onMessageReceived`, `onBatchReceived`, `step`, and `IOutputChannel::send` / `sendWithStatus` / `sendBatch` (`backend/interface/include/backend/channel/IOutputChannel.hpp`) are non-`const`, even though worker threads invoke them concurrently.
+  - `ChannelRegistry` retains ownership of `IInputChannel` and passes non-owning references to execution strategies, rather than transferring exclusive ownership of each `IInputChannel` to its poller thread at `start()`.
+- **Target**: Mark concurrent handler/egress methods `const` and transfer `IInputChannel` ownership to the active `IExecutionStrategy` during `start()`.
+
+### 2.5 Endian-Safe Wire Wrapper Types in C++
+- **Problem**: `Backend::EnvelopeHeader` (`backend/interface/include/backend/message/EnvelopeHeader.hpp`) stores raw integer fields under `#pragma pack(push, 1)` and relies on manual byte-order conversion helpers.
+- **Target**: Wrap big-endian wire fields in `be_u16` / `be_u32` / `be_u64` value types so host-endian vs. wire-endian mismatches are caught at compile time.
+
+### 2.6 Single-Binary vs. `<handler>_<backend>` Build Matrix
+- **Problem**: Both C++ and Rust generate separate `<handler>_<backend>` binaries even though handlers dispatch through `IBackend` / `IInputChannel` / `IOutputChannel` virtual interfaces (or Rust trait objects) at runtime.
+- **Target**: Evaluate consolidating into a single binary per handler with runtime `--backend` / per-channel backend selection, enabling mixed-backend handlers without relay processes.
 
 ---
 
-### 6. Channel Inspection Semantics Across Transports & Studio UI Wiretap (Resolved)
-- **Problem**:
-  - The inspect capabilities (`proxyctl inspect`) operated strictly in the terminal and lacked Web Studio integration. Operators observing aggregate throughput and latency on DAG edges in `/telemetry/` could not tap into an edge to inspect live payloads in transit.
-  - Furthermore, transport mechanisms exhibit fundamentally different physics:
-    - **`shm` (Shared Memory)**: Non-destructive mmap snooping works cleanly without advancing consumer indices or stealing messages.
-    - **`file` (Filesystem)**: Naturally non-destructive by observing directory files.
-    - **`socket` (UDP Datagrams)**: Direct socket re-binding with `SO_REUSEPORT` causes OS kernel packet round-robining/theft from downstream consumers.
-    - **`uds` (UNIX Domain Sockets)**: Point-to-point sockets reject duplicate listeners (`EADDRINUSE`).
-- **Resolution**:
-  - Implemented zero-dependency wiretap engine in `tools/proxy_runner/wiretap.py`:
-    - `ShmWiretap`: Maps `/tmp/proxy_shm_{channel}.dat` with `mmap.ACCESS_READ`, reading slots up to `writeIndex` without modifying or advancing `readIndex` (at offset 72). Zero contention or packet loss for downstream handlers.
-    - `FileWiretap`: Watches channel directories non-destructively.
-    - Network Backends (`socket` and `uds`): In zero-dependency mode, live packet snooping is intentionally omitted to protect production pipelines from message loss, returning actionable diagnostic notices to the user.
-  - Exposed `/api/channels/{channel_id}/stream` (Server-Sent Events) and `/api/channels/{channel_id}/snapshot` (REST) in `tools/studio/frontend_runner.py` with rate-limited sampling (1 Hz, 5 Hz, 10 Hz) to protect the browser DOM.
-  - Added clickable SVG topology edges in `/telemetry/` opening the slide-out **Channel Wiretap Drawer** with EnvelopeHeader, formatted JSON/XML, and Hexdump viewers.
-  - Documented future roadmap for network backends (transport-level mirror taps and passive BPF packet capture) in `docs/features/infrastructure/015-channel-wiretap-inspection-and-zero-dependency-transports.md`.
+## 3. Unimplemented Feature & Infrastructure Roadmap
+
+### 3.1 Distributed Tracing & W3C Trace Context (`EnvelopeHeader` V2)
+- Expand `EnvelopeHeader` (V2, 43 bytes) with 128-bit `traceId`, 64-bit `spanId`, and `traceFlags` (W3C Trace Context), propagate spans across `IHandler` / `HandlerRunner`, and add an OTLP trace exporter.
+
+### 3.2 Standardized Dead Letter Queue (DLQ) Envelope
+- Define a universal `DeadLetterHeader` / `DeadLetterEnvelope` (error code, timestamp, failed handler, reason, and offending payload) for structured forensic capture and replay on the reject channel.
+
+### 3.3 Additional Transports & Zero-Copy Serialization
+- **TCP/TLS Backend (`backend/tcp`)**: Formal `IBackend` transport plugin with length/delimiter framing and optional TLS 1.3 (currently TCP only exists as `Core::Net` ingress/egress handlers).
+- **Kernel-Bypass Ingress (`backend/af_xdp`)**: Linux `AF_XDP` UMEM ring integration directly into `Common::Memory::BufferPool`.
+- **Zero-Copy Binary Serialization**: Integrate FlatBuffers or Cap'n Proto into `Core::Serialization` for allocation-free payload traversal.
+
+### 3.4 Operational Control, Quality Gates & Cloud-Native Packaging
+- **Dynamic Configuration Hot-Reloading**: Background control thread (`SIGHUP` / local UDS control socket) in `HandlerRunner` for live log-level and route updates.
+- **Continuous Fuzzing (`test/fuzz/`)**: `libFuzzer` + ASan/UBSan targets for `EnvelopeHeader`, framing parsers, and JSON/XML deserializers.
+- **CI Benchmark Regression Gates**: Automated latency/throughput regression checks wired into CI.
+- **Kubernetes Operator & Helm Packaging**: `ProxyPipeline` CRD and Helm chart automating `/dev/shm` mounts and IPC namespace sharing.
 
 ---
 
-### 7. Unified Configuration & Runtime Error Propagation (Double Validation) (Postponed)
-- **Problem**:
-  - **Divergent Validation Logic & Complex Grammars**: Validation is duplicated across boundaries: the C++ handler parses options during `onConfigure()`, while the UI and `proxyctl validate` check parameters against `handler.schema.json`. Declarative JSON Schema cannot inspect complex grammars (such as routing expressions in `ConditionExpressionParser` or embedded Lua scripts in `LuaCondition`), allowing invalid configurations to pass pre-flight checks and fail or degrade only at runtime.
-  - **Runtime & Startup Error Visibility**: Handlers log configuration rejections to stderr/stdout without a structured diagnostic format for Studio UI or CLI pre-flight runners.
-- **Exploration & Prototype State (Branch: `feat/unified-config-validation-lua`)**:
-  - Designed and prototyped `validator.lua` with a declarative `schema.lua` DSL as the single authoritative source of truth for handler configuration constraints, rule sets, and nested script syntax verification.
-  - Added pure abstract `IValidator` and `ValidationResult` in C++ with hermetic compile-time CMake embedding (`createDefaultValidator()`).
-  - Added in-process Lua evaluation in Python via `lupa` for `proxyctl validate` and Studio `/api/validate`.
-- **Status & Decision**:
-  - **Postponed**: To avoid introducing a hard dependency on Lua across the Python toolchain and C++ core before the decoupled repository and plugin lifecycle is finalized, formal adoption is deferred until the handler repository decoupling milestone.
-  - The working prototype and design specifications are preserved in branch `feat/unified-config-validation-lua` and documented in `docs/features/handler/019-unified-config-validation-and-runtime-diagnostics.md`.
+## 4. Postponed
 
+### 4.1 Unified Configuration & Runtime Error Propagation (Lua Validation)
+- **Problem**: Validation is split between C++ `onConfigure()` and `handler.schema.json` in `proxyctl` / Studio, and JSON Schema cannot validate complex grammars (e.g., `ConditionExpressionParser` or embedded Lua).
+- **Status**: **Postponed** until handler repository decoupling is finalized. Prototype and specs are preserved on branch `feat/unified-config-validation-lua` and documented in `docs/features/handler/019-unified-config-validation-and-runtime-diagnostics.md`.

@@ -145,7 +145,7 @@ classDiagram
 
 ### 4.1 Wire Envelope Hardening (`MessageEnvelope`)
 
-As specified in [`message-envelope-and-framing.md`](file:///Users/zainahmad/Workspace/Proxy/docs/architecture/message-envelope-and-framing.md), messages entering and moving through Proxy pipelines are wrapped in a structured envelope:
+As specified in [`message-envelope-and-framing.md`](message-envelope-and-framing.md), messages entering and moving through Proxy pipelines are wrapped in a structured envelope:
 
 1. **Magic Bytes Validation**: `EnvelopeHeader::Magic` (`0x5058` / `'PX'`) provides immediate synchronization recovery and rejection of malformed or misdirected packets.
 2. **Strict Protocol Versioning**: `Version` enforcement prevents parsing mismatched or obsolete serialization layouts.
