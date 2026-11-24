@@ -40,7 +40,6 @@ public:
     void onHandlerStarted() override;
 
 private:
-    std::string m_pcapPath;
     std::string m_telemetryHost { "127.0.0.1" };
     int m_telemetryPort { 8092 };
     std::string m_eventSockPath { "/tmp/proxy_sim_events.sock" };

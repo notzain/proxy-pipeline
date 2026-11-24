@@ -73,7 +73,6 @@ SimBackend::~SimBackend()
 
 void SimBackend::configure(const ::Backend::IConfig& config)
 {
-    m_pcapPath = config.getOr<std::string>("pcap.path", config.getOr<std::string>("sim.pcap", ""));
     m_telemetryHost = config.getOr<std::string>("sim.event_host", "127.0.0.1");
     m_telemetryPort = config.getOr<int>("sim.event_port", 8092);
     m_eventSockPath = config.getOr<std::string>("sim.event_sock", "/tmp/proxy_sim_events.sock");

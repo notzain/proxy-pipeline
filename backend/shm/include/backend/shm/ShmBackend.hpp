@@ -1,8 +1,9 @@
 #pragma once
 
 #include "backend/IBackend.hpp"
+#include <cstddef>
 #include <memory>
-#include <string>
+#include <string_view>
 
 namespace Proxy::Backend::Shm {
 
@@ -35,7 +36,6 @@ public:
     std::unique_ptr<::Backend::IOutputChannel> createOutputChannel(std::string_view name, const ::Backend::IConfig& config) override;
 
 private:
-    std::string m_shmPath { "/tmp/proxy_shm.dat" };
     std::size_t m_capacity { 1024 };
 };
 

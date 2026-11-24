@@ -252,13 +252,6 @@ void logHybrid(Level level, std::string_view component, std::string_view fmtPatt
 }
 
 template <typename... Args>
-void logNamed(Level level, std::string_view component, std::string_view fmtPattern,
-    const std::array<std::string_view, sizeof...(Args)>& names, const Args&... args)
-{
-    logHybrid<sizeof...(Args)>(level, component, fmtPattern, names, args...);
-}
-
-template <typename... Args>
 void logPlain(Level level, std::string_view component, std::string_view message,
     std::string_view varNamesStr, const Args&... args)
 {

@@ -5,26 +5,7 @@
 #include "core/pipeline/InspectionHeader.hpp"
 #include "core/pipeline/InspectionView.hpp"
 #include "log/Log.hpp"
-#include <sstream>
-#include <string>
 #include <vector>
-
-namespace {
-std::vector<std::string> splitString(std::string_view str, char delimiter)
-{
-    std::vector<std::string> tokens;
-    std::string token;
-    std::istringstream tokenStream { std::string(str) };
-    while (std::getline(tokenStream, token, delimiter)) {
-        auto start = token.find_first_not_of(" \t\r\n");
-        if (start != std::string::npos) {
-            auto end = token.find_last_not_of(" \t\r\n");
-            tokens.push_back(token.substr(start, end - start + 1));
-        }
-    }
-    return tokens;
-}
-} // namespace
 
 namespace Proxy::Handler {
 
