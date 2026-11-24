@@ -44,7 +44,6 @@ namespace {
 RouteRule::RouteRule(RoutePattern pattern, std::string targetChannelName)
     : m_condition(pattern.match(LegacyPatternConverter { }))
     , m_action(RouteAction::forward(std::move(targetChannelName)))
-    , m_legacyPattern(std::make_unique<RoutePattern>(std::move(pattern)))
 {
 }
 
@@ -94,11 +93,6 @@ const RouteAction& RouteRule::action() const noexcept
 RouteAction& RouteRule::action() noexcept
 {
     return m_action;
-}
-
-const RoutePattern* RouteRule::legacyPattern() const noexcept
-{
-    return m_legacyPattern.get();
 }
 
 const IRouteCondition* RouteRule::condition() const noexcept

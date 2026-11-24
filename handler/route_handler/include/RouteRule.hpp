@@ -90,13 +90,11 @@ public:
     [[nodiscard]] const RouteAction& action() const noexcept;
     [[nodiscard]] RouteAction& action() noexcept;
 
-    [[nodiscard]] const RoutePattern* legacyPattern() const noexcept;
     [[nodiscard]] const IRouteCondition* condition() const noexcept;
 
 private:
     std::unique_ptr<IRouteCondition> m_condition;
     RouteAction m_action;
-    std::unique_ptr<RoutePattern> m_legacyPattern;
 };
 
 } // namespace Proxy::Handler
