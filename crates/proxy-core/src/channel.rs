@@ -101,7 +101,7 @@ pub trait OutputChannel: Send + Sync {
         match message {
             MessageView::Enveloped(env) => self.send(env.frame()),
             MessageView::Raw(payload) | MessageView::RawTimed(payload, _) => {
-                let header = EnvelopeHeader::new(0, 0, payload.len() as u32, now_epoch_ns());
+                let header = EnvelopeHeader::new(0, 0, payload.len() as u64, now_epoch_ns());
                 self.send_vectored(&[IoSlice::new(header.as_bytes()), IoSlice::new(payload)])
             }
         }

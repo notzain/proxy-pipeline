@@ -38,11 +38,11 @@ def register_parser(subparsers: argparse._SubParsersAction) -> None:
 
 
 def _build_test_envelope(payload_size: int, seq: int) -> bytes:
-    # 18-byte packed EnvelopeHeader V1
-    # uint16 magic (0x5058), uint8 version (1), uint8 protocol (0), uint16 meta_len (0), uint32 payload_len, uint64 timestamp_ns
+    # 22-byte packed EnvelopeHeader
+    # uint16 magic (0x5058), uint8 version (1), uint8 protocol (0), uint16 meta_len (0), uint64 payload_len, uint64 timestamp_ns
     timestamp_ns = time.time_ns()
     payload = f'{{"seq":{seq},"data":"{"X" * max(0, payload_size - 30)}"}}'.encode("utf-8")
-    header = struct.pack("<HBBIHQ", ENVELOPE_MAGIC, 1, 0, 0, len(payload), timestamp_ns)
+    header = struct.pack("<HBBHQQ", ENVELOPE_MAGIC, 1, 0, 0, len(payload), timestamp_ns)
     return header + payload
 
 

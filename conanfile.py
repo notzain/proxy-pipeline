@@ -64,7 +64,7 @@ class ProxyConan(ConanFile):
         "with_pugixml": True,
         "with_libxml2": True,
         "with_xerces": True,
-        "with_lua": True,
+        "with_lua": False,
         "spdlog/*:header_only": True,
         "xerces-c/*:network": False,
         "xerces-c/*:transcoder": "iconv",

@@ -66,7 +66,7 @@ class PcapPacket:
         assert len(meta) == 48
 
         header = struct.pack(
-            "!HBBHIQ",
+            "!HBBHQQ",
             0x5058,  # magic 'PX' (0x50, 0x58 in network byte order)
             1,  # version
             socket.IPPROTO_UDP,  # IANA protocol = UDP (17)
@@ -74,7 +74,7 @@ class PcapPacket:
             len(self.raw_payload),
             self.timestamp_ns,
         )
-        assert len(header) == 18
+        assert len(header) == 22
 
         return header + meta + self.raw_payload
 

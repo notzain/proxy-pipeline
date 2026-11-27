@@ -3,6 +3,7 @@
 #include "core/net/framing/AutoFramingParser.hpp"
 #include "log/Log.hpp"
 #include <arpa/inet.h>
+#include <cerrno>
 #include <cstring>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -173,20 +174,33 @@ void TcpInputChannel::pollAndRead(Timeout timeout)
         return;
     }
 
-    if (pfd.revents & (POLLERR | POLLHUP)) {
-        PROXY_LOG_DEBUG("TcpInputChannel: Client disconnected");
-        m_clientFd.reset();
-        return;
+    std::size_t totalRead = 0;
+    if (pfd.revents & POLLIN) {
+        while (totalRead < m_readBuffer.size()) {
+            const ssize_t bytesRead = ::recv(m_clientFd.get(), m_readBuffer.data(), m_readBuffer.size(), 0);
+            if (bytesRead > 0) {
+                totalRead += static_cast<std::size_t>(bytesRead);
+                m_parser->pushChunk(Common::Compat::span<const std::byte>(
+                    m_readBuffer.data(),
+                    static_cast<std::size_t>(bytesRead)));
+                continue;
+            }
+            if (bytesRead == 0) {
+                PROXY_LOG_DEBUG("TcpInputChannel: Client closed connection (EOF)");
+                m_clientFd.reset();
+            } else if (errno == EINTR) {
+                continue;
+            } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                PROXY_LOG_DEBUG("TcpInputChannel: recv error ({})", std::strerror(errno));
+                m_clientFd.reset();
+            }
+            break;
+        }
     }
 
-    if (pfd.revents & POLLIN) {
-        ssize_t bytesRead = ::recv(m_clientFd.get(), m_readBuffer.data(), m_readBuffer.size(), 0);
-        if (bytesRead > 0) {
-            m_parser->pushChunk(Common::Compat::span<const std::byte>(m_readBuffer.data(), static_cast<std::size_t>(bytesRead)));
-        } else if (bytesRead == 0) {
-            PROXY_LOG_DEBUG("TcpInputChannel: Client closed connection (EOF)");
-            m_clientFd.reset();
-        }
+    if (m_clientFd.isValid() && totalRead < m_readBuffer.size() && (pfd.revents & (POLLERR | POLLHUP))) {
+        PROXY_LOG_DEBUG("TcpInputChannel: Client disconnected");
+        m_clientFd.reset();
     }
 }
 

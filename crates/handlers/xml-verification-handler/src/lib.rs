@@ -283,7 +283,7 @@ mod tests {
         let mut raw_buffers = Vec::new();
         for i in 0..16 {
             let payload = if i % 2 == 0 { valid_xml } else { invalid_xml };
-            let header = EnvelopeHeader::new(0x01, 0, payload.len() as u32, 100 + i as u64);
+            let header = EnvelopeHeader::new(0x01, 0, payload.len() as u64, 100 + i as u64);
             let mut buf = Vec::new();
             buf.extend_from_slice(header.as_bytes());
             buf.extend_from_slice(payload);

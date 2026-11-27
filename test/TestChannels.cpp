@@ -1,5 +1,5 @@
-#include "backend/message/EnvelopeHeader.hpp"
 #include "backend/message/EnvelopeEncoder.hpp"
+#include "backend/message/EnvelopeHeader.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/compat/Latch.hpp"
 #include "common/compat/Span.hpp"
@@ -1017,8 +1017,8 @@ TEST_CASE("ThreadPool execution model preserves strict FIFO message ordering per
 TEST_CASE("EnvelopeHeader wire binary layout invariance", "[backend][envelope][layout]")
 {
     // These static assertions guarantee that wire binary layout cannot silently shift
-    STATIC_REQUIRE(sizeof(Backend::V1::EnvelopeHeader) == 18);
-    STATIC_REQUIRE(sizeof(Backend::EnvelopeHeader) == 18);
+    STATIC_REQUIRE(sizeof(Backend::V1::EnvelopeHeader) == 22);
+    STATIC_REQUIRE(sizeof(Backend::EnvelopeHeader) == 22);
     STATIC_REQUIRE(alignof(Backend::EnvelopeHeader) == 1);
 
     // Field offsets matching the canonical wire specification
@@ -1027,7 +1027,7 @@ TEST_CASE("EnvelopeHeader wire binary layout invariance", "[backend][envelope][l
     STATIC_REQUIRE(offsetof(Backend::EnvelopeHeader, protocol) == 3);
     STATIC_REQUIRE(offsetof(Backend::EnvelopeHeader, metadataLength) == 4);
     STATIC_REQUIRE(offsetof(Backend::EnvelopeHeader, payloadLength) == 6);
-    STATIC_REQUIRE(offsetof(Backend::EnvelopeHeader, timestampNs) == 10);
+    STATIC_REQUIRE(offsetof(Backend::EnvelopeHeader, timestampNs) == 14);
 
     // Canonical constants
     STATIC_REQUIRE(Backend::EnvelopeMagic == 0x5058);
@@ -1037,10 +1037,10 @@ TEST_CASE("EnvelopeHeader wire binary layout invariance", "[backend][envelope][l
 
 TEST_CASE("writeEnvelopeHeader serializes valid wire header", "[backend][envelope]")
 {
-    std::array<std::byte, 18> buffer { };
+    std::array<std::byte, 22> buffer { };
     const auto protocol = Backend::RawProtocol;
     const std::uint16_t metaLen = 42;
-    const std::uint32_t payloadLen = 1337;
+    const std::uint64_t payloadLen = 1337;
     const std::uint64_t timestamp = 9876543210ULL;
     const auto timePoint = Common::Compat::fromEpochNs(timestamp);
 
@@ -1051,10 +1051,10 @@ TEST_CASE("writeEnvelopeHeader serializes valid wire header", "[backend][envelop
         payloadLen,
         timePoint);
 
-    REQUIRE(written == 18);
+    REQUIRE(written == 22);
 
     // Verify small buffer bounds check
-    std::array<std::byte, 17> smallBuffer { };
+    std::array<std::byte, 21> smallBuffer { };
     REQUIRE(Backend::writeEnvelopeHeader(
                 Common::Compat::span<std::byte>(smallBuffer.data(), smallBuffer.size()),
                 protocol,
@@ -1064,8 +1064,8 @@ TEST_CASE("writeEnvelopeHeader serializes valid wire header", "[backend][envelop
         == 0);
 
     // Verify parsed via MessageView::from with dummy payload and metadata appended
-    std::vector<std::byte> fullFrame(18 + metaLen + payloadLen);
-    std::memcpy(fullFrame.data(), buffer.data(), 18);
+    std::vector<std::byte> fullFrame(22 + metaLen + payloadLen);
+    std::memcpy(fullFrame.data(), buffer.data(), 22);
     auto optView = Backend::MessageView::from(fullFrame);
     REQUIRE(optView.has_value());
     CHECK(optView->version() == Backend::EnvelopeVersion);
@@ -1075,18 +1075,18 @@ TEST_CASE("writeEnvelopeHeader serializes valid wire header", "[backend][envelop
     CHECK(optView->timestampNs() == timestamp);
 
     // Verify rejection of invalid wire versions (version 99 and version 0)
-    std::array<std::byte, 18> v2Buffer { };
-    std::memcpy(v2Buffer.data(), buffer.data(), 18);
+    std::array<std::byte, 22> v2Buffer { };
+    std::memcpy(v2Buffer.data(), buffer.data(), 22);
     v2Buffer[2] = static_cast<std::byte>(99);
-    std::vector<std::byte> unsupportedFrame(18 + metaLen + payloadLen);
-    std::memcpy(unsupportedFrame.data(), v2Buffer.data(), 18);
+    std::vector<std::byte> unsupportedFrame(22 + metaLen + payloadLen);
+    std::memcpy(unsupportedFrame.data(), v2Buffer.data(), 22);
     CHECK_FALSE(Backend::MessageView::from(unsupportedFrame).has_value());
 
-    std::array<std::byte, 18> v0Buffer { };
-    std::memcpy(v0Buffer.data(), buffer.data(), 18);
+    std::array<std::byte, 22> v0Buffer { };
+    std::memcpy(v0Buffer.data(), buffer.data(), 22);
     v0Buffer[2] = static_cast<std::byte>(0);
-    std::vector<std::byte> v0Frame(18 + metaLen + payloadLen);
-    std::memcpy(v0Frame.data(), v0Buffer.data(), 18);
+    std::vector<std::byte> v0Frame(22 + metaLen + payloadLen);
+    std::memcpy(v0Frame.data(), v0Buffer.data(), 22);
     CHECK_FALSE(Backend::MessageView::from(v0Frame).has_value());
 
     // Verify UtcTimePoint overload and default timestamp parameter
@@ -1098,8 +1098,8 @@ TEST_CASE("writeEnvelopeHeader serializes valid wire header", "[backend][envelop
         payloadLen);
     const auto afterUtc = Common::Compat::nowUtc();
 
-    REQUIRE(writtenDefault == 18);
-    std::memcpy(fullFrame.data(), buffer.data(), 18);
+    REQUIRE(writtenDefault == 22);
+    std::memcpy(fullFrame.data(), buffer.data(), 22);
     auto optViewDefault = Backend::MessageView::from(fullFrame);
     REQUIRE(optViewDefault.has_value());
     CHECK(optViewDefault->timestampNs() >= Common::Compat::toEpochNs(beforeUtc));

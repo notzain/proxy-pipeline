@@ -47,7 +47,7 @@ std::size_t EnvelopeEncoder::packInto(
         destination,
         protocol,
         static_cast<std::uint16_t>(metadata.size()),
-        static_cast<std::uint32_t>(payload.size()),
+        static_cast<std::uint64_t>(payload.size()),
         timestamp);
 
     copyEnvelopeSections(destination.data(), metadata, payload);
@@ -95,7 +95,7 @@ std::optional<std::vector<std::byte>> EnvelopeEncoder::withPayload(
         buffer,
         view.protocol(),
         static_cast<std::uint16_t>(meta.size()),
-        static_cast<std::uint32_t>(newPayload.size()),
+        static_cast<std::uint64_t>(newPayload.size()),
         Common::Compat::fromEpochNs(view.timestampNs()),
         view.version());
     if (written == 0) {

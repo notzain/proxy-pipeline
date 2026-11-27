@@ -1,5 +1,6 @@
 #pragma once
 
+#include "backend/message/EnvelopeHeader.hpp"
 #include "backend/message/IngressFrame.hpp"
 #include "backend/shm/ShmSlabAllocator.hpp"
 #include "backend/shm/ShmSlotLease.hpp"
@@ -132,6 +133,18 @@ public:
         std::uint64_t timestampNs = 0);
 
     /**
+     * @brief Writes an enveloped message (22-byte `EnvelopeHeader` + metadata + payload)
+     *        into the ring buffer or staged file without intermediate heap allocation.
+     */
+    bool pushEnveloped(
+        std::uint8_t version,
+        ::Backend::ProtocolId protocol,
+        std::uint64_t timestampNs,
+        Common::Compat::span<const std::byte> metadata,
+        Common::Compat::span<const std::byte> payload,
+        bool* wasEmpty = nullptr);
+
+    /**
      * @brief Pushes a `FlagStagedFile` slot referencing an existing staged file (zero copy / zero file write).
      */
     bool pushStagedRef(
@@ -234,6 +247,12 @@ private:
     [[nodiscard]] bool validateClaimedSlot(ShmSlot& slot, std::uint64_t pos, bool wasFull);
     [[nodiscard]] const std::byte* resolveSlotPayload(const ShmSlot& slot, std::uint32_t& outSlabIdx) const noexcept;
     [[nodiscard]] ShmSlot* claimNextReadSlot(std::uint64_t& outPos, std::size_t& outSlotIdx, bool& outWasFull) noexcept;
+    bool pushSegments(
+        Common::Compat::span<const Common::Compat::span<const std::byte>> segments,
+        std::size_t totalBytes,
+        bool* wasEmpty,
+        ::Backend::PayloadFormat format,
+        std::uint64_t timestampNs);
 };
 
 } // namespace Proxy::Backend::Shm

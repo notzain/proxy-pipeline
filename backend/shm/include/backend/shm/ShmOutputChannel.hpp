@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/channel/IOutputChannel.hpp"
+#include "backend/message/EnvelopeHeader.hpp"
 #include "backend/message/PayloadFormat.hpp"
 #include "common/net/FlowController.hpp"
 #include <atomic>
@@ -47,6 +48,9 @@ private:
         Common::Compat::span<const std::byte> message,
         ::Backend::PayloadFormat format,
         std::uint64_t timestampNs = 0);
+
+    ::Backend::ChannelSendStatus sendEnvelopedWithStatus(
+        const ::Backend::MessageView& message);
 
     ::Backend::ChannelSendStatus sendStagedRefWithStatus(
         std::string_view stagedPath,

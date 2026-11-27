@@ -192,9 +192,17 @@ std::uint16_t IngressFrame::channelIndex() const noexcept
 std::optional<MessageView> IngressFrame::resolveMessageView() const noexcept
 {
     const auto bytes = payload();
-    auto view = (m_format == PayloadFormat::Raw)
-        ? std::optional<MessageView>(MessageView(bytes))
-        : MessageView::from(bytes);
+    std::optional<MessageView> view;
+    if (m_format == PayloadFormat::Raw) {
+        view.emplace(bytes);
+    } else if (m_backing.is<MappedFileFrameBacking>() || m_backing.is<LeasedFrameBacking>()) {
+        auto env = EnvelopeView::fromUnbounded(bytes);
+        if (env) {
+            view.emplace(*env);
+        }
+    } else {
+        view = MessageView::from(bytes);
+    }
     if (view) {
         if (auto leased = m_backing.get<LeasedFrameBacking>()) {
             view->attachLease(leased->get().lease);

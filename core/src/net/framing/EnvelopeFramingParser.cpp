@@ -29,9 +29,13 @@ std::optional<Frame> EnvelopeFramingParser::nextFrame()
     }
 
     std::uint16_t metadataLength = Common::IO::Wire::readUint16Be(data + 4);
-    std::uint32_t payloadLength = Common::IO::Wire::readUint32Be(data + 6);
+    std::uint64_t payloadLength = Common::IO::Wire::readUint64Be(data + 6);
 
-    const std::size_t totalFrameSize = headerSize + metadataLength + payloadLength;
+    if (payloadLength > m_buffer.size() - headerSize - metadataLength) {
+        return std::nullopt;
+    }
+
+    const std::size_t totalFrameSize = headerSize + metadataLength + static_cast<std::size_t>(payloadLength);
     if (m_buffer.size() < totalFrameSize) {
         return std::nullopt;
     }

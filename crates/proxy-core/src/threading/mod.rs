@@ -148,7 +148,7 @@ mod tests {
 
     fn make_enveloped(payload: &[u8]) -> Vec<u8> {
         let mut buf = vec![0u8; HEADER_SIZE + payload.len()];
-        EnvelopeHeader::new(1, 0, payload.len() as u32, 100)
+        EnvelopeHeader::new(1, 0, payload.len() as u64, 100)
             .write_to_prefix(&mut buf)
             .unwrap();
         buf[HEADER_SIZE..].copy_from_slice(payload);

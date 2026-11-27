@@ -1,5 +1,6 @@
 #include "backend/shm/ShmRingBuffer.hpp"
 #include "ShmStagedFileLease.hpp"
+#include "backend/message/EnvelopeView.hpp"
 #include "common/compat/Time.hpp"
 #include "common/diagnostics/RateLimitedLogging.hpp"
 #include "common/io/MappedFile.hpp"
@@ -49,37 +50,39 @@ namespace {
     bool writeStagedViaWritev(
         int fd,
         const StagedFileHeader& hdr,
-        Common::Compat::span<const std::byte> data) noexcept
+        std::size_t totalDataSize,
+        Common::Compat::span<const Common::Compat::span<const std::byte>> segments) noexcept
     {
-        std::array<iovec, 2> iov { };
-        iov[0].iov_base = const_cast<StagedFileHeader*>(&hdr);
-        iov[0].iov_len = sizeof(hdr);
-        iov[1].iov_base = const_cast<std::byte*>(data.data());
-        iov[1].iov_len = data.size();
+        std::array<iovec, 4> iov { };
+        int iovCount = 0;
+        iov[iovCount].iov_base = const_cast<StagedFileHeader*>(&hdr);
+        iov[iovCount].iov_len = sizeof(hdr);
+        ++iovCount;
 
-        const std::size_t totalExpected = sizeof(hdr) + data.size();
+        for (const auto& seg : segments) {
+            if (!seg.empty() && iovCount < static_cast<int>(iov.size())) {
+                iov[iovCount].iov_base = const_cast<std::byte*>(seg.data());
+                iov[iovCount].iov_len = seg.size();
+                ++iovCount;
+            }
+        }
+
+        const std::size_t totalExpected = sizeof(hdr) + totalDataSize;
         std::size_t totalWritten = 0;
         int iovIdx = 0;
         std::size_t iovOffset = 0;
 
         while (totalWritten < totalExpected) {
-            iovec localIov[2];
+            std::array<iovec, 4> localIov { };
             int count = 0;
-            if (iovIdx == 0) {
-                localIov[0].iov_base = static_cast<std::byte*>(iov[0].iov_base) + iovOffset;
-                localIov[0].iov_len = iov[0].iov_len - iovOffset;
-                count = 1;
-                if (!data.empty()) {
-                    localIov[1] = iov[1];
-                    count = 2;
-                }
-            } else {
-                localIov[0].iov_base = static_cast<std::byte*>(iov[1].iov_base) + iovOffset;
-                localIov[0].iov_len = iov[1].iov_len - iovOffset;
-                count = 1;
+            for (int i = iovIdx; i < iovCount; ++i) {
+                const std::size_t off = (i == iovIdx) ? iovOffset : 0;
+                localIov[count].iov_base = static_cast<std::byte*>(iov[i].iov_base) + off;
+                localIov[count].iov_len = iov[i].iov_len - off;
+                ++count;
             }
 
-            const ssize_t n = ::writev(fd, localIov, count);
+            const ssize_t n = ::writev(fd, localIov.data(), count);
             if (n < 0) {
                 if (errno == EINTR) {
                     continue;
@@ -91,7 +94,7 @@ namespace {
             }
             totalWritten += static_cast<std::size_t>(n);
             std::size_t rem = static_cast<std::size_t>(n);
-            while (rem > 0 && iovIdx < 2) {
+            while (rem > 0 && iovIdx < iovCount) {
                 const std::size_t avail = iov[iovIdx].iov_len - iovOffset;
                 if (rem < avail) {
                     iovOffset += rem;
@@ -109,9 +112,10 @@ namespace {
     bool writeStagedViaMmap(
         int fd,
         const StagedFileHeader& hdr,
-        Common::Compat::span<const std::byte> data) noexcept
+        std::size_t totalDataSize,
+        Common::Compat::span<const Common::Compat::span<const std::byte>> segments) noexcept
     {
-        const std::size_t totalSize = sizeof(StagedFileHeader) + data.size();
+        const std::size_t totalSize = sizeof(StagedFileHeader) + totalDataSize;
         if (::ftruncate(fd, static_cast<off_t>(totalSize)) != 0) {
             return false;
         }
@@ -120,8 +124,12 @@ namespace {
             return false;
         }
         std::memcpy(mapped, &hdr, sizeof(hdr));
-        if (!data.empty()) {
-            std::memcpy(static_cast<std::byte*>(mapped) + sizeof(StagedFileHeader), data.data(), data.size());
+        std::size_t offset = sizeof(StagedFileHeader);
+        for (const auto& seg : segments) {
+            if (!seg.empty()) {
+                std::memcpy(static_cast<std::byte*>(mapped) + offset, seg.data(), seg.size());
+                offset += seg.size();
+            }
         }
         ::munmap(mapped, totalSize);
         return true;
@@ -163,12 +171,13 @@ namespace {
 
         bool tryAcquireAndWrite(
             const std::filesystem::path& dir,
-            Common::Compat::span<const std::byte> data,
+            std::size_t totalDataSize,
+            Common::Compat::span<const Common::Compat::span<const std::byte>> segments,
             std::uint64_t timestampNs,
             std::string& outPath,
             StagedFileHeader*& outHeader)
         {
-            if (data.size() > MaxPooledPayloadBytes) {
+            if (totalDataSize > MaxPooledPayloadBytes) {
                 return false;
             }
 
@@ -177,7 +186,7 @@ namespace {
                 auto& slot = m_slots[idx];
 
                 if (slot.mapped == nullptr) {
-                    if (!initSlot(dir, idx, data.size(), slot)) {
+                    if (!initSlot(dir, idx, totalDataSize, slot)) {
                         return false;
                     }
                     // initSlot initializes refCount = 1
@@ -186,17 +195,21 @@ namespace {
                     if (!slot.header()->refCount.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) {
                         continue;
                     }
-                    const std::size_t neededTotal = sizeof(StagedFileHeader) + data.size();
+                    const std::size_t neededTotal = sizeof(StagedFileHeader) + totalDataSize;
                     if (neededTotal > slot.mappedSize && !growSlot(slot, neededTotal)) {
                         return false;
                     }
                 }
 
                 auto* hdr = slot.header();
-                hdr->payloadSize = data.size();
+                hdr->payloadSize = totalDataSize;
                 hdr->timestampNs = timestampNs;
-                if (!data.empty()) {
-                    std::memcpy(static_cast<std::byte*>(slot.mapped) + sizeof(StagedFileHeader), data.data(), data.size());
+                std::size_t offset = sizeof(StagedFileHeader);
+                for (const auto& seg : segments) {
+                    if (!seg.empty()) {
+                        std::memcpy(static_cast<std::byte*>(slot.mapped) + offset, seg.data(), seg.size());
+                        offset += seg.size();
+                    }
                 }
                 outPath = slot.path;
                 outHeader = hdr;
@@ -284,7 +297,8 @@ namespace {
     }
 
     bool stagePayloadToFile(
-        Common::Compat::span<const std::byte> data,
+        std::size_t totalDataSize,
+        Common::Compat::span<const Common::Compat::span<const std::byte>> segments,
         std::uint64_t timestampNs,
         std::string& outPath,
         StagedFileHeader*& outPooledHeader)
@@ -315,7 +329,7 @@ namespace {
             return d;
         }();
 
-        if (stagedFilePool().tryAcquireAndWrite(dir, data, resolvedTs, outPath, outPooledHeader)) {
+        if (stagedFilePool().tryAcquireAndWrite(dir, totalDataSize, segments, resolvedTs, outPath, outPooledHeader)) {
             return true;
         }
 
@@ -338,12 +352,12 @@ namespace {
         }
 
         StagedFileHeader hdr { };
-        hdr.payloadSize = data.size();
+        hdr.payloadSize = totalDataSize;
         hdr.timestampNs = resolvedTs;
 
-        const bool ok = (data.size() >= MmapStageThresholdBytes)
-            ? writeStagedViaMmap(fd.get(), hdr, data)
-            : writeStagedViaWritev(fd.get(), hdr, data);
+        const bool ok = (totalDataSize >= MmapStageThresholdBytes)
+            ? writeStagedViaMmap(fd.get(), hdr, totalDataSize, segments)
+            : writeStagedViaWritev(fd.get(), hdr, totalDataSize, segments);
         if (!ok) {
             PROXY_LOG_ERROR("Failed to write SHM staged file '{}': {}", outPath, std::strerror(errno));
             std::error_code ec;
@@ -358,6 +372,8 @@ namespace {
         StagedFileHeader* header,
         const std::byte* payloadPtr,
         std::size_t payloadSize,
+        std::size_t mappedSize,
+        ::Backend::PayloadFormat format,
         std::shared_ptr<Common::Io::MappedFile> cachedMapping = { }) noexcept
     {
         auto* ctx = new (std::nothrow) ShmStagedFileLease {
@@ -365,6 +381,8 @@ namespace {
             header,
             payloadPtr,
             payloadSize,
+            mappedSize,
+            format,
             std::move(cachedMapping),
             false
         };
@@ -372,6 +390,29 @@ namespace {
             return { };
         }
         return ::Backend::Lease(ctx, &ShmStagedFileLease::settle, &ShmStagedFileLease::destroy);
+    }
+
+    bool resolveStagedPayloadSlice(
+        const std::byte* mappedPtr,
+        std::size_t mappedSize,
+        ::Backend::PayloadFormat format,
+        const std::byte*& outPayloadPtr,
+        std::size_t& outPayloadSize) noexcept
+    {
+        if (format != ::Backend::PayloadFormat::Enveloped) {
+            outPayloadPtr = mappedPtr;
+            outPayloadSize = mappedSize;
+            return true;
+        }
+        auto env = ::Backend::EnvelopeView::fromUnbounded(
+            Common::Compat::span<const std::byte>(mappedPtr, mappedSize));
+        if (!env) {
+            return false;
+        }
+        const auto payload = env->payload();
+        outPayloadPtr = payload.data();
+        outPayloadSize = payload.size();
+        return true;
     }
 
     std::shared_ptr<Common::Io::MappedFile> acquireCachedPooledMmap(
@@ -721,6 +762,43 @@ bool ShmRingBuffer::push(
     ::Backend::PayloadFormat format,
     std::uint64_t timestampNs)
 {
+    const std::array<Common::Compat::span<const std::byte>, 1> segments { message };
+    return pushSegments(segments, message.size(), wasEmpty, format, timestampNs);
+}
+
+bool ShmRingBuffer::pushEnveloped(
+    std::uint8_t version,
+    ::Backend::ProtocolId protocol,
+    std::uint64_t timestampNs,
+    Common::Compat::span<const std::byte> metadata,
+    Common::Compat::span<const std::byte> payload,
+    bool* wasEmpty)
+{
+    std::array<std::byte, sizeof(::Backend::EnvelopeHeader)> hdrBytes { };
+    const auto ts = Common::Compat::fromEpochNs(timestampNs);
+    if (::Backend::writeEnvelopeHeader(
+            hdrBytes,
+            protocol,
+            static_cast<std::uint16_t>(metadata.size()),
+            static_cast<std::uint64_t>(payload.size()),
+            ts)
+        == 0) {
+        return false;
+    }
+    hdrBytes[2] = static_cast<std::byte>(version);
+
+    const std::array<Common::Compat::span<const std::byte>, 3> segments { hdrBytes, metadata, payload };
+    const std::size_t totalBytes = hdrBytes.size() + metadata.size() + payload.size();
+    return pushSegments(segments, totalBytes, wasEmpty, ::Backend::PayloadFormat::Enveloped, timestampNs);
+}
+
+bool ShmRingBuffer::pushSegments(
+    Common::Compat::span<const Common::Compat::span<const std::byte>> segments,
+    std::size_t totalBytes,
+    bool* wasEmpty,
+    ::Backend::PayloadFormat format,
+    std::uint64_t timestampNs)
+{
     if (!isValid()) {
         return false;
     }
@@ -728,8 +806,8 @@ bool ShmRingBuffer::push(
     // Tier 1 (<= 1976 B): inline in ring slot.
     // Tier 2 (<= slab blockSize): out-of-band ShmSlabAllocator block.
     // Tier 3 (> slab blockSize): out-of-band staged file mapped via MappedFileFrameBacking.
-    const bool isStaged = (message.size() > m_slab.blockSize());
-    const bool isIndirect = (!isStaged && message.size() > MaxPayloadBytes);
+    const bool isStaged = (totalBytes > m_slab.blockSize());
+    const bool isIndirect = (!isStaged && totalBytes > MaxPayloadBytes);
     std::uint32_t slabIdx = ShmSlabAllocator::InvalidIndex;
     std::string stagedPath;
     StagedFileHeader* pooledHeader = nullptr;
@@ -739,9 +817,16 @@ bool ShmRingBuffer::push(
         if (slabIdx == ShmSlabAllocator::InvalidIndex) {
             return false;
         }
-        std::memcpy(m_slab.blockData(slabIdx), message.data(), message.size());
+        std::size_t offset = 0;
+        std::byte* dst = m_slab.blockData(slabIdx);
+        for (const auto& seg : segments) {
+            if (!seg.empty()) {
+                std::memcpy(dst + offset, seg.data(), seg.size());
+                offset += seg.size();
+            }
+        }
     } else if (isStaged) {
-        if (!stagePayloadToFile(message, timestampNs, stagedPath, pooledHeader)) {
+        if (!stagePayloadToFile(totalBytes, segments, timestampNs, stagedPath, pooledHeader)) {
             return false;
         }
     }
@@ -763,7 +848,7 @@ bool ShmRingBuffer::push(
                 if (isStaged) {
                     slot.flags = ShmSlot::FlagStagedFile;
                     StagedSlotHeader hdr { };
-                    hdr.fileSize = message.size();
+                    hdr.fileSize = totalBytes;
                     hdr.pathLength = static_cast<std::uint16_t>(stagedPath.size());
                     hdr.format = static_cast<std::uint8_t>(format);
                     slot.length = static_cast<uint32_t>(sizeof(StagedSlotHeader) + stagedPath.size() + 1);
@@ -771,14 +856,18 @@ bool ShmRingBuffer::push(
                     std::memcpy(slot.payload + sizeof(hdr), stagedPath.data(), stagedPath.size());
                     slot.payload[sizeof(hdr) + stagedPath.size()] = '\0';
                 } else if (isIndirect) {
-                    slot.length = static_cast<uint32_t>(message.size());
+                    slot.length = static_cast<uint32_t>(totalBytes);
                     slot.flags = ShmSlot::FlagIndirect;
                     std::memcpy(slot.payload, &slabIdx, sizeof(slabIdx));
                 } else {
-                    slot.length = static_cast<uint32_t>(message.size());
+                    slot.length = static_cast<uint32_t>(totalBytes);
                     slot.flags = ShmSlot::FlagInline;
-                    if (!message.empty()) {
-                        std::memcpy(slot.payload, message.data(), message.size());
+                    std::size_t offset = 0;
+                    for (const auto& seg : segments) {
+                        if (!seg.empty()) {
+                            std::memcpy(slot.payload + offset, seg.data(), seg.size());
+                            offset += seg.size();
+                        }
                     }
                 }
                 slot.sequence.store(pos + 1, std::memory_order_release);
@@ -1003,23 +1092,28 @@ std::size_t ShmRingBuffer::popFrame(::Backend::IngressFrame& frame, bool* wasFul
             hdr.pathLength);
         releaseSlot(*shmSlot, pos + m_capacity, slotWasFull);
 
-        const std::size_t payloadSize = static_cast<std::size_t>(hdr.fileSize);
+        const std::size_t mappedSize = static_cast<std::size_t>(hdr.fileSize);
         const auto format = static_cast<::Backend::PayloadFormat>(hdr.format);
 
         // Fast path for pooled staged files: reuse process-local cached MAP_SHARED mapping
         if (stagedPath.find("shm_pool_") != std::string::npos) {
-            if (auto cached = acquireCachedPooledMmap(stagedPath, payloadSize)) {
+            if (auto cached = acquireCachedPooledMmap(stagedPath, mappedSize)) {
                 auto* fileHdr = reinterpret_cast<StagedFileHeader*>(cached->rawBase());
-                if (fileHdr && fileHdr->magic == StagedFileHeader::Magic && fileHdr->payloadSize == hdr.fileSize) {
-                    const std::byte* payloadPtr = cached->span().data();
+                const std::byte* mappedPtr = cached->span().data();
+                const std::byte* actualPayloadPtr = nullptr;
+                std::size_t actualPayloadSize = 0;
+                if (fileHdr && fileHdr->magic == StagedFileHeader::Magic && fileHdr->payloadSize == hdr.fileSize
+                    && resolveStagedPayloadSlice(mappedPtr, mappedSize, format, actualPayloadPtr, actualPayloadSize)) {
                     auto lease = makeStagedFileLease(
                         std::move(stagedPath),
                         fileHdr,
-                        payloadPtr,
-                        payloadSize,
+                        actualPayloadPtr,
+                        actualPayloadSize,
+                        mappedSize,
+                        format,
                         cached);
-                    frame.assign(Common::Compat::span<const std::byte>(payloadPtr, payloadSize), std::move(lease), format);
-                    return payloadSize;
+                    frame.assign(Common::Compat::span<const std::byte>(mappedPtr, mappedSize), std::move(lease), format);
+                    return mappedSize;
                 }
             }
         }
@@ -1027,25 +1121,28 @@ std::size_t ShmRingBuffer::popFrame(::Backend::IngressFrame& frame, bool* wasFul
         auto mapped = Common::Io::MappedFile::openShared(
             stagedPath,
             sizeof(StagedFileHeader),
-            payloadSize);
+            mappedSize);
         if (!mapped) {
             std::error_code ec;
             std::filesystem::remove(stagedPath, ec);
             return 0;
         }
         auto* fileHdr = reinterpret_cast<StagedFileHeader*>(mapped->rawBase());
-        if (!fileHdr || fileHdr->magic != StagedFileHeader::Magic || fileHdr->payloadSize != hdr.fileSize) {
+        const std::byte* mappedPtr = mapped->span().data();
+        const std::byte* actualPayloadPtr = nullptr;
+        std::size_t actualPayloadSize = 0;
+        if (!fileHdr || fileHdr->magic != StagedFileHeader::Magic || fileHdr->payloadSize != hdr.fileSize
+            || !resolveStagedPayloadSlice(mappedPtr, mappedSize, format, actualPayloadPtr, actualPayloadSize)) {
             mapped.reset();
             std::error_code ec;
             std::filesystem::remove(stagedPath, ec);
             return 0;
         }
-        const std::byte* payloadPtr = mapped->span().data();
         frame.assign(
             std::move(*mapped),
-            makeStagedFileLease(std::move(stagedPath), fileHdr, payloadPtr, payloadSize),
+            makeStagedFileLease(std::move(stagedPath), fileHdr, actualPayloadPtr, actualPayloadSize, mappedSize, format),
             format);
-        return payloadSize;
+        return mappedSize;
     }
     default:
         releaseSlot(*shmSlot, pos + m_capacity, slotWasFull);

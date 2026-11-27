@@ -7,7 +7,7 @@ namespace Backend {
 EnvelopeView::EnvelopeView(
     const std::byte* frameData,
     std::uint64_t timestampNs,
-    std::uint32_t payloadLength,
+    std::uint64_t payloadLength,
     std::uint16_t metadataLength,
     ProtocolId protocol,
     std::uint8_t version) noexcept
@@ -20,9 +20,12 @@ EnvelopeView::EnvelopeView(
 {
 }
 
-std::optional<EnvelopeView> EnvelopeView::from(Common::Compat::span<const std::byte> buffer) noexcept
+std::optional<EnvelopeView> EnvelopeView::parse(
+    Common::Compat::span<const std::byte> buffer,
+    bool enforceMaxFrameBytes) noexcept
 {
-    if (buffer.size() < sizeof(EnvelopeHeader) || buffer.size() > MaxEnvelopeFrameBytes) {
+    if (buffer.size() < sizeof(EnvelopeHeader)
+        || (enforceMaxFrameBytes && buffer.size() > MaxEnvelopeFrameBytes)) {
         return std::nullopt;
     }
 
@@ -35,19 +38,29 @@ std::optional<EnvelopeView> EnvelopeView::from(Common::Compat::span<const std::b
 
     const ProtocolId protocol { static_cast<std::uint8_t>(data[3]) };
     const std::uint16_t metadataLength = Common::IO::Wire::readUint16Be(data + 4);
-    const std::uint32_t payloadLength = Common::IO::Wire::readUint32Be(data + 6);
-    const std::uint64_t timestampNs = Common::IO::Wire::readUint64Be(data + 10);
+    const std::uint64_t payloadLength = Common::IO::Wire::readUint64Be(data + 6);
+    const std::uint64_t timestampNs = Common::IO::Wire::readUint64Be(data + 14);
 
-    if (!Detail::isEnvelopeSizeValid(metadataLength, payloadLength)) {
+    if (enforceMaxFrameBytes && !Detail::isEnvelopeSizeValid(metadataLength, payloadLength)) {
         return std::nullopt;
     }
 
-    const std::size_t requiredSize = sizeof(EnvelopeHeader) + metadataLength + payloadLength;
-    if (buffer.size() != requiredSize) {
+    const std::size_t headerAndMeta = sizeof(EnvelopeHeader) + static_cast<std::size_t>(metadataLength);
+    if (buffer.size() < headerAndMeta || static_cast<std::uint64_t>(buffer.size() - headerAndMeta) != payloadLength) {
         return std::nullopt;
     }
 
     return EnvelopeView(data, timestampNs, payloadLength, metadataLength, protocol, version);
+}
+
+std::optional<EnvelopeView> EnvelopeView::from(Common::Compat::span<const std::byte> buffer) noexcept
+{
+    return parse(buffer, true);
+}
+
+std::optional<EnvelopeView> EnvelopeView::fromUnbounded(Common::Compat::span<const std::byte> buffer) noexcept
+{
+    return parse(buffer, false);
 }
 
 Common::Compat::span<const std::byte> EnvelopeView::frame() const noexcept

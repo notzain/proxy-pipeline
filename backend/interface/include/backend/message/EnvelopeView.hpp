@@ -32,6 +32,12 @@ public:
     [[nodiscard]] static std::optional<EnvelopeView> from(Common::Compat::span<const std::byte> buffer) noexcept;
 
     /**
+     * @brief Parses and validates an envelope from a large out-of-band buffer (e.g. `MappedFileFrameBacking`)
+     *        without enforcing `MaxEnvelopeFrameBytes`.
+     */
+    [[nodiscard]] static std::optional<EnvelopeView> fromUnbounded(Common::Compat::span<const std::byte> buffer) noexcept;
+
+    /**
      * @brief Returns the complete wire frame (Header + Metadata + Payload).
      */
     [[nodiscard]] Common::Compat::span<const std::byte> frame() const noexcept;
@@ -80,17 +86,21 @@ public:
     }
 
 private:
+    [[nodiscard]] static std::optional<EnvelopeView> parse(
+        Common::Compat::span<const std::byte> buffer,
+        bool enforceMaxFrameBytes) noexcept;
+
     EnvelopeView(
         const std::byte* frameData,
         std::uint64_t timestampNs,
-        std::uint32_t payloadLength,
+        std::uint64_t payloadLength,
         std::uint16_t metadataLength,
         ProtocolId protocol,
         std::uint8_t version) noexcept;
 
     const std::byte* m_frameData { nullptr };
     std::uint64_t m_timestampNs { 0 };
-    std::uint32_t m_payloadLength { 0 };
+    std::uint64_t m_payloadLength { 0 };
     std::uint16_t m_metadataLength { 0 };
     ProtocolId m_protocol { RawProtocol };
     std::uint8_t m_version { EnvelopeVersion };

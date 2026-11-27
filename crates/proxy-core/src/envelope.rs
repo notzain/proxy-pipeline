@@ -1,6 +1,6 @@
 use std::ops::Deref;
 use thiserror::Error;
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, NetworkEndian, U16, U32, U64};
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, NetworkEndian, U16, U64};
 
 /// Binary envelope magic constant (0x5058 = 'PX').
 pub const ENVELOPE_MAGIC: u16 = 0x5058;
@@ -39,7 +39,7 @@ pub enum EnvelopeError {
     TrailingBytes { expected: usize, actual: usize },
 }
 
-/// Fixed 18-byte packed binary envelope header (v1).
+/// Fixed 22-byte packed binary envelope header (v1).
 ///
 /// Guaranteed valid by construction when created with `new()` or `default()`.
 /// Big-endian fields are safely represented using network-endian zero-cost primitives.
@@ -50,11 +50,11 @@ pub struct EnvelopeHeader {
     version: u8,
     protocol: u8,
     metadata_length: U16<NetworkEndian>,
-    payload_length: U32<NetworkEndian>,
+    payload_length: U64<NetworkEndian>,
     timestamp_ns: U64<NetworkEndian>,
 }
 
-const _: () = assert!(std::mem::size_of::<EnvelopeHeader>() == 18);
+const _: () = assert!(std::mem::size_of::<EnvelopeHeader>() == 22);
 
 impl Default for EnvelopeHeader {
     fn default() -> Self {
@@ -63,7 +63,7 @@ impl Default for EnvelopeHeader {
             version: ENVELOPE_VERSION,
             protocol: 0,
             metadata_length: U16::new(0),
-            payload_length: U32::new(0),
+            payload_length: U64::new(0),
             timestamp_ns: U64::new(0),
         }
     }
@@ -72,13 +72,13 @@ impl Default for EnvelopeHeader {
 impl EnvelopeHeader {
     /// Constructs a guaranteed-valid envelope header.
     #[inline]
-    pub fn new(protocol: u8, metadata_len: u16, payload_len: u32, timestamp_ns: u64) -> Self {
+    pub fn new(protocol: u8, metadata_len: u16, payload_len: u64, timestamp_ns: u64) -> Self {
         Self {
             magic: U16::new(ENVELOPE_MAGIC),
             version: ENVELOPE_VERSION,
             protocol,
             metadata_length: U16::new(metadata_len),
-            payload_length: U32::new(payload_len),
+            payload_length: U64::new(payload_len),
             timestamp_ns: U64::new(timestamp_ns),
         }
     }
@@ -163,11 +163,14 @@ impl<'a> EnvelopeView<'a> {
     }
 }
 
-// "Parse, don't validate": parsing guarantees a fully validated envelope or returns an error.
-impl<'a> TryFrom<&'a [u8]> for EnvelopeView<'a> {
-    type Error = EnvelopeError;
+impl<'a> EnvelopeView<'a> {
+    /// Parses an envelope from an unbounded out-of-band buffer (e.g. a staged SHM file)
+    /// without enforcing `MAX_ENVELOPE_FRAME_BYTES`.
+    pub fn parse_unbounded(buf: &'a [u8]) -> Result<Self, EnvelopeError> {
+        Self::parse_inner(buf, false)
+    }
 
-    fn try_from(buf: &'a [u8]) -> Result<Self, Self::Error> {
+    fn parse_inner(buf: &'a [u8], enforce_max_frame_bytes: bool) -> Result<Self, EnvelopeError> {
         let (header, rest) = EnvelopeHeader::ref_from_prefix(buf)
             .map_err(|_| EnvelopeError::BufferTooSmall { actual: buf.len() })?;
 
@@ -183,7 +186,7 @@ impl<'a> TryFrom<&'a [u8]> for EnvelopeView<'a> {
         }
 
         let total = header.total_frame_size();
-        if total > MAX_ENVELOPE_FRAME_BYTES {
+        if enforce_max_frame_bytes && total > MAX_ENVELOPE_FRAME_BYTES {
             return Err(EnvelopeError::FrameTooLarge {
                 actual: total,
                 max: MAX_ENVELOPE_FRAME_BYTES,
@@ -214,6 +217,15 @@ impl<'a> TryFrom<&'a [u8]> for EnvelopeView<'a> {
             metadata,
             payload,
         })
+    }
+}
+
+// "Parse, don't validate": parsing guarantees a fully validated envelope or returns an error.
+impl<'a> TryFrom<&'a [u8]> for EnvelopeView<'a> {
+    type Error = EnvelopeError;
+
+    fn try_from(buf: &'a [u8]) -> Result<Self, Self::Error> {
+        Self::parse_inner(buf, true)
     }
 }
 
@@ -264,6 +276,21 @@ impl<'a> MessageView<'a> {
     ) -> Result<Self, EnvelopeError> {
         match format {
             PayloadFormat::Enveloped => EnvelopeView::try_from(buf).map(Self::Enveloped),
+            PayloadFormat::Raw if timestamp_ns != 0 => Ok(Self::RawTimed(buf, timestamp_ns)),
+            PayloadFormat::Raw => Ok(Self::Raw(buf)),
+        }
+    }
+
+    /// Parses an `IngressFrame` payload without enforcing `MAX_ENVELOPE_FRAME_BYTES`
+    /// (for out-of-band staged SHM files).
+    #[inline]
+    pub fn parse_unbounded_with_timestamp(
+        buf: &'a [u8],
+        format: PayloadFormat,
+        timestamp_ns: u64,
+    ) -> Result<Self, EnvelopeError> {
+        match format {
+            PayloadFormat::Enveloped => EnvelopeView::parse_unbounded(buf).map(Self::Enveloped),
             PayloadFormat::Raw if timestamp_ns != 0 => Ok(Self::RawTimed(buf, timestamp_ns)),
             PayloadFormat::Raw => Ok(Self::Raw(buf)),
         }
@@ -352,7 +379,7 @@ impl<'a> MessageView<'a> {
             return Err(EnvelopeError::BufferTooSmall { actual: dst.len() });
         }
 
-        let header = EnvelopeHeader::new(protocol, meta_len, payload_len, timestamp_ns);
+        let header = EnvelopeHeader::new(protocol, meta_len, payload_len as u64, timestamp_ns);
         header
             .write_to_prefix(dst)
             .map_err(|_| EnvelopeError::BufferTooSmall { actual: dst.len() })?;
@@ -456,7 +483,7 @@ mod tests {
 
         assert!(matches!(
             EnvelopeView::try_from(raw.as_slice()),
-            Err(EnvelopeError::TrailingBytes { expected: 23, actual: 25 })
+            Err(EnvelopeError::TrailingBytes { expected: 27, actual: 29 })
         ));
 
         let raw_view = MessageView::parse(b"raw payload", PayloadFormat::Raw).unwrap();

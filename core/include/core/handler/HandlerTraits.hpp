@@ -32,8 +32,10 @@ public:
     [[nodiscard]] constexpr std::string_view name() const noexcept { return m_name; }
     [[nodiscard]] constexpr bool empty() const noexcept { return m_name.empty() || m_name == "none"; }
 
-    constexpr bool operator==(const HandlerProtocol& other) const noexcept = default;
+    constexpr bool operator==(const HandlerProtocol& other) const noexcept { return m_name == other.m_name; }
+    constexpr bool operator!=(const HandlerProtocol& other) const noexcept { return m_name != other.m_name; }
     constexpr bool operator==(std::string_view other) const noexcept { return m_name == other; }
+    constexpr bool operator!=(std::string_view other) const noexcept { return m_name != other; }
 
 private:
     std::string_view m_name { "none" };

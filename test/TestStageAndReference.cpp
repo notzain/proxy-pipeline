@@ -526,7 +526,7 @@ TEST_CASE("InProcBackend transfers oversized (>64 KB) raw payloads cleanly", "[i
 
     const Backend::MessageView msg(
         Common::Compat::span<const std::byte>(payload.data(), payload.size()),
-        {},
+        { },
         123456789ULL);
     const auto sendStatus = out->sendWithStatus(msg);
     REQUIRE(sendStatus == Backend::ChannelSendStatus::Success);
@@ -551,4 +551,88 @@ TEST_CASE("TcpIngressConfig exposes ingress.max_frame_size", "[tcp]")
     configStore.set("ingress.max_frame_size", std::to_string(64 * 1024 * 1024));
     cfg.load(configStore);
     CHECK(cfg.maxFrameSize.value() == 64 * 1024 * 1024);
+}
+
+TEST_CASE("SHM staged files preserve protocol, metadata, and timestamp via EnvelopeHeader", "[mapped-file][shm][metadata]")
+{
+    const std::string hop1Path = "/tmp/test_staged_env_hop1.dat";
+    const std::string hop2Path = "/tmp/test_staged_env_hop2.dat";
+    std::filesystem::remove(hop1Path);
+    std::filesystem::remove(hop2Path);
+
+    {
+        Proxy::Backend::Shm::ShmOutputChannel out1("out1", hop1Path, 8);
+        Proxy::Backend::Shm::ShmInputChannel in1("in1", hop1Path, 8);
+        Proxy::Backend::Shm::ShmOutputChannel out2("out2", hop2Path, 8);
+        Proxy::Backend::Shm::ShmInputChannel in2("in2", hop2Path, 8);
+
+        const Backend::ProtocolId customProto { 42 };
+        const std::uint64_t customTs = 9876543210123ULL;
+        const std::string metaStr = "ftp://archive/batch_001.tar.gz";
+        const auto metaSpan = Common::Memory::ByteView(metaStr);
+
+        // 1. Pooled staged file (> 64 KB, <= 4 MB)
+        const std::string payload1(128 * 1024, 'P');
+        const Backend::MessageView msg1(
+            Common::Memory::ByteView(payload1),
+            { },
+            customTs,
+            customProto,
+            metaSpan);
+        REQUIRE(out1.sendWithStatus(msg1) == Backend::ChannelSendStatus::Success);
+
+        Backend::IngressFrame frame1;
+        REQUIRE(in1.receiveFrame(frame1, std::chrono::milliseconds(50)).isOk());
+        CHECK(frame1.format() == Backend::PayloadFormat::Enveloped);
+
+        auto view1 = frame1.resolveMessageView();
+        REQUIRE(view1.has_value());
+        CHECK(view1->isEnveloped());
+        CHECK(view1->protocol() == customProto);
+        CHECK(view1->timestampNs() == customTs);
+        CHECK(view1->metadata().size() == metaSpan.size());
+        CHECK(std::equal(metaSpan.begin(), metaSpan.end(), view1->metadata().begin(), view1->metadata().end()));
+        REQUIRE(view1->payload().size() == payload1.size());
+        CHECK(std::equal(payload1.begin(), payload1.end(),
+            reinterpret_cast<const char*>(view1->payload().data()),
+            reinterpret_cast<const char*>(view1->payload().data()) + view1->payload().size()));
+
+        // 2. Zero-copy staged-ref forward preserves protocol, metadata, timestamp, and payload
+        REQUIRE(out2.sendWithStatus(*view1) == Backend::ChannelSendStatus::Success);
+        frame1.ack();
+
+        Backend::IngressFrame frame2;
+        REQUIRE(in2.receiveFrame(frame2, std::chrono::milliseconds(50)).isOk());
+        auto view2 = frame2.resolveMessageView();
+        REQUIRE(view2.has_value());
+        CHECK(view2->isEnveloped());
+        CHECK(view2->protocol() == customProto);
+        CHECK(view2->timestampNs() == customTs);
+        CHECK(view2->metadata().size() == metaSpan.size());
+        CHECK(std::equal(metaSpan.begin(), metaSpan.end(), view2->metadata().begin(), view2->metadata().end()));
+        REQUIRE(view2->payload().size() == payload1.size());
+
+        // 3. Rebinding via withPayload() to a >4 MB one-off staged file preserves protocol, metadata, and timestamp
+        const std::string payload2(5 * 1024 * 1024, 'M');
+        auto rebound = view2->withPayload(Common::Memory::ByteView(payload2));
+        REQUIRE(out1.sendWithStatus(rebound) == Backend::ChannelSendStatus::Success);
+        frame2.ack();
+
+        Backend::IngressFrame frame3;
+        REQUIRE(in1.receiveFrame(frame3, std::chrono::milliseconds(50)).isOk());
+        auto view3 = frame3.resolveMessageView();
+        REQUIRE(view3.has_value());
+        CHECK(view3->isEnveloped());
+        CHECK(view3->protocol() == customProto);
+        CHECK(view3->timestampNs() == customTs);
+        CHECK(view3->metadata().size() == metaSpan.size());
+        CHECK(std::equal(metaSpan.begin(), metaSpan.end(), view3->metadata().begin(), view3->metadata().end()));
+        REQUIRE(view3->payload().size() == payload2.size());
+        CHECK(view3->payload()[0] == std::byte { 'M' });
+        CHECK(view3->payload()[payload2.size() - 1] == std::byte { 'M' });
+        frame3.ack();
+    }
+
+    std::filesystem::remove(hop1Path);
+    std::filesystem::remove(hop2Path);
 }

@@ -31,28 +31,25 @@ class DecodedEnvelope:
 
 
 def unpack_envelope(data: bytes) -> DecodedEnvelope | None:
-    """Unpack a V1 18-byte packed EnvelopeHeader from bytes."""
-    # V1 layout:
+    """Unpack a 22-byte packed EnvelopeHeader from bytes."""
+    # Layout:
     # uint16 magic (2)
     # uint8  version (1)
     # uint8  protocol (1)
     # uint16 metadataLength (2)
-    # uint32 payloadLength (4)
+    # uint64 payloadLength (8)
     # uint64 timestampNs (8)
-    # Total = 18 bytes packed (little-endian or native struct layout)
-    header_size = 18
+    # Total = 22 bytes packed
+    header_size = 22
     if len(data) < header_size:
         return None
 
-    # Wire layout is little-endian packed (standard x86/ARM struct) or network endian
-    # In C++ #pragma pack(push, 1):
-    # struct EnvelopeHeader { uint16_t; uint8_t; uint8_t; uint16_t; uint32_t; uint64_t; }
-    # Try little endian (<HBBIHQ)
-    magic, version, protocol, meta_len, payload_len, timestamp_ns = struct.unpack_from("<HBBIHQ", data, 0)
+    # Try little endian (<HBBHQQ)
+    magic, version, protocol, meta_len, payload_len, timestamp_ns = struct.unpack_from("<HBBHQQ", data, 0)
     
     if magic != ENVELOPE_MAGIC:
-        # Try big endian (>HBBIHQ)
-        magic_be, version_be, protocol_be, meta_len_be, payload_len_be, timestamp_ns_be = struct.unpack_from(">HBBIHQ", data, 0)
+        # Try big endian (>HBBHQQ)
+        magic_be, version_be, protocol_be, meta_len_be, payload_len_be, timestamp_ns_be = struct.unpack_from(">HBBHQQ", data, 0)
         if magic_be == ENVELOPE_MAGIC:
             magic, version, protocol, meta_len, payload_len, timestamp_ns = (
                 magic_be, version_be, protocol_be, meta_len_be, payload_len_be, timestamp_ns_be
@@ -87,6 +84,6 @@ def pack_envelope(
     """Pack an EnvelopeHeader followed by optional metadata and payload bytes."""
     meta_len = len(metadata)
     payload_len = len(payload)
-    header = struct.pack("<HBBIHQ", ENVELOPE_MAGIC, version, protocol, meta_len, payload_len, timestamp_ns)
+    header = struct.pack("<HBBHQQ", ENVELOPE_MAGIC, version, protocol, meta_len, payload_len, timestamp_ns)
     return header + metadata + payload
 

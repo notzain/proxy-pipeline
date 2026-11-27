@@ -67,3 +67,52 @@ TEST_CASE("TcpInputChannel & TcpOutputChannel: End-to-end transmission", "[tcp][
     std::string received(reinterpret_cast<const char*>(maybeMsg->payload().data()), maybeMsg->payload().size());
     REQUIRE(received == testMsg);
 }
+
+TEST_CASE("TcpInputChannel drains all frames when client sends burst and disconnects immediately", "[tcp][channels]")
+{
+    constexpr std::uint16_t testPort = 19877;
+
+    auto parser = std::make_unique<Framing::LengthFramingParser>(Framing::LengthFramingConfig {
+        4, Framing::Endianness::Big, false });
+    TcpInputChannel inChannel("tcp_in_disconnect", "127.0.0.1", testPort, std::move(parser));
+    REQUIRE(inChannel.isListening());
+
+    constexpr int frameCount = 20;
+    {
+        auto encoder = std::make_unique<Framing::LengthFramingEncoder>(Framing::LengthFramingConfig {
+            4, Framing::Endianness::Big, false });
+        TcpOutputChannel outChannel("tcp_out_disconnect", "127.0.0.1", testPort, std::move(encoder));
+        for (int i = 0; i < frameCount; ++i) {
+            const std::string payload = "burst_frame_" + std::to_string(i);
+            const auto span = Common::Compat::span<const std::byte>(
+                reinterpret_cast<const std::byte*>(payload.data()),
+                payload.size());
+            REQUIRE(outChannel.send(span));
+        }
+    } // outChannel closes socket immediately before inChannel polls
+
+    std::vector<std::string> received;
+    std::vector<Backend::IngressFrame> batch(8);
+    for (int attempt = 0; attempt < 20 && static_cast<int>(received.size()) < frameCount; ++attempt) {
+        auto res = inChannel.receiveBatch(
+            Common::Compat::span<Backend::IngressFrame>(batch.data(), batch.size()),
+            50ms);
+        if (!res.isOk()) {
+            continue;
+        }
+        const std::size_t n = res.unwrap();
+        for (std::size_t i = 0; i < n; ++i) {
+            auto view = batch[i].resolveMessageView();
+            REQUIRE(view.has_value());
+            received.emplace_back(
+                reinterpret_cast<const char*>(view->payload().data()),
+                view->payload().size());
+            batch[i].ack();
+        }
+    }
+
+    REQUIRE(received.size() == frameCount);
+    for (int i = 0; i < frameCount; ++i) {
+        CHECK(received[static_cast<std::size_t>(i)] == ("burst_frame_" + std::to_string(i)));
+    }
+}

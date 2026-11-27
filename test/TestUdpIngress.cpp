@@ -3,8 +3,8 @@
 #include "backend/IBackend.hpp"
 #include "backend/channel/IInputChannel.hpp"
 #include "backend/channel/IOutputChannel.hpp"
-#include "backend/message/EnvelopeHeader.hpp"
 #include "backend/message/EnvelopeEncoder.hpp"
+#include "backend/message/EnvelopeHeader.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/memory/ByteView.hpp"
 #include "core/config/Configuration.hpp"
@@ -247,25 +247,25 @@ TEST_CASE("Backend::MessageView binary wire packing and parsing", "[message][env
 
     SECTION("Explicit wire format encoding and decoding with fixed byte sequence")
     {
-        // 18 bytes header:
+        // 22 bytes header:
         // magic: 0x50, 0x58
         // version: 1
         // protocol: 0 (Raw)
         // metaLen: 0x00, 0x00
-        // payloadLen: 0x00, 0x00, 0x00, 0x05 (5 bytes)
+        // payloadLen: 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05 (5 bytes)
         // timestampNs: 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08
         // payload: 'H', 'e', 'l', 'l', 'o'
-        const std::array<std::uint8_t, 23> goldenWire = {
+        const std::array<std::uint8_t, 27> goldenWire = {
             0x50, 0x58, // Magic
             0x01, // Version
             0x00, // RawProtocol
             0x00, 0x00, // Metadata length = 0
-            0x00, 0x00, 0x00, 0x05, // Payload length = 5
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, // Payload length = 5
             0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, // Timestamp
             'H', 'e', 'l', 'l', 'o' // Payload
         };
 
-        auto wireSpan = Common::Compat::as_bytes(Common::Compat::span<const std::uint8_t, 23>(goldenWire));
+        auto wireSpan = Common::Compat::as_bytes(Common::Compat::span<const std::uint8_t, 27>(goldenWire));
         auto view = Backend::MessageView::from(wireSpan);
         REQUIRE(view.has_value());
         CHECK(view->protocol() == Backend::RawProtocol);

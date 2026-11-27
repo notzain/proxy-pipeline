@@ -5,6 +5,7 @@
 #include "backend/shm/ShmRingBuffer.hpp"
 #include "common/diagnostics/RateLimitedLogging.hpp"
 #include "log/Log.hpp"
+#include <limits>
 #include <thread>
 
 #if defined(__x86_64__) || defined(_M_X64)
@@ -114,6 +115,30 @@ template <typename PushFn>
         [&](bool* wasEmpty) { return m_ring->push(message, wasEmpty, format, timestampNs); });
 }
 
+::Backend::ChannelSendStatus ShmOutputChannel::sendEnvelopedWithStatus(
+    const ::Backend::MessageView& message)
+{
+    if (!isValid()) {
+        return ::Backend::ChannelSendStatus::FatalError;
+    }
+
+    return pushWithBackpressure(
+        *m_ring,
+        m_flowController.get(),
+        name(),
+        m_backpressureTimeoutCount,
+        [this](bool throttled) { notifyBackpressure(throttled); },
+        [&](bool* wasEmpty) {
+            return m_ring->pushEnveloped(
+                message.version(),
+                message.protocol(),
+                message.timestampNs(),
+                message.metadata(),
+                message.payload(),
+                wasEmpty);
+        });
+}
+
 ::Backend::ChannelSendStatus ShmOutputChannel::sendStagedRefWithStatus(
     std::string_view stagedPath,
     std::size_t payloadSize,
@@ -145,7 +170,7 @@ template <typename PushFn>
             && message.payload().data() == ctx->payloadPtr
             && message.payload().size() == ctx->payloadSize) {
             ctx->header->refCount.fetch_add(1, std::memory_order_acq_rel);
-            const auto status = sendStagedRefWithStatus(ctx->path, ctx->payloadSize, ::Backend::PayloadFormat::Raw);
+            const auto status = sendStagedRefWithStatus(ctx->path, ctx->mappedSize, ctx->format);
             if (!::Backend::isAccepted(status)) {
                 if (ctx->header->refCount.fetch_sub(1, std::memory_order_acq_rel) == 1) {
                     std::error_code ec;
@@ -165,7 +190,18 @@ template <typename PushFn>
         return ::Backend::IOutputChannel::sendWithStatus(message);
     }
 
-    return sendSpanWithStatus(message.payload(), ::Backend::PayloadFormat::Raw, message.timestampNs());
+    if (message.metadata().size() > std::numeric_limits<std::uint16_t>::max()) {
+        return ::Backend::ChannelSendStatus::FatalError;
+    }
+
+    if (message.protocol() == ::Backend::RawProtocol
+        && message.metadata().empty()
+        && message.timestampNs() == 0
+        && message.version() == ::Backend::EnvelopeVersion) {
+        return sendSpanWithStatus(message.payload(), ::Backend::PayloadFormat::Raw, 0);
+    }
+
+    return sendEnvelopedWithStatus(message);
 }
 
 bool ShmOutputChannel::send(const ::Backend::MessageView& message)
