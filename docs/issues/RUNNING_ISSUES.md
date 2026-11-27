@@ -20,7 +20,11 @@ This document is the single consolidated backlog of active issues, tactical work
 
 ## 2. Remaining C++ & Rust Architectural Gaps
 
-### 2.1 Rust Backpressure & Flow Control Unwired
+### 2.1 Large-Payload Enhancements (Tiered Pools & Configurable SHM Slots)
+- **Problem**: `BufferPool` pre-allocates `256 MB` of 65,664 B blocks, and SHM inline `slotPayloadSize` is not yet configurable per channel (`1976` B inline + `ShmSlabAllocator` up to `65664` B, plus Stage-and-Reference `028` for multi-MB files are implemented).
+- **Target**: Implement size-tiered `BufferPool` and per-channel `shm.slot_size` / `shm.slab_capacity`. See [Remaining Large-Payload Enhancements](large-payload-support.md).
+
+### 2.2 Rust Backpressure & Flow Control Unwired
 - **Problem**: `InputChannel::pause_ingress` in `crates/proxy-core/src/channel.rs` is an unwired default no-op, and `ChannelRegistry` / `FlowController` hysteresis (80%/50% watermarks) is not yet implemented in Rust.
 - **Target**: Wire `FlowController` watermark feedback from Rust output channels and worker queues to `InputChannel::pause_ingress()` / `resume_ingress()`.
 

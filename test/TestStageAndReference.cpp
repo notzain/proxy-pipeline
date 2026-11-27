@@ -1,0 +1,329 @@
+#include "FileEgressHandler.hpp"
+#include "FileIngressHandler.hpp"
+#include "XmlVerificationHandler.hpp"
+#include "backend/message/IngressFrame.hpp"
+#include "backend/message/MessageView.hpp"
+#include "backend/shm/ShmBackend.hpp"
+#include "backend/shm/ShmInputChannel.hpp"
+#include "backend/shm/ShmOutputChannel.hpp"
+#include "common/io/MappedFile.hpp"
+#include "common/memory/ByteView.hpp"
+#include "core/config/Configuration.hpp"
+#include <catch2/catch_test_macros.hpp>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+TEST_CASE("IngressFrame MappedFileFrameBacking exposes file contents and settles Lease", "[mapped-file][ingress-frame]")
+{
+    const std::filesystem::path tmpFile = "/tmp/proxy_test_mapped_frame.bin";
+    std::filesystem::remove(tmpFile);
+    const std::string content(128 * 1024, 'X');
+    {
+        std::ofstream(tmpFile, std::ios::binary) << content;
+    }
+
+    auto mapped = Common::Io::MappedFile::open(tmpFile.string());
+    REQUIRE(mapped.has_value());
+
+    bool settled = false;
+    Backend::Settlement observedOutcome = Backend::Settlement::Release;
+    struct Ctx {
+        bool* settled;
+        Backend::Settlement* outcome;
+    } ctx { &settled, &observedOutcome };
+
+    Backend::Lease lease(
+        &ctx,
+        [](void* raw, Backend::Settlement outcome) noexcept {
+            auto* c = static_cast<Ctx*>(raw);
+            *c->settled = true;
+            *c->outcome = outcome;
+        });
+
+    Backend::IngressFrame frame;
+    frame.assign(std::move(*mapped), std::move(lease), Backend::PayloadFormat::Raw);
+    REQUIRE(frame.backing().is<Backend::MappedFileFrameBacking>());
+    REQUIRE(frame.isActive());
+    CHECK(frame.size() == content.size());
+
+    auto view = frame.resolveMessageView();
+    REQUIRE(view.has_value());
+    CHECK(view->payload().size() == content.size());
+    CHECK(view->token() != nullptr);
+
+    frame.ack();
+    CHECK(settled);
+    CHECK(observedOutcome == Backend::Settlement::Ack);
+    CHECK_FALSE(frame.isActive());
+
+    std::filesystem::remove(tmpFile);
+}
+
+#if defined(PROXY_HAS_LIBXML2) && PROXY_HAS_LIBXML2
+
+TEST_CASE("SHM transparently stages >64KB XML payloads into MappedFileFrameBacking", "[mapped-file][shm]")
+{
+    const std::string rawShmPath = "/tmp/test_mapped_ref_raw.dat";
+    const std::string verifiedShmPath = "/tmp/test_mapped_ref_verified.dat";
+    std::filesystem::remove(rawShmPath);
+    std::filesystem::remove(verifiedShmPath);
+
+    const std::string xsdSchema = R"(<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    <xs:element name="order">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="customer" type="xs:string"/>
+                <xs:element name="item" type="xs:string"/>
+                <xs:element name="quantity" type="xs:positiveInteger"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>)";
+
+    const std::string largeItem(1024 * 1024, 'A');
+    const std::string validLargeXml = "<order><customer>Alice</customer><item>" + largeItem + "</item><quantity>5</quantity></order>";
+    const std::string invalidLargeXml = "<order><customer>Alice</customer><item>" + largeItem + "</item><quantity>INVALID</quantity></order>";
+
+    {
+        Proxy::Backend::Shm::ShmBackend backend;
+        auto outRaw = std::make_unique<Proxy::Backend::Shm::ShmOutputChannel>("raw_out", rawShmPath, 8);
+        auto inRaw = std::make_unique<Proxy::Backend::Shm::ShmInputChannel>("raw_in", rawShmPath, 8);
+        auto outVerified = std::make_unique<Proxy::Backend::Shm::ShmOutputChannel>("verified_out", verifiedShmPath, 8);
+        auto inVerified = std::make_unique<Proxy::Backend::Shm::ShmInputChannel>("verified_in", verifiedShmPath, 8);
+
+        auto* rawInChan = inRaw.get();
+        backend.channels().registerInputChannel(std::move(inRaw));
+        backend.channels().registerOutputChannel(std::move(outVerified));
+        Proxy::Handler::XmlVerificationHandler verifier(backend);
+        Core::Config::Configuration cfg;
+        cfg.set("input_channels", std::vector<std::string> { "raw_in" });
+        cfg.set("output_channels", std::vector<std::string> { "verified_out" });
+        cfg.set("xml.xsd_content", xsdSchema);
+        REQUIRE(verifier.configure(cfg));
+
+        // 1. Send valid 1 MB MessageView over SHM -> MappedFileFrameBacking
+        const Backend::MessageView validView { Common::Memory::ByteView(validLargeXml) };
+        REQUIRE(outRaw->sendWithStatus(validView) == ::Backend::ChannelSendStatus::Success);
+
+        ::Backend::IngressFrame rawFrame;
+        REQUIRE(rawInChan->receiveFrame(rawFrame, std::chrono::milliseconds(50)).isOk());
+        auto rawMsg = rawFrame.resolveMessageView();
+        REQUIRE(rawMsg.has_value());
+        REQUIRE(rawFrame.backing().is<Backend::MappedFileFrameBacking>());
+        CHECK(rawMsg->payload().size() == validLargeXml.size());
+
+        const std::array<std::size_t, 1> validIdx = { 0 };
+        verifier.processFrames(
+            "raw_in",
+            Common::Compat::span<const Backend::IngressFrame>(&rawFrame, 1),
+            validIdx,
+            Common::Compat::span<const Backend::MessageView>(&*rawMsg, 1));
+
+        ::Backend::IngressFrame verifiedFrame;
+        REQUIRE(inVerified->receiveFrame(verifiedFrame, std::chrono::milliseconds(50)).isOk());
+        auto verifiedMsg = verifiedFrame.resolveMessageView();
+        REQUIRE(verifiedMsg.has_value());
+        REQUIRE(verifiedFrame.backing().is<Backend::MappedFileFrameBacking>());
+        CHECK(verifiedMsg->payload().size() == validLargeXml.size());
+        verifiedFrame.ack();
+
+        // 2. Send invalid 1 MB MessageView over SHM -> rejected & settled cleanly
+        const Backend::MessageView invalidView { Common::Memory::ByteView(invalidLargeXml) };
+        REQUIRE(outRaw->sendWithStatus(invalidView) == ::Backend::ChannelSendStatus::Success);
+
+        REQUIRE(rawInChan->receiveFrame(rawFrame, std::chrono::milliseconds(50)).isOk());
+        rawMsg = rawFrame.resolveMessageView();
+        REQUIRE(rawMsg.has_value());
+        verifier.processFrames(
+            "raw_in",
+            Common::Compat::span<const Backend::IngressFrame>(&rawFrame, 1),
+            validIdx,
+            Common::Compat::span<const Backend::MessageView>(&*rawMsg, 1));
+
+        ::Backend::IngressFrame extraFrame;
+        CHECK_FALSE(inVerified->receiveFrame(extraFrame, std::chrono::milliseconds(10)).isOk());
+    }
+
+    std::filesystem::remove(rawShmPath);
+    std::filesystem::remove(verifiedShmPath);
+}
+
+TEST_CASE("End-to-end FileIngress -> SHM -> XmlVerification -> SHM -> FileEgress for 1MB XML", "[mapped-file][shm]")
+{
+    const std::filesystem::path watchDir = "/tmp/proxy_test_watch_dir";
+    const std::filesystem::path outputDir = "/tmp/proxy_test_output_dir";
+    const std::string rawShmPath = "/tmp/test_e2e_stage_raw.dat";
+    const std::string verifiedShmPath = "/tmp/test_e2e_stage_verified.dat";
+
+    std::filesystem::remove_all(watchDir);
+    std::filesystem::remove_all(outputDir);
+    std::filesystem::remove(rawShmPath);
+    std::filesystem::remove(verifiedShmPath);
+    std::filesystem::create_directories(watchDir);
+
+    const std::string xsdSchema = R"(<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    <xs:element name="order">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="customer" type="xs:string"/>
+                <xs:element name="item" type="xs:string"/>
+                <xs:element name="quantity" type="xs:positiveInteger"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>)";
+
+    const std::string largeItem(1024 * 1024, 'M');
+    const std::string validXml = "<order><customer>Bob</customer><item>" + largeItem + "</item><quantity>7</quantity></order>";
+    const std::string invalidXml = "<order><customer>Bob</customer><item>" + largeItem + "</item><quantity>BAD</quantity></order>";
+
+    {
+        std::ofstream(watchDir / "01_valid.xml", std::ios::binary) << validXml;
+        std::ofstream(watchDir / "02_invalid.xml", std::ios::binary) << invalidXml;
+    }
+
+    {
+        Proxy::Backend::Shm::ShmBackend backend;
+        auto outRaw = std::make_unique<Proxy::Backend::Shm::ShmOutputChannel>("raw_out", rawShmPath, 8);
+        auto inRaw = std::make_unique<Proxy::Backend::Shm::ShmInputChannel>("raw_in", rawShmPath, 8);
+        auto outVerified = std::make_unique<Proxy::Backend::Shm::ShmOutputChannel>("verified_out", verifiedShmPath, 8);
+        auto inVerified = std::make_unique<Proxy::Backend::Shm::ShmInputChannel>("verified_in", verifiedShmPath, 8);
+
+        auto* rawInChan = inRaw.get();
+        auto* verifiedInChan = inVerified.get();
+        backend.channels().registerOutputChannel(std::move(outRaw));
+        backend.channels().registerInputChannel(std::move(inRaw));
+        backend.channels().registerOutputChannel(std::move(outVerified));
+        backend.channels().registerInputChannel(std::move(inVerified));
+
+        Proxy::Handler::FileIngressHandler ingress(backend);
+        Core::Config::Configuration ingCfg;
+        ingCfg.set("output_channels", std::vector<std::string> { "raw_out" });
+        ingCfg.set("file.watch_dir", watchDir.string());
+        ingCfg.set("file.poll_interval_ms", "1");
+        REQUIRE(ingress.configure(ingCfg));
+
+        Proxy::Handler::XmlVerificationHandler verifier(backend);
+        Core::Config::Configuration verCfg;
+        verCfg.set("input_channels", std::vector<std::string> { "raw_in" });
+        verCfg.set("output_channels", std::vector<std::string> { "verified_out" });
+        verCfg.set("xml.xsd_content", xsdSchema);
+        REQUIRE(verifier.configure(verCfg));
+
+        Proxy::Handler::FileEgressHandler egress(backend);
+        Core::Config::Configuration egCfg;
+        egCfg.set("input_channels", std::vector<std::string> { "verified_in" });
+        egCfg.set("file.output_dir", outputDir.string());
+        REQUIRE(egress.configure(egCfg));
+
+        // 1. Ingress maps both 1 MB files and sends them via SHM
+        ingress.step();
+        CHECK(std::filesystem::is_empty(watchDir));
+
+        // 2. Verifier processes both via processFrames (transparent resolveMessageView + settle)
+        for (int i = 0; i < 2; ++i) {
+            ::Backend::IngressFrame rawFrame;
+            REQUIRE(rawInChan->receiveFrame(rawFrame, std::chrono::milliseconds(50)).isOk());
+            auto rawMsg = rawFrame.resolveMessageView();
+            REQUIRE(rawMsg.has_value());
+            const std::array<std::size_t, 1> idx = { 0 };
+            verifier.processFrames(
+                "raw_in",
+                Common::Compat::span<const Backend::IngressFrame>(&rawFrame, 1),
+                idx,
+                Common::Compat::span<const Backend::MessageView>(&*rawMsg, 1));
+        }
+
+        // 3. Egress receives only the valid 1 MB message and writes it to outputDir
+        ::Backend::IngressFrame verFrame;
+        REQUIRE(verifiedInChan->receiveFrame(verFrame, std::chrono::milliseconds(50)).isOk());
+        auto verMsg = verFrame.resolveMessageView();
+        REQUIRE(verMsg.has_value());
+        const std::array<std::size_t, 1> egIdx = { 0 };
+        egress.processFrames(
+            "verified_in",
+            Common::Compat::span<const Backend::IngressFrame>(&verFrame, 1),
+            egIdx,
+            Common::Compat::span<const Backend::MessageView>(&*verMsg, 1));
+
+        ::Backend::IngressFrame extraFrame;
+        CHECK_FALSE(verifiedInChan->receiveFrame(extraFrame, std::chrono::milliseconds(10)).isOk());
+
+        std::vector<std::filesystem::path> outFiles;
+        for (const auto& entry : std::filesystem::directory_iterator(outputDir)) {
+            outFiles.push_back(entry.path());
+        }
+        REQUIRE(outFiles.size() == 1);
+        auto mappedOut = Common::Io::MappedFile::open(outFiles[0].string());
+        REQUIRE(mappedOut.has_value());
+        std::string outContent(reinterpret_cast<const char*>(mappedOut->span().data()), mappedOut->size());
+        CHECK(outContent == validXml);
+    }
+
+    std::filesystem::remove_all(watchDir);
+    std::filesystem::remove_all(outputDir);
+    std::filesystem::remove(rawShmPath);
+    std::filesystem::remove(verifiedShmPath);
+}
+
+#endif
+
+TEST_CASE("FileIngressHandler handles 0-byte files and delete_source=false deduplication", "[mapped-file][file-ingress]")
+{
+    const std::filesystem::path watchDir = "/tmp/proxy_test_watch_dedup";
+    const std::string shmPath = "/tmp/test_file_ingress_dedup.dat";
+    std::filesystem::remove_all(watchDir);
+    std::filesystem::remove(shmPath);
+    std::filesystem::create_directories(watchDir);
+
+    {
+        std::ofstream(watchDir / "empty.bin", std::ios::binary);
+        std::ofstream(watchDir / "small.bin", std::ios::binary) << "hello";
+    }
+
+    {
+        Proxy::Backend::Shm::ShmBackend backend;
+        auto out = std::make_unique<Proxy::Backend::Shm::ShmOutputChannel>("out", shmPath, 8);
+        auto in = std::make_unique<Proxy::Backend::Shm::ShmInputChannel>("in", shmPath, 8);
+        auto* inChan = in.get();
+        backend.channels().registerOutputChannel(std::move(out));
+        backend.channels().registerInputChannel(std::move(in));
+
+        Proxy::Handler::FileIngressHandler ingress(backend);
+        Core::Config::Configuration cfg;
+        cfg.set("output_channels", std::vector<std::string> { "out" });
+        cfg.set("file.watch_dir", watchDir.string());
+        cfg.set("file.delete_source", "false");
+        cfg.set("file.poll_interval_ms", "1");
+        REQUIRE(ingress.configure(cfg));
+
+        ingress.step();
+        CHECK(std::filesystem::exists(watchDir / "empty.bin"));
+        CHECK(std::filesystem::exists(watchDir / "small.bin"));
+
+        ::Backend::IngressFrame f1;
+        ::Backend::IngressFrame f2;
+        REQUIRE(inChan->receiveFrame(f1, std::chrono::milliseconds(50)).isOk());
+        REQUIRE(inChan->receiveFrame(f2, std::chrono::milliseconds(50)).isOk());
+        auto m1 = f1.resolveMessageView();
+        auto m2 = f2.resolveMessageView();
+        REQUIRE(m1.has_value());
+        REQUIRE(m2.has_value());
+        CHECK(m1->payload().empty());
+        CHECK(m2->payload().size() == 5);
+
+        // Second poll must not re-send already forwarded files
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        ingress.step();
+        ::Backend::IngressFrame f3;
+        CHECK_FALSE(inChan->receiveFrame(f3, std::chrono::milliseconds(10)).isOk());
+    }
+
+    std::filesystem::remove_all(watchDir);
+    std::filesystem::remove(shmPath);
+}

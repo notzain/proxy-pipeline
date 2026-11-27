@@ -56,6 +56,8 @@ add_executable(proxy_tests
     "${CMAKE_SOURCE_DIR}/handler/scatter_handler/src/ScatterHandler.cpp"
     "${CMAKE_SOURCE_DIR}/handler/gather_handler/src/GatherHandler.cpp"
     "${CMAKE_SOURCE_DIR}/handler/merge_handler/src/MergeHandler.cpp"
+    "${CMAKE_SOURCE_DIR}/handler/file_ingress_handler/src/FileIngressHandler.cpp"
+    "${CMAKE_SOURCE_DIR}/handler/file_egress_handler/src/FileEgressHandler.cpp"
 )
 
 target_include_directories(proxy_tests PRIVATE
@@ -69,6 +71,8 @@ target_include_directories(proxy_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/handler/scatter_handler/include"
     "${CMAKE_SOURCE_DIR}/handler/gather_handler/include"
     "${CMAKE_SOURCE_DIR}/handler/merge_handler/include"
+    "${CMAKE_SOURCE_DIR}/handler/file_ingress_handler/include"
+    "${CMAKE_SOURCE_DIR}/handler/file_egress_handler/include"
 )
 
 target_link_libraries(proxy_tests PRIVATE

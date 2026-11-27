@@ -79,6 +79,15 @@ void IngressFrame::assign(
     m_format = format;
 }
 
+void IngressFrame::assign(
+    Common::Io::MappedFile file,
+    Lease owner,
+    PayloadFormat format) noexcept
+{
+    m_backing = MappedFileFrameBacking { std::move(file), std::move(owner) };
+    m_format = format;
+}
+
 void IngressFrame::settle(Settlement outcome) const noexcept
 {
     if (m_backing.is<PooledFrameBacking>()) {
@@ -87,6 +96,11 @@ void IngressFrame::settle(Settlement outcome) const noexcept
     }
     if (auto leased = m_backing.get<LeasedFrameBacking>()) {
         leased->get().lease.settle(outcome);
+        return;
+    }
+    if (auto mapped = m_backing.get<MappedFileFrameBacking>()) {
+        mapped->get().lease.settle(outcome);
+        m_backing = std::monostate { };
     }
 }
 
@@ -107,6 +121,9 @@ Common::Compat::span<const std::byte> IngressFrame::payload() const noexcept
     }
     if (auto leased = m_backing.get<LeasedFrameBacking>()) {
         return leased->get().payload;
+    }
+    if (auto mapped = m_backing.get<MappedFileFrameBacking>()) {
+        return mapped->get().file.span();
     }
     return { };
 }
@@ -133,6 +150,9 @@ bool IngressFrame::isActive() const noexcept
     }
     if (auto leased = m_backing.get<LeasedFrameBacking>()) {
         return leased->get().lease.active();
+    }
+    if (auto mapped = m_backing.get<MappedFileFrameBacking>()) {
+        return mapped->get().file.size() > 0;
     }
     return false;
 }
@@ -161,6 +181,8 @@ std::optional<MessageView> IngressFrame::resolveMessageView() const noexcept
     if (view) {
         if (auto leased = m_backing.get<LeasedFrameBacking>()) {
             view->attachLease(leased->get().lease);
+        } else if (auto mapped = m_backing.get<MappedFileFrameBacking>()) {
+            view->attachLease(mapped->get().lease);
         }
     }
     return view;

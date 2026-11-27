@@ -1,8 +1,10 @@
 #include "common/io/MappedFile.hpp"
 #include "common/io/UniqueFd.hpp"
+#include <cstring>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <utility>
 
 namespace Common::Io {
@@ -52,6 +54,38 @@ std::optional<MappedFile> MappedFile::open(const std::string& path) noexcept
         return std::nullopt;
     }
     return MappedFile(static_cast<std::byte*>(addr), size);
+}
+
+bool MappedFile::write(
+    const std::string& path,
+    Common::Compat::span<const std::byte> data) noexcept
+{
+    int openFlags = O_RDWR | O_CREAT | O_TRUNC;
+#ifdef O_CLOEXEC
+    openFlags |= O_CLOEXEC;
+#endif
+    UniqueFd fd(::open(path.c_str(), openFlags, S_IRUSR | S_IWUSR));
+    if (!fd.isValid()) {
+        return false;
+    }
+    if (data.empty()) {
+        return true;
+    }
+
+    if (::ftruncate(fd.get(), static_cast<off_t>(data.size())) != 0) {
+        ::unlink(path.c_str());
+        return false;
+    }
+
+    void* mapped = ::mmap(nullptr, data.size(), PROT_READ | PROT_WRITE, MAP_SHARED, fd.get(), 0);
+    if (mapped == MAP_FAILED) {
+        ::unlink(path.c_str());
+        return false;
+    }
+
+    std::memcpy(mapped, data.data(), data.size());
+    ::munmap(mapped, data.size());
+    return true;
 }
 
 Common::Compat::span<const std::byte> MappedFile::span() const noexcept

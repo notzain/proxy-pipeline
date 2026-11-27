@@ -32,6 +32,15 @@ public:
     [[nodiscard]] static std::optional<MappedFile> open(const std::string& path) noexcept;
 
     /**
+     * @brief Creates or truncates @p path and writes @p data via `ftruncate` + `mmap`.
+     *
+     * @return true if the file was written successfully, false otherwise.
+     */
+    [[nodiscard]] static bool write(
+        const std::string& path,
+        Common::Compat::span<const std::byte> data) noexcept;
+
+    /**
      * @brief Returns a read-only span over the mapped bytes.
      */
     [[nodiscard]] Common::Compat::span<const std::byte> span() const noexcept;

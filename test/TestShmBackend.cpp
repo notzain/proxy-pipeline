@@ -36,11 +36,12 @@ TEST_CASE("ShmRingBuffer: Basic Operations and FIFO Invariants", "[shm]")
         REQUIRE(ring.size() == 1);
         REQUIRE(!ring.empty());
 
-        std::array<std::byte, 128> rxBuf;
-        std::size_t popped = ring.popInto(rxBuf);
+        ::Backend::IngressFrame frame;
+        std::size_t popped = ring.popFrame(frame);
         REQUIRE(popped == msg1.size());
-        std::string recovered(reinterpret_cast<char*>(rxBuf.data()), popped);
+        std::string recovered(reinterpret_cast<const char*>(frame.payload().data()), popped);
         REQUIRE(recovered == msg1);
+        frame.ack();
         REQUIRE(ring.empty());
         REQUIRE(ring.size() == 0);
     }
@@ -73,9 +74,9 @@ TEST_CASE("ShmRingBuffer: Ring Wrap-Around and Backpressure", "[shm]")
 
         // Pop all items and verify FIFO order
         for (std::size_t i = 0; i < capacity; ++i) {
-            std::array<std::byte, 64> rxBuf;
-            std::size_t bytes = ring.popInto(rxBuf);
-            std::string recovered(reinterpret_cast<char*>(rxBuf.data()), bytes);
+            ::Backend::IngressFrame frame;
+            std::size_t bytes = ring.popFrame(frame);
+            std::string recovered(reinterpret_cast<const char*>(frame.payload().data()), bytes);
             REQUIRE(recovered == "Item_" + std::to_string(i));
         }
         REQUIRE(ring.empty());
@@ -85,9 +86,9 @@ TEST_CASE("ShmRingBuffer: Ring Wrap-Around and Backpressure", "[shm]")
             std::string msg = "Wrapped_" + std::to_string(i);
             REQUIRE(ring.push(Common::Memory::ByteView(msg)));
 
-            std::array<std::byte, 64> rxBuf;
-            std::size_t bytes = ring.popInto(rxBuf);
-            std::string recovered(reinterpret_cast<char*>(rxBuf.data()), bytes);
+            ::Backend::IngressFrame frame;
+            std::size_t bytes = ring.popFrame(frame);
+            std::string recovered(reinterpret_cast<const char*>(frame.payload().data()), bytes);
             REQUIRE(recovered == msg);
         }
     }
@@ -186,26 +187,11 @@ TEST_CASE("ShmRingBuffer rejects corrupted slot lengths and does not truncate to
         REQUIRE(::pwrite(fd.get(), &invalidLength, sizeof(invalidLength), static_cast<off_t>(lengthOffset))
             == static_cast<ssize_t>(sizeof(invalidLength)));
 
-        std::array<std::byte, 16> destination { };
-        CHECK(ring.popInto(destination) == 0);
+        ::Backend::IngressFrame frame;
+        CHECK(ring.popFrame(frame) == 0);
         CHECK_FALSE(ring.isValid());
     }
     std::filesystem::remove(corruptPath);
-
-    const std::string smallBufferPath = "/tmp/test_shm_ring_small_buffer.dat";
-    std::filesystem::remove(smallBufferPath);
-    {
-        ShmRingBuffer ring(smallBufferPath, 4);
-        REQUIRE(ring.isValid());
-        std::array<std::byte, 16> message { };
-        REQUIRE(ring.push(message));
-
-        std::array<std::byte, 8> destination { };
-        CHECK(ring.popInto(destination) == 0);
-        CHECK(ring.isValid());
-        CHECK(ring.empty());
-    }
-    std::filesystem::remove(smallBufferPath);
 }
 
 TEST_CASE("ShmInputChannel and ShmOutputChannel: End-to-End Inter-Channel Communication", "[shm]")

@@ -1,10 +1,15 @@
 #include "backend/shm/ShmRingBuffer.hpp"
 #include "common/diagnostics/RateLimitedLogging.hpp"
+#include "common/io/MappedFile.hpp"
+#include "common/io/UniqueFd.hpp"
 #include "log/Log.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
+#include <fmt/core.h>
 #include <limits>
 #include <sys/file.h>
 #include <sys/mman.h>
@@ -12,6 +17,77 @@
 #include <unistd.h>
 
 namespace Proxy::Backend::Shm {
+
+namespace {
+
+    struct StagedSlotHeader {
+        std::uint64_t fileSize { 0 };
+        std::uint16_t pathLength { 0 };
+        std::uint8_t format { 0 };
+        std::uint8_t reserved { 0 };
+    };
+
+    struct StagedFileLeaseCtx {
+        std::string path;
+        bool unlinked { false };
+    };
+
+    std::filesystem::path defaultStagingDir()
+    {
+#if defined(__linux__)
+        return "/dev/shm/proxy_stage";
+#else
+        return "/tmp/proxy_stage";
+#endif
+    }
+
+    bool stagePayloadToFile(Common::Compat::span<const std::byte> data, std::string& outPath)
+    {
+        static std::atomic<std::uint64_t> nextId { 1 };
+        const std::filesystem::path dir = defaultStagingDir();
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        if (ec) {
+            PROXY_LOG_ERROR("Failed to create SHM staging directory '{}': {}", dir.string(), ec.message());
+            return false;
+        }
+
+        const std::uint64_t id = nextId.fetch_add(1, std::memory_order_relaxed);
+        const std::filesystem::path filePath = dir / fmt::format("shm_stage_{}_{:016x}.bin", static_cast<unsigned long>(::getpid()), id);
+        outPath = filePath.string();
+        if (sizeof(StagedSlotHeader) + outPath.size() + 1 > ShmRingBuffer::MaxPayloadBytes) {
+            PROXY_LOG_ERROR("SHM staged path exceeds slot capacity: '{}'", outPath);
+            return false;
+        }
+
+        if (!Common::Io::MappedFile::write(outPath, data)) {
+            PROXY_LOG_ERROR("Failed to write SHM staged file '{}': {}", outPath, std::strerror(errno));
+            return false;
+        }
+        return true;
+    }
+
+    ::Backend::Lease makeStagedFileLease(std::string stagedPath) noexcept
+    {
+        auto* ctx = new (std::nothrow) StagedFileLeaseCtx { std::move(stagedPath), false };
+        if (!ctx) {
+            return { };
+        }
+        auto settler = [](void* raw, ::Backend::Settlement /*outcome*/) noexcept {
+            auto* c = static_cast<StagedFileLeaseCtx*>(raw);
+            if (c && !c->unlinked) {
+                c->unlinked = true;
+                std::error_code ec;
+                std::filesystem::remove(c->path, ec);
+            }
+        };
+        auto deleter = [](void* raw) noexcept {
+            delete static_cast<StagedFileLeaseCtx*>(raw);
+        };
+        return ::Backend::Lease(ctx, settler, deleter);
+    }
+
+} // namespace
 
 ShmRingBuffer::ShmRingBuffer(std::string path, std::size_t capacity)
     : m_path(std::move(path))
@@ -325,23 +401,33 @@ void ShmRingBuffer::unmapMemory()
     m_slots = nullptr;
 }
 
-bool ShmRingBuffer::push(Common::Compat::span<const std::byte> message, bool* wasEmpty)
+bool ShmRingBuffer::push(
+    Common::Compat::span<const std::byte> message,
+    bool* wasEmpty,
+    ::Backend::PayloadFormat format)
 {
-    if (!isValid() || message.size() > m_slab.blockSize()) {
+    if (!isValid()) {
         return false;
     }
 
-    // Messages that fit in 1976 B go straight into the ring slot (inline fast path).
-    // Larger messages are copied into an out-of-band slab block first, and only the 4-byte
-    // slab index is stored in the ring slot.
-    const bool isIndirect = (message.size() > MaxPayloadBytes);
+    // Tier 1 (<= 1976 B): inline in ring slot.
+    // Tier 2 (<= slab blockSize): out-of-band ShmSlabAllocator block.
+    // Tier 3 (> slab blockSize): out-of-band staged file mapped via MappedFileFrameBacking.
+    const bool isStaged = (message.size() > m_slab.blockSize());
+    const bool isIndirect = (!isStaged && message.size() > MaxPayloadBytes);
     std::uint32_t slabIdx = ShmSlabAllocator::InvalidIndex;
+    std::string stagedPath;
+
     if (isIndirect) {
         slabIdx = m_slab.acquire();
         if (slabIdx == ShmSlabAllocator::InvalidIndex) {
             return false;
         }
         std::memcpy(m_slab.blockData(slabIdx), message.data(), message.size());
+    } else if (isStaged) {
+        if (!stagePayloadToFile(message, stagedPath)) {
+            return false;
+        }
     }
 
     const uint64_t mask = m_capacity - 1;
@@ -358,13 +444,26 @@ bool ShmRingBuffer::push(Common::Compat::span<const std::byte> message, bool* wa
                     const uint64_t r = m_header->readIndex.load(std::memory_order_relaxed);
                     *wasEmpty = (pos == r);
                 }
-                slot.length = static_cast<uint32_t>(message.size());
-                if (isIndirect) {
+                if (isStaged) {
+                    slot.flags = ShmSlot::FlagStagedFile;
+                    StagedSlotHeader hdr { };
+                    hdr.fileSize = message.size();
+                    hdr.pathLength = static_cast<std::uint16_t>(stagedPath.size());
+                    hdr.format = static_cast<std::uint8_t>(format);
+                    slot.length = static_cast<uint32_t>(sizeof(StagedSlotHeader) + stagedPath.size() + 1);
+                    std::memcpy(slot.payload, &hdr, sizeof(hdr));
+                    std::memcpy(slot.payload + sizeof(hdr), stagedPath.data(), stagedPath.size());
+                    slot.payload[sizeof(hdr) + stagedPath.size()] = '\0';
+                } else if (isIndirect) {
+                    slot.length = static_cast<uint32_t>(message.size());
                     slot.flags = ShmSlot::FlagIndirect;
                     std::memcpy(slot.payload, &slabIdx, sizeof(slabIdx));
                 } else {
+                    slot.length = static_cast<uint32_t>(message.size());
                     slot.flags = ShmSlot::FlagInline;
-                    std::memcpy(slot.payload, message.data(), message.size());
+                    if (!message.empty()) {
+                        std::memcpy(slot.payload, message.data(), message.size());
+                    }
                 }
                 slot.sequence.store(pos + 1, std::memory_order_release);
                 return true;
@@ -372,6 +471,9 @@ bool ShmRingBuffer::push(Common::Compat::span<const std::byte> message, bool* wa
         } else if (diff < 0) {
             if (isIndirect) {
                 m_slab.release(slabIdx);
+            } else if (isStaged) {
+                std::error_code ec;
+                std::filesystem::remove(stagedPath, ec);
             }
             return false;
         } else {
@@ -411,30 +513,51 @@ void ShmRingBuffer::releaseSlot(ShmSlot& slot, std::uint64_t releaseSequence, bo
 bool ShmRingBuffer::validateClaimedSlot(ShmSlot& slot, std::uint64_t pos, bool wasFull)
 {
     const std::size_t length = slot.length;
-    if (slot.flags == ShmSlot::FlagInline) {
+    const char* errorMsg = nullptr;
+    std::size_t errorValue = length;
+    std::size_t errorLimit = 0;
+
+    switch (slot.flags) {
+    case ShmSlot::FlagInline:
         if (length <= MaxPayloadBytes) {
             return true;
         }
-        releaseSlot(slot, pos + m_capacity, wasFull);
-        m_corrupted.store(true, std::memory_order_relaxed);
-        logInvalidSlot("shared-memory slot length exceeds slot capacity", length, MaxPayloadBytes);
-        return false;
-    }
-    if (slot.flags == ShmSlot::FlagIndirect) {
+        errorMsg = "shared-memory slot length exceeds slot capacity";
+        errorLimit = MaxPayloadBytes;
+        break;
+    case ShmSlot::FlagIndirect: {
         std::uint32_t slabIdx = ShmSlabAllocator::InvalidIndex;
         std::memcpy(&slabIdx, slot.payload, sizeof(slabIdx));
         if (length <= m_slab.blockSize() && slabIdx < m_slab.capacity()) {
             return true;
         }
-        releaseSlot(slot, pos + m_capacity, wasFull);
-        m_corrupted.store(true, std::memory_order_relaxed);
-        logInvalidSlot("shared-memory indirect slab descriptor is invalid", length, m_slab.blockSize());
-        return false;
+        errorMsg = "shared-memory indirect slab descriptor is invalid";
+        errorLimit = m_slab.blockSize();
+        break;
+    }
+    case ShmSlot::FlagStagedFile:
+        if (length >= sizeof(StagedSlotHeader)) {
+            StagedSlotHeader hdr { };
+            std::memcpy(&hdr, slot.payload, sizeof(hdr));
+            if (hdr.pathLength > 0
+                && sizeof(StagedSlotHeader) + hdr.pathLength + 1 <= sizeof(slot.payload)
+                && slot.payload[sizeof(StagedSlotHeader) + hdr.pathLength] == '\0') {
+                return true;
+            }
+        }
+        errorMsg = "shared-memory staged file descriptor is invalid";
+        errorLimit = sizeof(slot.payload);
+        break;
+    default:
+        errorMsg = "shared-memory slot has unknown flags";
+        errorValue = slot.flags;
+        errorLimit = ShmSlot::FlagStagedFile;
+        break;
     }
 
     releaseSlot(slot, pos + m_capacity, wasFull);
     m_corrupted.store(true, std::memory_order_relaxed);
-    logInvalidSlot("shared-memory slot has unknown flags", slot.flags, ShmSlot::FlagIndirect);
+    logInvalidSlot(errorMsg, errorValue, errorLimit);
     return false;
 }
 
@@ -479,42 +602,6 @@ ShmSlot* ShmRingBuffer::claimNextReadSlot(std::uint64_t& outPos, std::size_t& ou
     }
 }
 
-std::size_t ShmRingBuffer::popInto(Common::Compat::span<std::byte> destination, bool* wasFull)
-{
-    std::uint64_t pos = 0;
-    std::size_t slotIdx = 0;
-    bool slotWasFull = false;
-
-    ShmSlot* slot = claimNextReadSlot(pos, slotIdx, slotWasFull);
-    if (!slot) {
-        return 0;
-    }
-    if (wasFull) {
-        *wasFull = slotWasFull;
-    }
-
-    const std::size_t length = slot->length;
-    std::uint32_t slabIdx = ShmSlabAllocator::InvalidIndex;
-    const std::byte* sourcePtr = resolveSlotPayload(*slot, slabIdx);
-
-    if (length > destination.size()) {
-        if (slabIdx != ShmSlabAllocator::InvalidIndex) {
-            m_slab.release(slabIdx);
-        }
-        releaseSlot(*slot, pos + m_capacity, slotWasFull);
-        logInvalidSlot("destination buffer is too small for shared-memory slot", length, destination.size());
-        return 0;
-    }
-    if (length > 0) {
-        std::memcpy(destination.data(), sourcePtr, length);
-    }
-    if (slabIdx != ShmSlabAllocator::InvalidIndex) {
-        m_slab.release(slabIdx);
-    }
-    releaseSlot(*slot, pos + m_capacity, slotWasFull);
-    return length;
-}
-
 std::size_t ShmRingBuffer::popFrame(::Backend::IngressFrame& frame, bool* wasFull)
 {
     frame.reset();
@@ -530,15 +617,43 @@ std::size_t ShmRingBuffer::popFrame(::Backend::IngressFrame& frame, bool* wasFul
         *wasFull = slotWasFull;
     }
 
-    const std::size_t length = shmSlot->length;
-    auto& slotLease = m_slotLeases[slotIdx];
-    slotLease.releaseSequence = pos + m_capacity;
-    slotLease.notifyNotFull = slotWasFull;
+    switch (shmSlot->flags) {
+    case ShmSlot::FlagInline:
+    case ShmSlot::FlagIndirect: {
+        const std::size_t length = shmSlot->length;
+        auto& slotLease = m_slotLeases[slotIdx];
+        slotLease.releaseSequence = pos + m_capacity;
+        slotLease.notifyNotFull = slotWasFull;
 
-    const std::byte* payloadPtr = resolveSlotPayload(*shmSlot, slotLease.slabIndex);
-    Common::Compat::span<const std::byte> payloadView(payloadPtr, length);
-    frame.assign(payloadView, ::Backend::Lease(&slotLease, &ShmSlotLease::settle), ::Backend::PayloadFormat::Enveloped);
-    return length;
+        const std::byte* payloadPtr = resolveSlotPayload(*shmSlot, slotLease.slabIndex);
+        Common::Compat::span<const std::byte> payloadView(payloadPtr, length);
+        frame.assign(payloadView, ::Backend::Lease(&slotLease, &ShmSlotLease::settle), ::Backend::PayloadFormat::Enveloped);
+        return length;
+    }
+    case ShmSlot::FlagStagedFile: {
+        StagedSlotHeader hdr { };
+        std::memcpy(&hdr, shmSlot->payload, sizeof(hdr));
+        std::string stagedPath(
+            reinterpret_cast<const char*>(shmSlot->payload + sizeof(StagedSlotHeader)),
+            hdr.pathLength);
+        releaseSlot(*shmSlot, pos + m_capacity, slotWasFull);
+
+        auto mapped = Common::Io::MappedFile::open(stagedPath);
+        if (!mapped || mapped->size() != hdr.fileSize) {
+            std::error_code ec;
+            std::filesystem::remove(stagedPath, ec);
+            return 0;
+        }
+        frame.assign(
+            std::move(*mapped),
+            makeStagedFileLease(std::move(stagedPath)),
+            static_cast<::Backend::PayloadFormat>(hdr.format));
+        return static_cast<std::size_t>(hdr.fileSize);
+    }
+    default:
+        releaseSlot(*shmSlot, pos + m_capacity, slotWasFull);
+        return 0;
+    }
 }
 
 std::size_t ShmRingBuffer::popBatch(

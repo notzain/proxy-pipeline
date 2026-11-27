@@ -1,4 +1,6 @@
 #include "backend/shm/ShmOutputChannel.hpp"
+#include "backend/message/EnvelopeHeader.hpp"
+#include "backend/message/MessageView.hpp"
 #include "backend/shm/ShmRingBuffer.hpp"
 #include "common/diagnostics/RateLimitedLogging.hpp"
 #include "log/Log.hpp"
@@ -40,14 +42,15 @@ bool ShmOutputChannel::isValid() const noexcept
     return m_ring && m_ring->isValid();
 }
 
-::Backend::ChannelSendStatus ShmOutputChannel::sendWithStatus(Common::Compat::span<const std::byte> message)
+::Backend::ChannelSendStatus ShmOutputChannel::sendSpanWithStatus(
+    Common::Compat::span<const std::byte> message,
+    ::Backend::PayloadFormat format)
 {
-    if (!isValid() || message.size() > m_ring->maxMessageBytes()) {
+    if (!isValid()) {
         return ::Backend::ChannelSendStatus::FatalError;
     }
 
-    bool wasEmpty = false;
-    if (m_ring->push(message, &wasEmpty)) {
+    auto tryFinish = [&](bool wasEmpty) -> ::Backend::ChannelSendStatus {
         if (wasEmpty) {
             ShmSignaler::notifyOne(m_ring->notEmptySync());
         }
@@ -59,6 +62,11 @@ bool ShmOutputChannel::isValid() const noexcept
             }
         }
         return ::Backend::ChannelSendStatus::Success;
+    };
+
+    bool wasEmpty = false;
+    if (m_ring->push(message, &wasEmpty, format)) {
+        return tryFinish(wasEmpty);
     }
 
     // Adaptive backpressure retry loop
@@ -74,18 +82,8 @@ bool ShmOutputChannel::isValid() const noexcept
             ShmSignaler::wait(m_ring->notFullSync(), std::chrono::milliseconds(2));
         }
 
-        if (m_ring->push(message, &wasEmpty)) {
-            if (wasEmpty) {
-                ShmSignaler::notifyOne(m_ring->notEmptySync());
-            }
-            if (m_flowController) {
-                bool throttled = m_flowController->update(m_ring->size());
-                notifyBackpressure(throttled);
-                if (throttled) {
-                    return ::Backend::ChannelSendStatus::HighWatermarkReached;
-                }
-            }
-            return ::Backend::ChannelSendStatus::Success;
+        if (m_ring->push(message, &wasEmpty, format)) {
+            return tryFinish(wasEmpty);
         }
     }
 
@@ -95,6 +93,30 @@ bool ShmOutputChannel::isValid() const noexcept
             name(), count);
     }
     return ::Backend::ChannelSendStatus::QueueFull;
+}
+
+::Backend::ChannelSendStatus ShmOutputChannel::sendWithStatus(Common::Compat::span<const std::byte> message)
+{
+    return sendSpanWithStatus(message, ::Backend::PayloadFormat::Enveloped);
+}
+
+::Backend::ChannelSendStatus ShmOutputChannel::sendWithStatus(const ::Backend::MessageView& message)
+{
+    if (message.isEnveloped()) {
+        return sendWithStatus(message.rawBuffer());
+    }
+
+    const std::size_t envelopeBytes = sizeof(::Backend::EnvelopeHeader) + message.metadata().size() + message.payload().size();
+    if (envelopeBytes <= ::Backend::MaxEnvelopeFrameBytes) {
+        return ::Backend::IOutputChannel::sendWithStatus(message);
+    }
+
+    return sendSpanWithStatus(message.payload(), ::Backend::PayloadFormat::Raw);
+}
+
+bool ShmOutputChannel::send(const ::Backend::MessageView& message)
+{
+    return ::Backend::isAccepted(sendWithStatus(message));
 }
 
 bool ShmOutputChannel::send(Common::Compat::span<const std::byte> message)

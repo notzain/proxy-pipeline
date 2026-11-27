@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "name": "file_egress_handler",
+  "displayName": "File Egress",
+  "role": "external_egress",
+  "protocol": "none",
+  "category": "Egress",
+  "description": "Consumes incoming messages and writes payloads to output_dir.",
+  "ports": {
+    "inputs": [
+      {
+        "name": "input_channel",
+        "label": "Input Channel",
+        "cardinality": "single",
+        "default": "files_verified",
+        "description": "Source channel delivering payloads."
+      }
+    ],
+    "outputs": []
+  },
+  "parameters": {
+    "file.output_dir": {
+      "type": "string",
+      "label": "Output Directory",
+      "required": true,
+      "description": "Destination directory where verified files are written."
+    }
+  }
+}
