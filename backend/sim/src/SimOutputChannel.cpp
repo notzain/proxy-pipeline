@@ -1,7 +1,8 @@
 #include "SimOutputChannel.hpp"
 #include "backend/message/MessageView.hpp"
+#include "common/net/SocketAddress.hpp"
+#include "common/net/SocketOps.hpp"
 #include <algorithm>
-#include <arpa/inet.h>
 #include <chrono>
 #include <cstring>
 #include <fmt/core.h>
@@ -89,12 +90,8 @@ void SimOutputChannel::emitEvent(Common::Compat::span<const std::byte> message, 
         R"({{"timestampNs":{},"type":"egress","source":"{}","target":"{}","channel":"{}","status":"{}","bytes":{},"summary":"{}","payload":"{}"}})",
         nowNs, m_handlerName, m_channelName, m_channelName, status, appPayload.size(), text, fullText);
 
-    sockaddr_in dest { };
-    dest.sin_family = AF_INET;
-    dest.sin_port = htons(static_cast<uint16_t>(m_eventPort));
-    ::inet_pton(AF_INET, m_eventHost.c_str(), &dest.sin_addr);
-
-    ::sendto(m_eventFd, json.data(), json.size(), 0, reinterpret_cast<sockaddr*>(&dest), sizeof(dest));
+    const auto dest = Common::Net::SocketAddress::fromString(m_eventHost, static_cast<std::uint16_t>(m_eventPort));
+    Common::Net::sendTo(m_eventFd, dest, json);
 }
 
 bool SimOutputChannel::send(Common::Compat::span<const std::byte> message)

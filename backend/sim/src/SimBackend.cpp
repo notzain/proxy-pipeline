@@ -2,10 +2,11 @@
 #include "SimInputChannel.hpp"
 #include "SimOutputChannel.hpp"
 #include "backend/message/MessageView.hpp"
+#include "common/net/SocketAddress.hpp"
+#include "common/net/SocketOps.hpp"
 #include "log/ConsoleLogSink.hpp"
 #include "log/Log.hpp"
 #include <algorithm>
-#include <arpa/inet.h>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -209,11 +210,8 @@ void SimBackend::onMessageResult(
     }
 
     if (m_udpEventFd >= 0 && !m_telemetryHost.empty() && m_telemetryPort > 0) {
-        sockaddr_in dest { };
-        dest.sin_family = AF_INET;
-        dest.sin_port = htons(static_cast<uint16_t>(m_telemetryPort));
-        ::inet_pton(AF_INET, m_telemetryHost.c_str(), &dest.sin_addr);
-        ::sendto(m_udpEventFd, json.data(), json.size(), 0, reinterpret_cast<const sockaddr*>(&dest), sizeof(dest));
+        const auto dest = Common::Net::SocketAddress::fromString(m_telemetryHost, static_cast<std::uint16_t>(m_telemetryPort));
+        Common::Net::sendTo(m_udpEventFd, dest, json);
     }
 }
 

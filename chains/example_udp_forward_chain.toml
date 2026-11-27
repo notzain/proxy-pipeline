@@ -1,0 +1,35 @@
+# Example UDP forwarding proxy chain running on shared memory (shm) transport:
+# External UDP Client -> udp_ingress_handler -> [shm: raw_udp_stream] -> print_handler -> [shm: processed_udp_stream] -> udp_egress_handler -> Downstream UDP Service
+backend = "shm"
+
+[config]
+log.console = true
+
+[channels.raw_udp_stream]
+path = "/dev/shm/proxy_raw_udp_stream"
+
+[channels.processed_udp_stream]
+path = "/dev/shm/proxy_processed_udp_stream"
+
+[[handlers]]
+name = "udp_ingress"
+type = "udp_ingress_handler"
+output_channels = ["raw_udp_stream"]
+[handlers.config]
+"ingress.host" = "127.0.0.1"
+"ingress.port" = 9123
+
+[[handlers]]
+name = "stream_logger"
+type = "print_handler"
+input_channels = ["raw_udp_stream"]
+output_channels = ["processed_udp_stream"]
+
+[[handlers]]
+name = "udp_egress"
+type = "udp_egress_handler"
+input_channels = ["processed_udp_stream"]
+[handlers.config]
+"egress.mode" = "forward"
+"egress.dest_host" = "127.0.0.1"
+"egress.dest_port" = 9200

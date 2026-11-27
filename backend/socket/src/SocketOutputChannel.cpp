@@ -1,11 +1,10 @@
 #include "backend/socket/SocketOutputChannel.hpp"
 #include "common/diagnostics/RateLimitedLogging.hpp"
 #include "common/net/DatagramSender.hpp"
+#include "common/net/SocketOps.hpp"
 #include "log/Log.hpp"
-#include <arpa/inet.h>
 #include <cerrno>
 #include <cstring>
-#include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <utility>
@@ -45,18 +44,17 @@ void SocketOutputChannel::openSocket()
     int sndbuf = 8 * 1024 * 1024; // 8MB send buffer for maximum throughput burst transmission
     ::setsockopt(m_socketFd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
 
-    std::memset(&m_destAddr, 0, sizeof(m_destAddr));
-    m_destAddr.sin_family = AF_INET;
-    m_destAddr.sin_port = htons(m_destPort);
-
-    if (::inet_pton(AF_INET, m_destHost.c_str(), &m_destAddr.sin_addr) <= 0) {
-        PROXY_LOG_ERROR("Invalid destination IP address: {destinationHost}", m_destHost);
+    m_destAddr = Common::Net::SocketAddress::fromString(m_destHost, m_destPort);
+    if (m_destAddr.family() == Common::Net::AddressFamily::Unknown) {
+        PROXY_LOG_ERROR("Failed to resolve destination host '{destinationHost}'", m_destHost);
+        closeSocket();
+        return;
     }
 
     PROXY_LOG_INFO("Target configured for UDP {destinationHost}:{destinationPort}", m_destHost, m_destPort);
 
     // Connect socket to destination address to eliminate per-packet kernel route lookups
-    if (::connect(m_socketFd, reinterpret_cast<const sockaddr*>(&m_destAddr), sizeof(m_destAddr)) == 0) {
+    if (Common::Net::connect(m_socketFd, m_destAddr)) {
         m_connected = true;
     } else {
         m_connected = false;
@@ -77,8 +75,7 @@ bool SocketOutputChannel::send(Common::Compat::span<const std::byte> message)
     const ssize_t sent = Common::Net::sendConnectedDatagram(
         m_socketFd,
         m_connected,
-        reinterpret_cast<const sockaddr*>(&m_destAddr),
-        sizeof(m_destAddr),
+        m_destAddr,
         message,
         true);
 
@@ -104,6 +101,8 @@ std::size_t SocketOutputChannel::sendBatch(Common::Compat::span<const Common::Co
 #if defined(__linux__)
     constexpr std::size_t maxBatch = 32;
     std::size_t totalSent = 0;
+    sockaddr_storage ss { };
+    const std::size_t addrLen = m_destAddr.toNative(&ss, sizeof(ss));
 
     for (std::size_t offset = 0; offset < messages.size(); offset += maxBatch) {
         std::size_t chunk = std::min(maxBatch, messages.size() - offset);
@@ -118,9 +117,9 @@ std::size_t SocketOutputChannel::sendBatch(Common::Compat::span<const Common::Co
 
             msgvec[i].msg_hdr.msg_iov = &iov[i];
             msgvec[i].msg_hdr.msg_iovlen = 1;
-            if (!m_connected.load(std::memory_order_relaxed)) {
-                msgvec[i].msg_hdr.msg_name = &m_destAddr;
-                msgvec[i].msg_hdr.msg_namelen = sizeof(m_destAddr);
+            if (!m_connected.load(std::memory_order_relaxed) && addrLen > 0) {
+                msgvec[i].msg_hdr.msg_name = &ss;
+                msgvec[i].msg_hdr.msg_namelen = static_cast<socklen_t>(addrLen);
             }
         }
 

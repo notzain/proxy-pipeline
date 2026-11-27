@@ -82,4 +82,26 @@ ssize_t sendConnectedDatagram(
     return sent;
 }
 
+ssize_t sendConnectedDatagram(
+    int socketFd,
+    std::atomic<bool>& connected,
+    const SocketAddress& destAddr,
+    Common::Compat::span<const std::byte> message,
+    bool refreshOnReachabilityError)
+{
+    sockaddr_storage ss { };
+    const std::size_t addrLen = destAddr.toNative(&ss, sizeof(ss));
+    if (addrLen == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    return sendConnectedDatagram(
+        socketFd,
+        connected,
+        reinterpret_cast<const sockaddr*>(&ss),
+        static_cast<socklen_t>(addrLen),
+        message,
+        refreshOnReachabilityError);
+}
+
 } // namespace Common::Net

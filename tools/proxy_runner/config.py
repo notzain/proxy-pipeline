@@ -218,7 +218,8 @@ def generate_handler_config(
             else global_config.get("telemetry.prefix", "proxy")
         )
         _set_path(result, "telemetry.prefix", f"{global_prefix}.{handler_name}")
-        _set_path(result, "sim.handler_name", handler_name)
+        if backend_name == "sim":
+            _set_path(result, "sim.handler_name", handler_name)
 
     # If telemetry host is configured globally or active via environment, ensure explicit statsd config
     telemetry_host = os.environ.get("PROXY_TELEMETRY_HOST")
@@ -243,14 +244,6 @@ def generate_handler_config(
 
     if in_channels_list:
         _set_path(result, "input_channels", in_channels_list)
-        # Compatibility aliases for legacy lookups
-        _set_path(result, "channel.input", in_channels_list[0])
-        _set_path(result, "merge.input_channels", in_channels_list)
-        _set_path(result, "gather.input_channels", in_channels_list)
-        for prefix in ("egress.input_channel", "dummy.channel", "print.channel",
-                       "split.input_channel", "scatter.input_channel", "xml.input_channel",
-                       "order.input_channel", "route.input_channel"):
-            _set_path(result, prefix, in_channels_list[0])
 
     out_channels_list: list[str] = []
     if "output_channels" in handler_spec and handler_spec["output_channels"]:
@@ -261,13 +254,6 @@ def generate_handler_config(
 
     if out_channels_list:
         _set_path(result, "output_channels", out_channels_list)
-        # Compatibility aliases for legacy lookups
-        _set_path(result, "channel.output", out_channels_list[0])
-        _set_path(result, "split.output_channels", out_channels_list)
-        _set_path(result, "scatter.output_channels", out_channels_list)
-        for prefix in ("ingress.output_channel", "dummy.channel", "merge.output_channel",
-                       "gather.output_channel", "xml.output_channel", "order.output_channel"):
-            _set_path(result, prefix, out_channels_list[0])
         default_action = handler_spec.get("config", {}).get("default_action")
         if default_action == "forward":
             _set_path(result, "route.default_output", out_channels_list[0])

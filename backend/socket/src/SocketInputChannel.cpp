@@ -1,11 +1,11 @@
 #include "backend/socket/SocketInputChannel.hpp"
 #include "backend/net/PooledSocketReceive.hpp"
 #include "common/net/ISocketPoller.hpp"
+#include "common/net/SocketAddress.hpp"
+#include "common/net/SocketOps.hpp"
 #include "log/Log.hpp"
-#include <arpa/inet.h>
 #include <cerrno>
 #include <cstring>
-#include <netinet/in.h>
 #include <sys/socket.h>
 #include <system_error>
 #include <unistd.h>
@@ -59,17 +59,9 @@ void SocketInputChannel::openAndBindSocket()
     int rcvbuf = 8 * 1024 * 1024; // 8MB receive buffer for maximum throughput burst absorption
     ::setsockopt(m_socketFd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
 
-    sockaddr_in addr { };
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(m_port);
-
-    if (m_host == "0.0.0.0" || m_host.empty()) {
-        addr.sin_addr.s_addr = INADDR_ANY;
-    } else {
-        ::inet_pton(AF_INET, m_host.c_str(), &addr.sin_addr);
-    }
-
-    if (::bind(m_socketFd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+    const auto bindAddr = Common::Net::SocketAddress::fromString(
+        m_host.empty() ? "0.0.0.0" : m_host, m_port);
+    if (!Common::Net::bind(m_socketFd, bindAddr)) {
         PROXY_LOG_ERROR("Failed to bind UDP socket to {host}:{port}: {errorMessage}", m_host, m_port, std::strerror(errno));
         closeSocket();
         return;

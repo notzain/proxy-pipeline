@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common/compat/Span.hpp"
+#include "common/net/SocketAddress.hpp"
 #include <atomic>
 #include <cstddef>
 #include <sys/socket.h>
@@ -28,6 +29,16 @@ ssize_t sendConnectedDatagram(
     std::atomic<bool>& connected,
     const sockaddr* destAddr,
     socklen_t destAddrLen,
+    Common::Compat::span<const std::byte> message,
+    bool refreshOnReachabilityError);
+
+/**
+ * @brief SocketAddress overload for sendConnectedDatagram().
+ */
+ssize_t sendConnectedDatagram(
+    int socketFd,
+    std::atomic<bool>& connected,
+    const SocketAddress& destAddr,
     Common::Compat::span<const std::byte> message,
     bool refreshOnReachabilityError);
 

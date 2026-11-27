@@ -22,7 +22,7 @@
     "egress.mode": {
       "type": "string",
       "label": "Transmission Mode",
-      "enum": ["reply_to_origin", "fixed_destination"],
+      "enum": ["reply_to_origin", "forward"],
       "default": "reply_to_origin",
       "description": "Controls whether responses are sent to the originating client socket or a fixed destination host/port."
     },
@@ -31,7 +31,7 @@
       "label": "Destination Host",
       "default": "127.0.0.1",
       "pattern": "^(127\\.0\\.0\\.1|localhost|([0-9]{1,3}\\.){3}[0-9]{1,3})$",
-      "description": "Target IPv4/IPv6 address when mode is fixed_destination."
+      "description": "Target IPv4/IPv6 address when mode is forward."
     },
     "egress.dest_port": {
       "type": "integer",
@@ -39,7 +39,7 @@
       "default": 9200,
       "min": 1,
       "max": 65535,
-      "description": "Target UDP port when mode is fixed_destination."
+      "description": "Target UDP port when mode is forward."
     }
   }
 }

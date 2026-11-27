@@ -1,8 +1,9 @@
 #include "core/net/TcpInputChannel.hpp"
 #include "backend/message/EnvelopeHeader.hpp"
+#include "common/net/SocketAddress.hpp"
+#include "common/net/SocketOps.hpp"
 #include "core/net/framing/AutoFramingParser.hpp"
 #include "log/Log.hpp"
-#include <arpa/inet.h>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -77,19 +78,14 @@ bool TcpInputChannel::bindAndListen()
     int flags = ::fcntl(m_serverFd.get(), F_GETFL, 0);
     ::fcntl(m_serverFd.get(), F_SETFL, flags | O_NONBLOCK);
 
-    sockaddr_in addr { };
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(m_port);
-    if (m_host.empty() || m_host == "0.0.0.0") {
-        addr.sin_addr.s_addr = INADDR_ANY;
-    } else {
-        if (::inet_pton(AF_INET, m_host.c_str(), &addr.sin_addr) <= 0) {
-            PROXY_LOG_ERROR("TcpInputChannel: Invalid address: {}", m_host);
-            return false;
-        }
+    const auto bindAddr = Common::Net::SocketAddress::fromString(
+        m_host.empty() ? "0.0.0.0" : m_host, m_port);
+    if (bindAddr.family() == Common::Net::AddressFamily::Unknown) {
+        PROXY_LOG_ERROR("TcpInputChannel: Invalid address: {}", m_host);
+        return false;
     }
 
-    if (::bind(m_serverFd.get(), reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) < 0) {
+    if (!Common::Net::bind(m_serverFd.get(), bindAddr)) {
         PROXY_LOG_ERROR("TcpInputChannel: Failed to bind on {}:{}: {}", m_host, m_port, std::strerror(errno));
         return false;
     }
@@ -109,9 +105,8 @@ void TcpInputChannel::acceptConnection()
         return;
     }
 
-    sockaddr_in clientAddr { };
-    socklen_t clientLen = sizeof(clientAddr);
-    int client = ::accept(m_serverFd.get(), reinterpret_cast<sockaddr*>(&clientAddr), &clientLen);
+    Common::Net::SocketAddress clientAddr;
+    int client = Common::Net::accept(m_serverFd.get(), clientAddr);
     if (client < 0) {
         return; // EWOULDBLOCK or EAGAIN
     }
@@ -131,19 +126,16 @@ void TcpInputChannel::acceptConnection()
 
     // Populate TcpMetadata for downstream routing / reply-to-origin
     m_clientMetadata = TcpMetadata { };
-    m_clientMetadata.srcIp = clientAddr.sin_addr.s_addr;
-    m_clientMetadata.srcPort = clientAddr.sin_port;
+    m_clientMetadata.srcIp = clientAddr.ipv4Net();
+    m_clientMetadata.srcPort = clientAddr.portNet();
 
-    sockaddr_in localAddr { };
-    socklen_t localLen = sizeof(localAddr);
-    if (::getsockname(client, reinterpret_cast<sockaddr*>(&localAddr), &localLen) == 0) {
-        m_clientMetadata.dstIp = localAddr.sin_addr.s_addr;
-        m_clientMetadata.dstPort = localAddr.sin_port;
+    Common::Net::SocketAddress localAddr;
+    if (Common::Net::getLocalAddress(client, localAddr)) {
+        m_clientMetadata.dstIp = localAddr.ipv4Net();
+        m_clientMetadata.dstPort = localAddr.portNet();
     }
 
-    char ipStr[INET_ADDRSTRLEN];
-    ::inet_ntop(AF_INET, &clientAddr.sin_addr, ipStr, sizeof(ipStr));
-    PROXY_LOG_DEBUG("TcpInputChannel: Accepted connection from {}:{}", std::string_view(ipStr), ntohs(clientAddr.sin_port));
+    PROXY_LOG_DEBUG("TcpInputChannel: Accepted connection from {}", clientAddr.toString());
 }
 
 void TcpInputChannel::pollAndRead(Timeout timeout)

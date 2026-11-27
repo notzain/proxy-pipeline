@@ -2,9 +2,9 @@
 
 #include "backend/channel/IOutputChannel.hpp"
 #include "common/compat/Span.hpp"
+#include "common/net/SocketAddress.hpp"
 #include <atomic>
 #include <cstdint>
-#include <netinet/in.h>
 #include <string>
 
 namespace Proxy::Backend::Socket {
@@ -26,7 +26,7 @@ public:
 private:
     std::string m_destHost;
     std::uint16_t m_destPort;
-    sockaddr_in m_destAddr { };
+    Common::Net::SocketAddress m_destAddr;
     int m_socketFd { -1 };
     std::atomic<bool> m_connected { false };
     std::atomic<std::uint64_t> m_sendFailureCount { 0 };

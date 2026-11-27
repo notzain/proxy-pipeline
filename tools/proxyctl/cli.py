@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from .commands import benchmark, inspect, run, studio, top, validate
+from .commands import benchmark, docker, inspect, run, studio, top, validate
 from .core.ui import Colors, colorize
 
 
@@ -23,6 +23,7 @@ def main(argv: list[str] | None = None) -> int:
     benchmark.register_parser(subparsers)
     top.register_parser(subparsers)
     studio.register_parser(subparsers)
+    docker.register_parser(subparsers)
 
     if argv is None:
         argv = sys.argv[1:]

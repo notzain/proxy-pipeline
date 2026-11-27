@@ -31,3 +31,4 @@ compile_commands.json
 *.log
 watch/
 /target/
+.proxy-docker/

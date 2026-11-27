@@ -1,6 +1,7 @@
 #include "common/net/SocketAddress.hpp"
 #include <arpa/inet.h>
 #include <cstring>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 
@@ -104,6 +105,30 @@ SocketAddress SocketAddress::fromString(std::string_view hostStr, std::uint16_t 
         std::memcpy(addr.m_ipv6, &in6, sizeof(in6));
         addr.m_portNet = htons(portHost);
         return addr;
+    }
+
+    addrinfo hints { };
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    addrinfo* res = nullptr;
+    if (::getaddrinfo(nullTerminated.c_str(), nullptr, &hints, &res) == 0 && res != nullptr) {
+        for (const addrinfo* p = res; p != nullptr; p = p->ai_next) {
+            if (p->ai_family == AF_INET && p->ai_addrlen >= sizeof(sockaddr_in)) {
+                const auto* sin = reinterpret_cast<const sockaddr_in*>(p->ai_addr);
+                addr.m_family = AddressFamily::Ipv4;
+                addr.m_ipv4Net = sin->sin_addr.s_addr;
+                addr.m_portNet = htons(portHost);
+                break;
+            }
+            if (p->ai_family == AF_INET6 && p->ai_addrlen >= sizeof(sockaddr_in6)) {
+                const auto* sin6 = reinterpret_cast<const sockaddr_in6*>(p->ai_addr);
+                addr.m_family = AddressFamily::Ipv6;
+                std::memcpy(addr.m_ipv6, &sin6->sin6_addr, sizeof(addr.m_ipv6));
+                addr.m_portNet = htons(portHost);
+                break;
+            }
+        }
+        ::freeaddrinfo(res);
     }
 
     return addr;

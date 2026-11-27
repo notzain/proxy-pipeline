@@ -105,3 +105,10 @@ sequenceDiagram
 - **Zero Package Managers / Shells**: Images contain only the stripped binary and runtime C++ libraries (`glibc`, `libstdc++`), mitigating shell injection vulnerabilities.
 - **Non-Root Execution**: Runs under the default unprivileged UID `65532:65532` (`nonroot`).
 - **Tiny Footprint**: Image sizes are typically under 30 MB, enabling sub-second container pull and startup times.
+
+### Single-Host Chain Packaging (`proxyctl docker`)
+For running full multi-handler chains on a single Docker host (targeted at Ubuntu 22.04 / 24.04), `proxyctl docker generate <chain.toml>` produces a self-contained bundle in `.proxy-docker/<chain_name>/`:
+- Stages host-built `<type>_<backend>` binaries (or references the multi-stage `Dockerfile` with `--build-in-docker`).
+- Generates per-handler configs in `configs/<service>.json` and `docker-compose.yml` with backend-specific wiring (`socket` service-name DNS + `0.0.0.0` bind, `shm` `/dev/shm` + shared `ipc`, `file`/`uds` shared `proxy_ipc` volume).
+- Rejects `inproc` and `sim` backends, which cannot span container boundaries.
+- Supports `proxyctl docker up|down` or standalone `docker compose up --build` inside the generated directory.

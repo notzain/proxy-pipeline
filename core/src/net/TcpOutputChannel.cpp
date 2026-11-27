@@ -1,6 +1,7 @@
 #include "core/net/TcpOutputChannel.hpp"
+#include "common/net/SocketAddress.hpp"
+#include "common/net/SocketOps.hpp"
 #include "log/Log.hpp"
-#include <arpa/inet.h>
 #include <cstring>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -48,16 +49,14 @@ bool TcpOutputChannel::ensureConnected()
     int sndBuf = static_cast<int>(m_sendBufferSize);
     ::setsockopt(m_socketFd.get(), SOL_SOCKET, SO_SNDBUF, &sndBuf, sizeof(sndBuf));
 
-    sockaddr_in addr { };
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(m_port);
-    if (::inet_pton(AF_INET, m_host.c_str(), &addr.sin_addr) <= 0) {
+    const auto destAddr = Common::Net::SocketAddress::fromString(m_host, m_port);
+    if (destAddr.family() == Common::Net::AddressFamily::Unknown) {
         PROXY_LOG_ERROR("TcpOutputChannel: Invalid destination address: {}", m_host);
         m_socketFd.reset();
         return false;
     }
 
-    if (::connect(m_socketFd.get(), reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) < 0) {
+    if (!Common::Net::connect(m_socketFd.get(), destAddr)) {
         PROXY_LOG_WARN("TcpOutputChannel: Failed to connect to {}:{}: {}", m_host, m_port, std::strerror(errno));
         m_socketFd.reset();
         return false;

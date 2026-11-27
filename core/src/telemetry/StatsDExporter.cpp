@@ -1,10 +1,10 @@
 #include "core/telemetry/StatsDExporter.hpp"
 #include "common/compat/StringView.hpp"
+#include "common/net/SocketAddress.hpp"
+#include "common/net/SocketOps.hpp"
 #include "log/Log.hpp"
-#include <arpa/inet.h>
 #include <cstring>
 #include <fmt/core.h>
-#include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -36,16 +36,14 @@ void StatsDExporter::initSocket()
         return;
     }
 
-    struct sockaddr_in addr { };
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(m_port);
-    if (::inet_pton(AF_INET, m_host.c_str(), &addr.sin_addr) <= 0) {
+    const auto destAddr = Common::Net::SocketAddress::fromString(m_host, m_port);
+    if (destAddr.family() == Common::Net::AddressFamily::Unknown) {
         PROXY_LOG_ERROR("Invalid host address '{host}'", m_host);
         m_socketFd.reset();
         return;
     }
 
-    if (::connect(m_socketFd.get(), reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
+    if (!Common::Net::connect(m_socketFd.get(), destAddr)) {
         PROXY_LOG_ERROR("Failed to connect UDP socket to {host}:{port}: {errorMessage}", m_host, m_port, std::strerror(errno));
         m_socketFd.reset();
     }

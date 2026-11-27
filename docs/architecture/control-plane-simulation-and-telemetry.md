@@ -7,7 +7,7 @@ Distributed, multi-process message pipelines are notoriously difficult to observ
 - **Deterministic Replay**: Verifying that a new routing rule or validator behaves identically across edge-case packets requires reproducible execution traces.
 
 The Proxy system provides a **Python and Web-based Control Plane**:
-1. **Unified Developer & Operations CLI (`proxyctl`)**: Authoritative command-line interface providing `run`, `validate`, `inspect`, `studio`, `top`, and `benchmark` subcommands.
+1. **Unified Developer & Operations CLI (`proxyctl`)**: Authoritative command-line interface providing `run`, `validate`, `inspect`, `studio`, `top`, `benchmark`, and `docker` subcommands.
 2. **Unified Web Studio & Control Plane Runner (`tools/studio/frontend_runner.py`)**: Authoritative landing portal (`http://localhost:8080/`), persistent background service, DAG visual builder (`/builder/`), simulation visualizer (`/dashboard/`), and real-time telemetry dashboard (`/telemetry/`). Features a responsive Control Deck with staged pipeline topology preview, decoupled backend transport overrides, and dedicated `pcaps/` capture integration.
 3. **Interactive Step-Wise Simulation Coordinator (`tools/proxy_runner/coordinator.py`)**: Multi-process socket hold interception, multi-trace fan-out aggregation, and dynamic payload generator injection.
 4. **Real-Time StatsD Ingestion & Telemetry Aggregator (`tools/telemetry/collector.py` & embedded collector)**: Collects metrics over UDP port 8125 with lock-free hot path recording, namespace filtering, and dynamic SVG DAG projection.
