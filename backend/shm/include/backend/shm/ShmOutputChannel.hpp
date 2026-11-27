@@ -47,6 +47,11 @@ private:
         Common::Compat::span<const std::byte> message,
         ::Backend::PayloadFormat format);
 
+    ::Backend::ChannelSendStatus sendStagedRefWithStatus(
+        std::string_view stagedPath,
+        std::size_t payloadSize,
+        ::Backend::PayloadFormat format);
+
     std::string m_destPath;
     std::unique_ptr<ShmRingBuffer> m_ring;
     std::unique_ptr<Common::Net::FlowController> m_flowController;

@@ -1,4 +1,5 @@
 #include "backend/shm/ShmRingBuffer.hpp"
+#include "ShmStagedFileLease.hpp"
 #include "common/diagnostics/RateLimitedLogging.hpp"
 #include "common/io/MappedFile.hpp"
 #include "common/io/UniqueFd.hpp"
@@ -11,9 +12,11 @@
 #include <filesystem>
 #include <fmt/core.h>
 #include <limits>
+#include <new>
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 namespace Proxy::Backend::Shm {
@@ -27,11 +30,6 @@ namespace {
         std::uint8_t reserved { 0 };
     };
 
-    struct StagedFileLeaseCtx {
-        std::string path;
-        bool unlinked { false };
-    };
-
     std::filesystem::path defaultStagingDir()
     {
 #if defined(__linux__)
@@ -41,16 +39,98 @@ namespace {
 #endif
     }
 
+    constexpr std::size_t MmapStageThresholdBytes = 2 * 1024 * 1024;
+
+    bool writeStagedViaWritev(
+        int fd,
+        const StagedFileHeader& hdr,
+        Common::Compat::span<const std::byte> data) noexcept
+    {
+        std::array<iovec, 2> iov { };
+        iov[0].iov_base = const_cast<StagedFileHeader*>(&hdr);
+        iov[0].iov_len = sizeof(hdr);
+        iov[1].iov_base = const_cast<std::byte*>(data.data());
+        iov[1].iov_len = data.size();
+
+        const std::size_t totalExpected = sizeof(hdr) + data.size();
+        std::size_t totalWritten = 0;
+        int iovIdx = 0;
+        std::size_t iovOffset = 0;
+
+        while (totalWritten < totalExpected) {
+            iovec localIov[2];
+            int count = 0;
+            if (iovIdx == 0) {
+                localIov[0].iov_base = static_cast<std::byte*>(iov[0].iov_base) + iovOffset;
+                localIov[0].iov_len = iov[0].iov_len - iovOffset;
+                count = 1;
+                if (!data.empty()) {
+                    localIov[1] = iov[1];
+                    count = 2;
+                }
+            } else {
+                localIov[0].iov_base = static_cast<std::byte*>(iov[1].iov_base) + iovOffset;
+                localIov[0].iov_len = iov[1].iov_len - iovOffset;
+                count = 1;
+            }
+
+            const ssize_t n = ::writev(fd, localIov, count);
+            if (n < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                return false;
+            }
+            if (n == 0) {
+                break;
+            }
+            totalWritten += static_cast<std::size_t>(n);
+            std::size_t rem = static_cast<std::size_t>(n);
+            while (rem > 0 && iovIdx < 2) {
+                const std::size_t avail = iov[iovIdx].iov_len - iovOffset;
+                if (rem < avail) {
+                    iovOffset += rem;
+                    rem = 0;
+                } else {
+                    rem -= avail;
+                    ++iovIdx;
+                    iovOffset = 0;
+                }
+            }
+        }
+        return totalWritten == totalExpected;
+    }
+
+    bool writeStagedViaMmap(
+        int fd,
+        const StagedFileHeader& hdr,
+        Common::Compat::span<const std::byte> data) noexcept
+    {
+        const std::size_t totalSize = sizeof(StagedFileHeader) + data.size();
+        if (::ftruncate(fd, static_cast<off_t>(totalSize)) != 0) {
+            return false;
+        }
+        void* mapped = ::mmap(nullptr, totalSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (mapped == MAP_FAILED) {
+            return false;
+        }
+        std::memcpy(mapped, &hdr, sizeof(hdr));
+        if (!data.empty()) {
+            std::memcpy(static_cast<std::byte*>(mapped) + sizeof(StagedFileHeader), data.data(), data.size());
+        }
+        ::munmap(mapped, totalSize);
+        return true;
+    }
+
     bool stagePayloadToFile(Common::Compat::span<const std::byte> data, std::string& outPath)
     {
         static std::atomic<std::uint64_t> nextId { 1 };
-        const std::filesystem::path dir = defaultStagingDir();
-        std::error_code ec;
-        std::filesystem::create_directories(dir, ec);
-        if (ec) {
-            PROXY_LOG_ERROR("Failed to create SHM staging directory '{}': {}", dir.string(), ec.message());
-            return false;
-        }
+        static const std::filesystem::path dir = []() {
+            auto d = defaultStagingDir();
+            std::error_code ec;
+            std::filesystem::create_directories(d, ec);
+            return d;
+        }();
 
         const std::uint64_t id = nextId.fetch_add(1, std::memory_order_relaxed);
         const std::filesystem::path filePath = dir / fmt::format("shm_stage_{}_{:016x}.bin", static_cast<unsigned long>(::getpid()), id);
@@ -60,31 +140,48 @@ namespace {
             return false;
         }
 
-        if (!Common::Io::MappedFile::write(outPath, data)) {
+        int openFlags = O_RDWR | O_CREAT | O_TRUNC;
+#ifdef O_CLOEXEC
+        openFlags |= O_CLOEXEC;
+#endif
+        Common::Io::UniqueFd fd(::open(outPath.c_str(), openFlags, S_IRUSR | S_IWUSR));
+        if (!fd.isValid()) {
+            PROXY_LOG_ERROR("Failed to open SHM staged file '{}': {}", outPath, std::strerror(errno));
+            return false;
+        }
+
+        StagedFileHeader hdr { };
+        hdr.payloadSize = data.size();
+
+        const bool ok = (data.size() >= MmapStageThresholdBytes)
+            ? writeStagedViaMmap(fd.get(), hdr, data)
+            : writeStagedViaWritev(fd.get(), hdr, data);
+        if (!ok) {
             PROXY_LOG_ERROR("Failed to write SHM staged file '{}': {}", outPath, std::strerror(errno));
+            std::error_code ec;
+            std::filesystem::remove(filePath, ec);
             return false;
         }
         return true;
     }
 
-    ::Backend::Lease makeStagedFileLease(std::string stagedPath) noexcept
+    ::Backend::Lease makeStagedFileLease(
+        std::string stagedPath,
+        StagedFileHeader* header,
+        const std::byte* payloadPtr,
+        std::size_t payloadSize) noexcept
     {
-        auto* ctx = new (std::nothrow) StagedFileLeaseCtx { std::move(stagedPath), false };
+        auto* ctx = new (std::nothrow) ShmStagedFileLease {
+            std::move(stagedPath),
+            header,
+            payloadPtr,
+            payloadSize,
+            false
+        };
         if (!ctx) {
             return { };
         }
-        auto settler = [](void* raw, ::Backend::Settlement /*outcome*/) noexcept {
-            auto* c = static_cast<StagedFileLeaseCtx*>(raw);
-            if (c && !c->unlinked) {
-                c->unlinked = true;
-                std::error_code ec;
-                std::filesystem::remove(c->path, ec);
-            }
-        };
-        auto deleter = [](void* raw) noexcept {
-            delete static_cast<StagedFileLeaseCtx*>(raw);
-        };
-        return ::Backend::Lease(ctx, settler, deleter);
+        return ::Backend::Lease(ctx, &ShmStagedFileLease::settle, &ShmStagedFileLease::destroy);
     }
 
 } // namespace
@@ -482,6 +579,51 @@ bool ShmRingBuffer::push(
     }
 }
 
+bool ShmRingBuffer::pushStagedRef(
+    std::string_view stagedPath,
+    std::size_t payloadSize,
+    bool* wasEmpty,
+    ::Backend::PayloadFormat format)
+{
+    if (!isValid() || stagedPath.empty()
+        || sizeof(StagedSlotHeader) + stagedPath.size() + 1 > MaxPayloadBytes) {
+        return false;
+    }
+
+    const uint64_t mask = m_capacity - 1;
+    uint64_t pos = m_header->writeIndex.load(std::memory_order_relaxed);
+
+    while (true) {
+        ShmSlot& slot = m_slots[pos & mask];
+        const uint64_t seq = slot.sequence.load(std::memory_order_acquire);
+        const int64_t diff = static_cast<int64_t>(seq) - static_cast<int64_t>(pos);
+
+        if (diff == 0) {
+            if (m_header->writeIndex.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed)) {
+                if (wasEmpty) {
+                    const uint64_t r = m_header->readIndex.load(std::memory_order_relaxed);
+                    *wasEmpty = (pos == r);
+                }
+                slot.flags = ShmSlot::FlagStagedFile;
+                StagedSlotHeader hdr { };
+                hdr.fileSize = payloadSize;
+                hdr.pathLength = static_cast<std::uint16_t>(stagedPath.size());
+                hdr.format = static_cast<std::uint8_t>(format);
+                slot.length = static_cast<uint32_t>(sizeof(StagedSlotHeader) + stagedPath.size() + 1);
+                std::memcpy(slot.payload, &hdr, sizeof(hdr));
+                std::memcpy(slot.payload + sizeof(hdr), stagedPath.data(), stagedPath.size());
+                slot.payload[sizeof(hdr) + stagedPath.size()] = '\0';
+                slot.sequence.store(pos + 1, std::memory_order_release);
+                return true;
+            }
+        } else if (diff < 0) {
+            return false;
+        } else {
+            pos = m_header->writeIndex.load(std::memory_order_relaxed);
+        }
+    }
+}
+
 std::size_t ShmRingBuffer::pushBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages, bool* wasEmpty)
 {
     if (!isValid() || messages.empty()) {
@@ -638,15 +780,23 @@ std::size_t ShmRingBuffer::popFrame(::Backend::IngressFrame& frame, bool* wasFul
             hdr.pathLength);
         releaseSlot(*shmSlot, pos + m_capacity, slotWasFull);
 
-        auto mapped = Common::Io::MappedFile::open(stagedPath);
+        auto mapped = Common::Io::MappedFile::openShared(stagedPath, sizeof(StagedFileHeader));
         if (!mapped || mapped->size() != hdr.fileSize) {
             std::error_code ec;
             std::filesystem::remove(stagedPath, ec);
             return 0;
         }
+        auto* fileHdr = reinterpret_cast<StagedFileHeader*>(mapped->rawBase());
+        if (!fileHdr || fileHdr->magic != StagedFileHeader::Magic) {
+            mapped.reset();
+            std::error_code ec;
+            std::filesystem::remove(stagedPath, ec);
+            return 0;
+        }
+        const std::byte* payloadPtr = mapped->span().data();
         frame.assign(
             std::move(*mapped),
-            makeStagedFileLease(std::move(stagedPath)),
+            makeStagedFileLease(std::move(stagedPath), fileHdr, payloadPtr, static_cast<std::size_t>(hdr.fileSize)),
             static_cast<::Backend::PayloadFormat>(hdr.format));
         return static_cast<std::size_t>(hdr.fileSize);
     }

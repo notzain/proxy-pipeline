@@ -221,9 +221,32 @@ TEST_CASE("End-to-end FileIngress -> SHM -> XmlVerification -> SHM -> FileEgress
         egCfg.set("file.output_dir", outputDir.string());
         REQUIRE(egress.configure(egCfg));
 
+#if defined(__linux__)
+        const std::filesystem::path stagingDir = "/dev/shm/proxy_stage";
+#else
+        const std::filesystem::path stagingDir = "/tmp/proxy_stage";
+#endif
+        auto listStagedFiles = [&]() {
+            std::vector<std::filesystem::path> files;
+            std::error_code ec;
+            if (!std::filesystem::exists(stagingDir, ec)) {
+                return files;
+            }
+            for (const auto& entry : std::filesystem::directory_iterator(stagingDir, ec)) {
+                if (!ec && entry.is_regular_file(ec)) {
+                    files.push_back(entry.path());
+                }
+            }
+            std::sort(files.begin(), files.end());
+            return files;
+        };
+        const auto baselineStaged = listStagedFiles();
+
         // 1. Ingress maps both 1 MB files and sends them via SHM
         ingress.step();
         CHECK(std::filesystem::is_empty(watchDir));
+        const auto afterIngress = listStagedFiles();
+        REQUIRE(afterIngress.size() == baselineStaged.size() + 2);
 
         // 2. Verifier processes both via processFrames (transparent resolveMessageView + settle)
         for (int i = 0; i < 2; ++i) {
@@ -239,6 +262,13 @@ TEST_CASE("End-to-end FileIngress -> SHM -> XmlVerification -> SHM -> FileEgress
                 Common::Compat::span<const Backend::MessageView>(&*rawMsg, 1));
         }
 
+        // Invalid XML's staged file was unlinked; valid XML's staged file was reused (not remade)
+        const auto afterVerifier = listStagedFiles();
+        REQUIRE(afterVerifier.size() == baselineStaged.size() + 1);
+        for (const auto& p : afterVerifier) {
+            CHECK(std::find(afterIngress.begin(), afterIngress.end(), p) != afterIngress.end());
+        }
+
         // 3. Egress receives only the valid 1 MB message and writes it to outputDir
         ::Backend::IngressFrame verFrame;
         REQUIRE(verifiedInChan->receiveFrame(verFrame, std::chrono::milliseconds(50)).isOk());
@@ -250,6 +280,9 @@ TEST_CASE("End-to-end FileIngress -> SHM -> XmlVerification -> SHM -> FileEgress
             Common::Compat::span<const Backend::IngressFrame>(&verFrame, 1),
             egIdx,
             Common::Compat::span<const Backend::MessageView>(&*verMsg, 1));
+
+        // Terminal egress settlement unlinked the reused staged file
+        CHECK(listStagedFiles() == baselineStaged);
 
         ::Backend::IngressFrame extraFrame;
         CHECK_FALSE(verifiedInChan->receiveFrame(extraFrame, std::chrono::milliseconds(10)).isOk());
@@ -326,4 +359,85 @@ TEST_CASE("FileIngressHandler handles 0-byte files and delete_source=false dedup
 
     std::filesystem::remove_all(watchDir);
     std::filesystem::remove(shmPath);
+}
+
+TEST_CASE("Multi-hop SHM forwarding reuses refcounted staged file without re-staging", "[mapped-file][shm]")
+{
+#if defined(__linux__)
+    const std::filesystem::path stagingDir = "/dev/shm/proxy_stage";
+#else
+    const std::filesystem::path stagingDir = "/tmp/proxy_stage";
+#endif
+    const std::string shm1 = "/tmp/test_multihop_reuse_1.dat";
+    const std::string shm2 = "/tmp/test_multihop_reuse_2.dat";
+    std::filesystem::remove(shm1);
+    std::filesystem::remove(shm2);
+
+    auto listStagedFiles = [&]() {
+        std::vector<std::filesystem::path> files;
+        std::error_code ec;
+        if (!std::filesystem::exists(stagingDir, ec)) {
+            return files;
+        }
+        for (const auto& entry : std::filesystem::directory_iterator(stagingDir, ec)) {
+            if (!ec && entry.is_regular_file(ec)) {
+                files.push_back(entry.path());
+            }
+        }
+        std::sort(files.begin(), files.end());
+        return files;
+    };
+
+    const auto baselineFiles = listStagedFiles();
+    const std::string payload(256 * 1024, 'R');
+    {
+        Proxy::Backend::Shm::ShmOutputChannel out1("out1", shm1, 8);
+        Proxy::Backend::Shm::ShmInputChannel in1("in1", shm1, 8);
+        Proxy::Backend::Shm::ShmOutputChannel out2("out2", shm2, 8);
+        Proxy::Backend::Shm::ShmInputChannel in2("in2", shm2, 8);
+
+        const Backend::MessageView initialView { Common::Memory::ByteView(payload) };
+        REQUIRE(out1.sendWithStatus(initialView) == ::Backend::ChannelSendStatus::Success);
+
+        const auto afterHop1Send = listStagedFiles();
+        REQUIRE(afterHop1Send.size() == baselineFiles.size() + 1);
+        std::filesystem::path stagedFile;
+        for (const auto& p : afterHop1Send) {
+            if (std::find(baselineFiles.begin(), baselineFiles.end(), p) == baselineFiles.end()) {
+                stagedFile = p;
+                break;
+            }
+        }
+        REQUIRE_FALSE(stagedFile.empty());
+        REQUIRE(std::filesystem::exists(stagedFile));
+
+        ::Backend::IngressFrame hop1Frame;
+        REQUIRE(in1.receiveFrame(hop1Frame, std::chrono::milliseconds(50)).isOk());
+        auto hop1Msg = hop1Frame.resolveMessageView();
+        REQUIRE(hop1Msg.has_value());
+        REQUIRE(hop1Frame.backing().is<Backend::MappedFileFrameBacking>());
+
+        // Forward hop1Msg to out2 -> must reuse the exact same staged file (no new file created)
+        REQUIRE(out2.sendWithStatus(*hop1Msg) == ::Backend::ChannelSendStatus::Success);
+        CHECK(listStagedFiles() == afterHop1Send);
+
+        // Settle hop1 (refCount 2 -> 1): stagedFile must still exist for hop2
+        hop1Frame.ack();
+        CHECK(std::filesystem::exists(stagedFile));
+
+        ::Backend::IngressFrame hop2Frame;
+        REQUIRE(in2.receiveFrame(hop2Frame, std::chrono::milliseconds(50)).isOk());
+        auto hop2Msg = hop2Frame.resolveMessageView();
+        REQUIRE(hop2Msg.has_value());
+        REQUIRE(hop2Frame.backing().is<Backend::MappedFileFrameBacking>());
+        CHECK(hop2Msg->payload().size() == payload.size());
+        CHECK(std::memcmp(hop2Msg->payload().data(), payload.data(), payload.size()) == 0);
+
+        // Settle hop2 (refCount 1 -> 0): unlinks stagedFile
+        hop2Frame.ack();
+        CHECK_FALSE(std::filesystem::exists(stagedFile));
+    }
+
+    std::filesystem::remove(shm1);
+    std::filesystem::remove(shm2);
 }

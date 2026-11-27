@@ -131,6 +131,15 @@ public:
         ::Backend::PayloadFormat format = ::Backend::PayloadFormat::Enveloped);
 
     /**
+     * @brief Pushes a `FlagStagedFile` slot referencing an existing staged file (zero copy / zero file write).
+     */
+    bool pushStagedRef(
+        std::string_view stagedPath,
+        std::size_t payloadSize,
+        bool* wasEmpty = nullptr,
+        ::Backend::PayloadFormat format = ::Backend::PayloadFormat::Raw);
+
+    /**
      * @brief Lock-free transmission writing a batch of messages into reserved ring slots.
      *
      * @param messages Slices of messages to write.

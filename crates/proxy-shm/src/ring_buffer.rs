@@ -603,22 +603,25 @@ impl ShmRingBuffer {
                             unsafe { ShmSignaler::notify_one(self.not_full_sync()) };
                         }
 
+                        const FILE_HDR_SIZE: usize = 64;
+                        const STAGED_FILE_MAGIC: u32 = 0x5354_4746;
+
                         let file_path = PathBuf::from(&path_str);
-                        let file = match File::open(&file_path) {
+                        let file = match OpenOptions::new().read(true).write(true).open(&file_path) {
                             Ok(f) => f,
                             Err(e) => {
                                 let _ = std::fs::remove_file(&file_path);
                                 return Err(ChannelError::Io(e));
                             }
                         };
-                        let mmap = match unsafe { MmapOptions::new().map(&file) } {
+                        let mmap = match unsafe { MmapOptions::new().map_mut(&file) } {
                             Ok(m) => m,
                             Err(e) => {
                                 let _ = std::fs::remove_file(&file_path);
                                 return Err(ChannelError::Io(e));
                             }
                         };
-                        if mmap.len() != file_size {
+                        if mmap.len() != FILE_HDR_SIZE + file_size {
                             drop(mmap);
                             let _ = std::fs::remove_file(&file_path);
                             return Err(ChannelError::Io(std::io::Error::new(
@@ -626,27 +629,39 @@ impl ShmRingBuffer {
                                 "staged file size mismatch",
                             )));
                         }
+                        let magic = u32::from_le_bytes(mmap[0..4].try_into().unwrap());
+                        if magic != STAGED_FILE_MAGIC {
+                            drop(mmap);
+                            let _ = std::fs::remove_file(&file_path);
+                            return Err(ChannelError::Io(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "staged file header magic mismatch",
+                            )));
+                        }
 
                         struct StagedFileLease {
-                            _mmap: memmap2::Mmap,
+                            _mmap: MmapMut,
                             path: PathBuf,
                         }
                         impl Settler for StagedFileLease {
                             fn settle(&self, _outcome: Settlement) {
-                                let _ = std::fs::remove_file(&self.path);
+                                let ref_count =
+                                    unsafe { &*(self._mmap.as_ptr().add(4) as *const AtomicU32) };
+                                if ref_count.fetch_sub(1, Ordering::AcqRel) == 1 {
+                                    let _ = std::fs::remove_file(&self.path);
+                                }
                             }
                         }
 
-                        let ptr = mmap.as_ptr();
-                        let mmap_len = mmap.len();
+                        let ptr = unsafe { mmap.as_ptr().add(FILE_HDR_SIZE) };
                         let lease = Lease::from_settler(StagedFileLease {
                             _mmap: mmap,
                             path: file_path,
                         });
                         unsafe {
-                            frame.assign_raw_parts(ptr, mmap_len, lease, format);
+                            frame.assign_raw_parts(ptr, file_size, lease, format);
                         }
-                        return Ok(Some(mmap_len));
+                        return Ok(Some(file_size));
                     } else {
                         slot.seq
                             .store(pos + (self.capacity as u64), Ordering::Release);
