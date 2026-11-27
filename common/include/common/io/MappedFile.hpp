@@ -39,7 +39,8 @@ public:
      */
     [[nodiscard]] static std::optional<MappedFile> openShared(
         const std::string& path,
-        std::size_t payloadOffset = 0) noexcept;
+        std::size_t payloadOffset = 0,
+        std::optional<std::size_t> expectedPayloadSize = std::nullopt) noexcept;
 
     /**
      * @brief Creates or truncates @p path and writes @p data via `ftruncate` + `mmap`.

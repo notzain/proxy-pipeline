@@ -61,7 +61,8 @@ std::optional<MappedFile> MappedFile::open(const std::string& path) noexcept
 
 std::optional<MappedFile> MappedFile::openShared(
     const std::string& path,
-    std::size_t payloadOffset) noexcept
+    std::size_t payloadOffset,
+    std::optional<std::size_t> expectedPayloadSize) noexcept
 {
     UniqueFd fd(::open(path.c_str(), O_RDWR | O_CLOEXEC));
     if (!fd) {
@@ -73,18 +74,24 @@ std::optional<MappedFile> MappedFile::openShared(
         return std::nullopt;
     }
 
-    const auto totalSize = static_cast<std::size_t>(st.st_size);
-    if (totalSize < payloadOffset) {
+    const auto fileTotalSize = static_cast<std::size_t>(st.st_size);
+    if (fileTotalSize < payloadOffset) {
         return std::nullopt;
     }
 
-    void* addr = ::mmap(nullptr, totalSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd.get(), 0);
+    const std::size_t payloadSize = expectedPayloadSize.value_or(fileTotalSize - payloadOffset);
+    const std::size_t mapSize = payloadOffset + payloadSize;
+    if (fileTotalSize < mapSize) {
+        return std::nullopt;
+    }
+
+    void* addr = ::mmap(nullptr, mapSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd.get(), 0);
     if (addr == MAP_FAILED) {
         return std::nullopt;
     }
     return MappedFile(
         static_cast<std::byte*>(addr) + payloadOffset,
-        totalSize - payloadOffset,
+        payloadSize,
         payloadOffset);
 }
 

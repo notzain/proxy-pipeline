@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fmt/core.h>
 #include <limits>
+#include <mutex>
 #include <new>
 #include <sys/file.h>
 #include <sys/mman.h>
@@ -122,8 +123,167 @@ namespace {
         return true;
     }
 
-    bool stagePayloadToFile(Common::Compat::span<const std::byte> data, std::string& outPath)
+    constexpr std::size_t StagedPoolSize = 16;
+    constexpr std::size_t InitialPoolPayloadBytes = 256 * 1024;
+    constexpr std::size_t MaxPooledPayloadBytes = 4 * 1024 * 1024;
+
+    struct PooledStageSlot {
+        std::string path;
+        Common::Io::UniqueFd fd;
+        void* mapped { nullptr };
+        std::size_t mappedSize { 0 };
+
+        StagedFileHeader* header() noexcept
+        {
+            return static_cast<StagedFileHeader*>(mapped);
+        }
+    };
+
+    class StagedFilePool {
+    public:
+        ~StagedFilePool()
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            std::error_code ec;
+            for (auto& slot : m_slots) {
+                if (slot.mapped != nullptr && slot.mapped != MAP_FAILED) {
+                    const bool idle = (slot.header()->refCount.load(std::memory_order_acquire) == 0);
+                    ::munmap(slot.mapped, slot.mappedSize);
+                    slot.mapped = nullptr;
+                    if (idle && !slot.path.empty()) {
+                        std::filesystem::remove(slot.path, ec);
+                    }
+                }
+            }
+        }
+
+        bool tryAcquireAndWrite(
+            const std::filesystem::path& dir,
+            Common::Compat::span<const std::byte> data,
+            std::string& outPath,
+            StagedFileHeader*& outHeader)
+        {
+            if (data.size() > MaxPooledPayloadBytes) {
+                return false;
+            }
+
+            std::lock_guard<std::mutex> lock(m_mutex);
+            for (std::size_t idx = 0; idx < StagedPoolSize; ++idx) {
+                auto& slot = m_slots[idx];
+
+                if (slot.mapped == nullptr) {
+                    if (!initSlot(dir, idx, data.size(), slot)) {
+                        return false;
+                    }
+                    // initSlot initializes refCount = 1
+                } else {
+                    std::uint32_t expected = 0;
+                    if (!slot.header()->refCount.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) {
+                        continue;
+                    }
+                    const std::size_t neededTotal = sizeof(StagedFileHeader) + data.size();
+                    if (neededTotal > slot.mappedSize && !growSlot(slot, neededTotal)) {
+                        slot.header()->refCount.store(0, std::memory_order_release);
+                        return false;
+                    }
+                }
+
+                auto* hdr = slot.header();
+                hdr->payloadSize = data.size();
+                if (!data.empty()) {
+                    std::memcpy(static_cast<std::byte*>(slot.mapped) + sizeof(StagedFileHeader), data.data(), data.size());
+                }
+                outPath = slot.path;
+                outHeader = hdr;
+                return true;
+            }
+            return false;
+        }
+
+    private:
+        static bool initSlot(
+            const std::filesystem::path& dir,
+            std::size_t idx,
+            std::size_t payloadBytes,
+            PooledStageSlot& slot)
+        {
+            const std::filesystem::path filePath = dir / fmt::format("shm_pool_{}_{:02}.bin", static_cast<unsigned long>(::getpid()), idx);
+            const std::string pathStr = filePath.string();
+            if (sizeof(StagedSlotHeader) + pathStr.size() + 1 > ShmRingBuffer::MaxPayloadBytes) {
+                return false;
+            }
+
+            int openFlags = O_RDWR | O_CREAT | O_TRUNC;
+#ifdef O_CLOEXEC
+            openFlags |= O_CLOEXEC;
+#endif
+            Common::Io::UniqueFd fd(::open(pathStr.c_str(), openFlags, S_IRUSR | S_IWUSR));
+            if (!fd.isValid()) {
+                return false;
+            }
+
+            const std::size_t totalSize = sizeof(StagedFileHeader) + std::max(payloadBytes, InitialPoolPayloadBytes);
+            if (::ftruncate(fd.get(), static_cast<off_t>(totalSize)) != 0) {
+                std::error_code ec;
+                std::filesystem::remove(filePath, ec);
+                return false;
+            }
+
+            void* mapped = ::mmap(nullptr, totalSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd.get(), 0);
+            if (mapped == MAP_FAILED) {
+                std::error_code ec;
+                std::filesystem::remove(filePath, ec);
+                return false;
+            }
+
+            auto* hdr = new (mapped) StagedFileHeader { };
+            hdr->flags = StagedFileHeader::FlagPooled;
+            hdr->refCount.store(1, std::memory_order_release);
+
+            slot.path = pathStr;
+            slot.fd = std::move(fd);
+            slot.mapped = mapped;
+            slot.mappedSize = totalSize;
+            return true;
+        }
+
+        static bool growSlot(PooledStageSlot& slot, std::size_t newTotalSize)
+        {
+            ::munmap(slot.mapped, slot.mappedSize);
+            slot.mapped = nullptr;
+            slot.mappedSize = 0;
+
+            if (::ftruncate(slot.fd.get(), static_cast<off_t>(newTotalSize)) != 0) {
+                return false;
+            }
+            void* mapped = ::mmap(nullptr, newTotalSize, PROT_READ | PROT_WRITE, MAP_SHARED, slot.fd.get(), 0);
+            if (mapped == MAP_FAILED) {
+                return false;
+            }
+            auto* hdr = new (mapped) StagedFileHeader { };
+            hdr->flags = StagedFileHeader::FlagPooled;
+            hdr->refCount.store(1, std::memory_order_release);
+            slot.mapped = mapped;
+            slot.mappedSize = newTotalSize;
+            return true;
+        }
+
+        std::mutex m_mutex;
+        std::array<PooledStageSlot, StagedPoolSize> m_slots { };
+    };
+
+    StagedFilePool& stagedFilePool()
     {
+        static StagedFilePool pool;
+        return pool;
+    }
+
+    bool stagePayloadToFile(
+        Common::Compat::span<const std::byte> data,
+        std::string& outPath,
+        StagedFileHeader*& outPooledHeader)
+    {
+        outPooledHeader = nullptr;
         static std::atomic<std::uint64_t> nextId { 1 };
         static const std::filesystem::path dir = []() {
             auto d = defaultStagingDir();
@@ -131,6 +291,10 @@ namespace {
             std::filesystem::create_directories(d, ec);
             return d;
         }();
+
+        if (stagedFilePool().tryAcquireAndWrite(dir, data, outPath, outPooledHeader)) {
+            return true;
+        }
 
         const std::uint64_t id = nextId.fetch_add(1, std::memory_order_relaxed);
         const std::filesystem::path filePath = dir / fmt::format("shm_stage_{}_{:016x}.bin", static_cast<unsigned long>(::getpid()), id);
@@ -514,6 +678,7 @@ bool ShmRingBuffer::push(
     const bool isIndirect = (!isStaged && message.size() > MaxPayloadBytes);
     std::uint32_t slabIdx = ShmSlabAllocator::InvalidIndex;
     std::string stagedPath;
+    StagedFileHeader* pooledHeader = nullptr;
 
     if (isIndirect) {
         slabIdx = m_slab.acquire();
@@ -522,7 +687,7 @@ bool ShmRingBuffer::push(
         }
         std::memcpy(m_slab.blockData(slabIdx), message.data(), message.size());
     } else if (isStaged) {
-        if (!stagePayloadToFile(message, stagedPath)) {
+        if (!stagePayloadToFile(message, stagedPath, pooledHeader)) {
             return false;
         }
     }
@@ -569,8 +734,12 @@ bool ShmRingBuffer::push(
             if (isIndirect) {
                 m_slab.release(slabIdx);
             } else if (isStaged) {
-                std::error_code ec;
-                std::filesystem::remove(stagedPath, ec);
+                if (pooledHeader != nullptr) {
+                    pooledHeader->refCount.store(0, std::memory_order_release);
+                } else {
+                    std::error_code ec;
+                    std::filesystem::remove(stagedPath, ec);
+                }
             }
             return false;
         } else {
@@ -780,14 +949,17 @@ std::size_t ShmRingBuffer::popFrame(::Backend::IngressFrame& frame, bool* wasFul
             hdr.pathLength);
         releaseSlot(*shmSlot, pos + m_capacity, slotWasFull);
 
-        auto mapped = Common::Io::MappedFile::openShared(stagedPath, sizeof(StagedFileHeader));
-        if (!mapped || mapped->size() != hdr.fileSize) {
+        auto mapped = Common::Io::MappedFile::openShared(
+            stagedPath,
+            sizeof(StagedFileHeader),
+            static_cast<std::size_t>(hdr.fileSize));
+        if (!mapped) {
             std::error_code ec;
             std::filesystem::remove(stagedPath, ec);
             return 0;
         }
         auto* fileHdr = reinterpret_cast<StagedFileHeader*>(mapped->rawBase());
-        if (!fileHdr || fileHdr->magic != StagedFileHeader::Magic) {
+        if (!fileHdr || fileHdr->magic != StagedFileHeader::Magic || fileHdr->payloadSize != hdr.fileSize) {
             mapped.reset();
             std::error_code ec;
             std::filesystem::remove(stagedPath, ec);

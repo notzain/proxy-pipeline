@@ -621,7 +621,7 @@ impl ShmRingBuffer {
                                 return Err(ChannelError::Io(e));
                             }
                         };
-                        if mmap.len() != FILE_HDR_SIZE + file_size {
+                        if mmap.len() < FILE_HDR_SIZE + file_size {
                             drop(mmap);
                             let _ = std::fs::remove_file(&file_path);
                             return Err(ChannelError::Io(std::io::Error::new(
@@ -630,12 +630,13 @@ impl ShmRingBuffer {
                             )));
                         }
                         let magic = u32::from_le_bytes(mmap[0..4].try_into().unwrap());
-                        if magic != STAGED_FILE_MAGIC {
+                        let hdr_payload_size = u64::from_le_bytes(mmap[8..16].try_into().unwrap()) as usize;
+                        if magic != STAGED_FILE_MAGIC || hdr_payload_size != file_size {
                             drop(mmap);
                             let _ = std::fs::remove_file(&file_path);
                             return Err(ChannelError::Io(std::io::Error::new(
                                 std::io::ErrorKind::InvalidData,
-                                "staged file header magic mismatch",
+                                "staged file header mismatch",
                             )));
                         }
 
@@ -645,9 +646,13 @@ impl ShmRingBuffer {
                         }
                         impl Settler for StagedFileLease {
                             fn settle(&self, _outcome: Settlement) {
+                                let is_pooled = (u32::from_le_bytes(
+                                    self._mmap[16..20].try_into().unwrap(),
+                                ) & 1)
+                                    != 0;
                                 let ref_count =
                                     unsafe { &*(self._mmap.as_ptr().add(4) as *const AtomicU32) };
-                                if ref_count.fetch_sub(1, Ordering::AcqRel) == 1 {
+                                if ref_count.fetch_sub(1, Ordering::AcqRel) == 1 && !is_pooled {
                                     let _ = std::fs::remove_file(&self.path);
                                 }
                             }

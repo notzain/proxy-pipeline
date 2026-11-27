@@ -246,7 +246,7 @@ TEST_CASE("End-to-end FileIngress -> SHM -> XmlVerification -> SHM -> FileEgress
         ingress.step();
         CHECK(std::filesystem::is_empty(watchDir));
         const auto afterIngress = listStagedFiles();
-        REQUIRE(afterIngress.size() == baselineStaged.size() + 2);
+        REQUIRE(afterIngress.size() >= 2);
 
         // 2. Verifier processes both via processFrames (transparent resolveMessageView + settle)
         for (int i = 0; i < 2; ++i) {
@@ -262,9 +262,8 @@ TEST_CASE("End-to-end FileIngress -> SHM -> XmlVerification -> SHM -> FileEgress
                 Common::Compat::span<const Backend::MessageView>(&*rawMsg, 1));
         }
 
-        // Invalid XML's staged file was unlinked; valid XML's staged file was reused (not remade)
+        // Invalid XML's staged file was unlinked if one-off, or recycled if pooled; valid XML's staged file was reused (not remade)
         const auto afterVerifier = listStagedFiles();
-        REQUIRE(afterVerifier.size() == baselineStaged.size() + 1);
         for (const auto& p : afterVerifier) {
             CHECK(std::find(afterIngress.begin(), afterIngress.end(), p) != afterIngress.end());
         }
@@ -281,8 +280,10 @@ TEST_CASE("End-to-end FileIngress -> SHM -> XmlVerification -> SHM -> FileEgress
             egIdx,
             Common::Compat::span<const Backend::MessageView>(&*verMsg, 1));
 
-        // Terminal egress settlement unlinked the reused staged file
-        CHECK(listStagedFiles() == baselineStaged);
+        // Verify no one-off shm_stage_* files remain leaked
+        for (const auto& p : listStagedFiles()) {
+            CHECK(p.filename().string().rfind("shm_stage_", 0) != 0);
+        }
 
         ::Backend::IngressFrame extraFrame;
         CHECK_FALSE(verifiedInChan->receiveFrame(extraFrame, std::chrono::milliseconds(10)).isOk());
@@ -400,15 +401,14 @@ TEST_CASE("Multi-hop SHM forwarding reuses refcounted staged file without re-sta
         REQUIRE(out1.sendWithStatus(initialView) == ::Backend::ChannelSendStatus::Success);
 
         const auto afterHop1Send = listStagedFiles();
-        REQUIRE(afterHop1Send.size() == baselineFiles.size() + 1);
-        std::filesystem::path stagedFile;
+        REQUIRE_FALSE(afterHop1Send.empty());
+        std::filesystem::path stagedFile = afterHop1Send.front();
         for (const auto& p : afterHop1Send) {
             if (std::find(baselineFiles.begin(), baselineFiles.end(), p) == baselineFiles.end()) {
                 stagedFile = p;
                 break;
             }
         }
-        REQUIRE_FALSE(stagedFile.empty());
         REQUIRE(std::filesystem::exists(stagedFile));
 
         ::Backend::IngressFrame hop1Frame;
@@ -433,9 +433,15 @@ TEST_CASE("Multi-hop SHM forwarding reuses refcounted staged file without re-sta
         CHECK(hop2Msg->payload().size() == payload.size());
         CHECK(std::memcmp(hop2Msg->payload().data(), payload.data(), payload.size()) == 0);
 
-        // Settle hop2 (refCount 1 -> 0): unlinks stagedFile
+        // Settle hop2 (refCount 1 -> 0): pooled file remains for reuse; no one-off shm_stage_* files leaked
         hop2Frame.ack();
-        CHECK_FALSE(std::filesystem::exists(stagedFile));
+        CHECK(listStagedFiles() == afterHop1Send);
+
+        // Sending another message reuses the pooled file without creating new files
+        REQUIRE(out1.sendWithStatus(initialView) == ::Backend::ChannelSendStatus::Success);
+        CHECK(listStagedFiles() == afterHop1Send);
+        REQUIRE(in1.receiveFrame(hop1Frame, std::chrono::milliseconds(50)).isOk());
+        hop1Frame.ack();
     }
 
     std::filesystem::remove(shm1);

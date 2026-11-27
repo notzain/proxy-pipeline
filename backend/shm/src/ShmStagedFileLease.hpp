@@ -14,11 +14,13 @@ namespace Proxy::Backend::Shm {
  */
 struct alignas(64) StagedFileHeader {
     static constexpr std::uint32_t Magic = 0x53544746; // 'STGF'
+    static constexpr std::uint32_t FlagPooled = 1U << 0;
 
     std::uint32_t magic { Magic };
     std::atomic<std::uint32_t> refCount { 1 };
     std::uint64_t payloadSize { 0 };
-    std::uint8_t reserved[48] { 0 };
+    std::uint32_t flags { 0 };
+    std::uint8_t reserved[44] { 0 };
 };
 
 static_assert(sizeof(StagedFileHeader) == 64, "StagedFileHeader must be 64 bytes");
@@ -27,7 +29,7 @@ static_assert(sizeof(StagedFileHeader) == 64, "StagedFileHeader must be 64 bytes
  * @brief Settlement context for a refcounted SHM staged file (`MappedFileFrameBacking`).
  *
  * Decrements `StagedFileHeader::refCount` on settlement and unlinks `path` only when the
- * last owner releases its reference.
+ * last owner releases its reference (unless `FlagPooled` is set).
  */
 struct ShmStagedFileLease {
     std::string path;
@@ -43,10 +45,12 @@ struct ShmStagedFileLease {
             return;
         }
         ctx->settled = true;
-        if (ctx->header != nullptr
-            && ctx->header->refCount.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-            std::error_code ec;
-            std::filesystem::remove(ctx->path, ec);
+        if (ctx->header != nullptr) {
+            const bool isPooled = (ctx->header->flags & StagedFileHeader::FlagPooled) != 0;
+            if (ctx->header->refCount.fetch_sub(1, std::memory_order_acq_rel) == 1 && !isPooled) {
+                std::error_code ec;
+                std::filesystem::remove(ctx->path, ec);
+            }
         }
     }
 
