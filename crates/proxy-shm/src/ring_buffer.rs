@@ -660,7 +660,13 @@ impl ShmRingBuffer {
                                 let is_pooled = (u32::from_le_bytes(m[16..20].try_into().unwrap()) & 1) != 0;
                                 let arc_m = Arc::new(m);
                                 if is_pooled {
+                                    const MAX_CACHED_MMAPS: usize = 64;
                                     let mut guard = cache.lock().unwrap();
+                                    if !guard.contains_key(&file_path) && guard.len() >= MAX_CACHED_MMAPS {
+                                        if let Some(evict_key) = guard.keys().next().cloned() {
+                                            guard.remove(&evict_key);
+                                        }
+                                    }
                                     guard.insert(file_path.clone(), Arc::clone(&arc_m));
                                 }
                                 arc_m

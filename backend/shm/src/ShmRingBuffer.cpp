@@ -370,6 +370,7 @@ namespace {
         const std::string& path,
         std::size_t minPayloadBytes)
     {
+        static constexpr std::size_t MaxCachedConsumerMmaps = 64;
         static std::mutex cacheMutex;
         static std::unordered_map<std::string, std::shared_ptr<Common::Io::MappedFile>> cache;
 
@@ -384,6 +385,9 @@ namespace {
             return { };
         }
 
+        if (it == cache.end() && cache.size() >= MaxCachedConsumerMmaps) {
+            cache.erase(cache.begin());
+        }
         auto entry = std::make_shared<Common::Io::MappedFile>(std::move(*mapped));
         cache[path] = entry;
         return entry;

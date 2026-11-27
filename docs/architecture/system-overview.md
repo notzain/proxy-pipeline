@@ -84,7 +84,7 @@ Handlers **never** include concrete backend transport headers (e.g. `SocketInput
 ### Pillar II: Zero-Allocation Hot Paths
 Heap allocation (`malloc`/`new`) on packet ingress paths causes CPU cache thrashing and memory allocator lock contention. The architecture employs zero-allocation primitives:
 - **`BufferPool` & `StagedPoolWindow`**: Pre-allocated contiguous memory pools with a 64-bit tagged Treiber free-list and per-channel staging windows that eliminate atomic churn on timeouts or partial batches.
-- **`IngressFrame` (`PooledFrameBacking` / `LeasedFrameBacking`)**: 64-byte cache-line-aligned descriptors that unify pooled socket/UDS buffers and zero-copy leased slices (`ShmSlot`, `Vendor` SDK) across queues and dispatch.
+- **`IngressFrame` (`PooledFrameBacking` / `LeasedFrameBacking` / `MappedFileFrameBacking`)**: 64-byte cache-line-aligned descriptors that unify pooled socket/UDS buffers, zero-copy leased slices (`ShmSlot`, `Vendor` SDK, oversized TCP), and memory-mapped files (`MappedFile`) across queues and dispatch.
 - **`EnvelopeView` & `MessageView`**: Non-owning span views over raw message bytes (`Enveloped` or `Raw`). Handlers parse payload fields directly in place via `std::string_view` without allocating `std::string`.
 
 ### Pillar III: Standardized Wire Framing & Origin Provenance

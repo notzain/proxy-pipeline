@@ -468,19 +468,34 @@ TEST_CASE("StagedFilePool handles growSlot failure without null dereference", "[
         f1.ack();
 
         // 2. Lower RLIMIT_FSIZE so growSlot's ftruncate(3 MB) fails even if slot was pre-grown to 1 MB
-        struct rlimit prevLimit { };
-        REQUIRE(::getrlimit(RLIMIT_FSIZE, &prevLimit) == 0);
-        auto prevSig = std::signal(SIGXFSZ, SIG_IGN);
+        struct RlimitGuard {
+            rlimit prevLimit { };
+            void (*prevSig)(int) { SIG_DFL };
+            bool active { false };
 
-        struct rlimit tightLimit = prevLimit;
+            ~RlimitGuard()
+            {
+                if (active) {
+                    ::setrlimit(RLIMIT_FSIZE, &prevLimit);
+                    std::signal(SIGXFSZ, prevSig);
+                }
+            }
+        } guard;
+
+        REQUIRE(::getrlimit(RLIMIT_FSIZE, &guard.prevLimit) == 0);
+        guard.prevSig = std::signal(SIGXFSZ, SIG_IGN);
+
+        struct rlimit tightLimit = guard.prevLimit;
         tightLimit.rlim_cur = 1500 * 1024;
         REQUIRE(::setrlimit(RLIMIT_FSIZE, &tightLimit) == 0);
+        guard.active = true;
 
         const std::string largePayload(3 * 1024 * 1024, 'B');
         CHECK_FALSE(ring.push(Common::Memory::ByteView(largePayload), nullptr, Backend::PayloadFormat::Raw));
 
-        REQUIRE(::setrlimit(RLIMIT_FSIZE, &prevLimit) == 0);
-        std::signal(SIGXFSZ, prevSig);
+        ::setrlimit(RLIMIT_FSIZE, &guard.prevLimit);
+        std::signal(SIGXFSZ, guard.prevSig);
+        guard.active = false;
 
         // 3. Subsequent send still works cleanly
         REQUIRE(ring.push(Common::Memory::ByteView(smallPayload), nullptr, Backend::PayloadFormat::Raw));
