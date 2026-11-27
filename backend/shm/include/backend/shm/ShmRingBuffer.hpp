@@ -128,7 +128,8 @@ public:
     bool push(
         Common::Compat::span<const std::byte> message,
         bool* wasEmpty = nullptr,
-        ::Backend::PayloadFormat format = ::Backend::PayloadFormat::Enveloped);
+        ::Backend::PayloadFormat format = ::Backend::PayloadFormat::Enveloped,
+        std::uint64_t timestampNs = 0);
 
     /**
      * @brief Pushes a `FlagStagedFile` slot referencing an existing staged file (zero copy / zero file write).

@@ -34,6 +34,7 @@ struct TcpIngressConfig : public Core::Config::ConfigSection {
     Core::Config::ConfigItem<bool> lengthIncludesPrefix { this, "ingress.length_includes_prefix", false };
     Core::Config::ConfigItem<std::string> delimiter { this, "ingress.delimiter", "\n" };
     Core::Config::ConfigItem<bool> stripDelimiter { this, "ingress.strip_delimiter", true };
+    Core::Config::ConfigItem<int> maxFrameSize { this, "ingress.max_frame_size", 16 * 1024 * 1024 };
 };
 
 } // namespace Proxy::Handler

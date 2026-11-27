@@ -88,6 +88,23 @@ void IngressFrame::assign(
     m_format = format;
 }
 
+bool IngressFrame::assignOwned(
+    std::vector<std::byte>&& payload,
+    PayloadFormat format) noexcept
+{
+    auto* owned = new (std::nothrow) std::vector<std::byte>(std::move(payload));
+    if (!owned) {
+        return false;
+    }
+    const Common::Compat::span<const std::byte> bytes(owned->data(), owned->size());
+    auto settler = [](void*, Settlement) noexcept { };
+    auto deleter = [](void* raw) noexcept {
+        delete static_cast<std::vector<std::byte>*>(raw);
+    };
+    assign(bytes, Lease(owned, settler, deleter), format);
+    return true;
+}
+
 void IngressFrame::settle(Settlement outcome) const noexcept
 {
     if (m_backing.is<PooledFrameBacking>()) {

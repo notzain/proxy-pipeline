@@ -81,6 +81,7 @@ target_link_libraries(proxy_tests PRIVATE
     backend-socket
     backend-uds
     backend-shm
+    backend-inproc
     backend-vendor
     proxylog::proxylog
     Catch2::Catch2WithMain

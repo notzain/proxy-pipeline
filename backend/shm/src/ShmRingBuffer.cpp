@@ -1,5 +1,6 @@
 #include "backend/shm/ShmRingBuffer.hpp"
 #include "ShmStagedFileLease.hpp"
+#include "common/compat/Time.hpp"
 #include "common/diagnostics/RateLimitedLogging.hpp"
 #include "common/io/MappedFile.hpp"
 #include "common/io/UniqueFd.hpp"
@@ -163,6 +164,7 @@ namespace {
         bool tryAcquireAndWrite(
             const std::filesystem::path& dir,
             Common::Compat::span<const std::byte> data,
+            std::uint64_t timestampNs,
             std::string& outPath,
             StagedFileHeader*& outHeader)
         {
@@ -192,6 +194,7 @@ namespace {
 
                 auto* hdr = slot.header();
                 hdr->payloadSize = data.size();
+                hdr->timestampNs = timestampNs;
                 if (!data.empty()) {
                     std::memcpy(static_cast<std::byte*>(slot.mapped) + sizeof(StagedFileHeader), data.data(), data.size());
                 }
@@ -282,10 +285,14 @@ namespace {
 
     bool stagePayloadToFile(
         Common::Compat::span<const std::byte> data,
+        std::uint64_t timestampNs,
         std::string& outPath,
         StagedFileHeader*& outPooledHeader)
     {
         outPooledHeader = nullptr;
+        const std::uint64_t resolvedTs = (timestampNs != 0)
+            ? timestampNs
+            : Common::Compat::toEpochNs(Common::Compat::nowUtc());
         static std::atomic<std::uint64_t> nextId { 1 };
         static const std::filesystem::path dir = []() {
             auto d = defaultStagingDir();
@@ -308,7 +315,7 @@ namespace {
             return d;
         }();
 
-        if (stagedFilePool().tryAcquireAndWrite(dir, data, outPath, outPooledHeader)) {
+        if (stagedFilePool().tryAcquireAndWrite(dir, data, resolvedTs, outPath, outPooledHeader)) {
             return true;
         }
 
@@ -332,6 +339,7 @@ namespace {
 
         StagedFileHeader hdr { };
         hdr.payloadSize = data.size();
+        hdr.timestampNs = resolvedTs;
 
         const bool ok = (data.size() >= MmapStageThresholdBytes)
             ? writeStagedViaMmap(fd.get(), hdr, data)
@@ -710,7 +718,8 @@ void ShmRingBuffer::unmapMemory()
 bool ShmRingBuffer::push(
     Common::Compat::span<const std::byte> message,
     bool* wasEmpty,
-    ::Backend::PayloadFormat format)
+    ::Backend::PayloadFormat format,
+    std::uint64_t timestampNs)
 {
     if (!isValid()) {
         return false;
@@ -732,7 +741,7 @@ bool ShmRingBuffer::push(
         }
         std::memcpy(m_slab.blockData(slabIdx), message.data(), message.size());
     } else if (isStaged) {
-        if (!stagePayloadToFile(message, stagedPath, pooledHeader)) {
+        if (!stagePayloadToFile(message, timestampNs, stagedPath, pooledHeader)) {
             return false;
         }
     }

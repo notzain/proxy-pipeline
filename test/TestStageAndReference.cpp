@@ -1,6 +1,8 @@
 #include "FileEgressHandler.hpp"
 #include "FileIngressHandler.hpp"
+#include "TcpIngressConfig.hpp"
 #include "XmlVerificationHandler.hpp"
+#include "backend/inproc/InProcBackend.hpp"
 #include "backend/message/IngressFrame.hpp"
 #include "backend/message/MessageView.hpp"
 #include "backend/shm/ShmBackend.hpp"
@@ -505,4 +507,48 @@ TEST_CASE("StagedFilePool handles growSlot failure without null dereference", "[
     }
 
     std::filesystem::remove(shmPath);
+}
+
+TEST_CASE("InProcBackend transfers oversized (>64 KB) raw payloads cleanly", "[inproc]")
+{
+    Proxy::Backend::InProc::InProcBackend backend;
+    Core::Config::Configuration cfg;
+    auto out = backend.createOutputChannel("oversized_inproc", cfg);
+    auto in = backend.createInputChannel("oversized_inproc", cfg);
+    REQUIRE(out);
+    REQUIRE(in);
+
+    const std::size_t payloadSize = 128 * 1024;
+    std::vector<std::byte> payload(payloadSize);
+    for (std::size_t i = 0; i < payloadSize; ++i) {
+        payload[i] = static_cast<std::byte>((i * 31) & 0xFF);
+    }
+
+    const Backend::MessageView msg(
+        Common::Compat::span<const std::byte>(payload.data(), payload.size()),
+        {},
+        123456789ULL);
+    const auto sendStatus = out->sendWithStatus(msg);
+    REQUIRE(sendStatus == Backend::ChannelSendStatus::Success);
+
+    std::vector<Backend::IngressFrame> frames(4);
+    const auto received = in->receiveBatch(
+        Common::Compat::span<Backend::IngressFrame>(frames.data(), frames.size()),
+        std::chrono::milliseconds(10));
+    REQUIRE(received.isOk());
+    REQUIRE(received.unwrap() == 1);
+    REQUIRE(frames[0].payload().size() == payloadSize);
+    CHECK(std::equal(payload.begin(), payload.end(), frames[0].payload().begin(), frames[0].payload().end()));
+    frames[0].ack();
+}
+
+TEST_CASE("TcpIngressConfig exposes ingress.max_frame_size", "[tcp]")
+{
+    Proxy::Handler::TcpIngressConfig cfg;
+    CHECK(cfg.maxFrameSize.value() == 16 * 1024 * 1024);
+
+    Core::Config::Configuration configStore;
+    configStore.set("ingress.max_frame_size", std::to_string(64 * 1024 * 1024));
+    cfg.load(configStore);
+    CHECK(cfg.maxFrameSize.value() == 64 * 1024 * 1024);
 }

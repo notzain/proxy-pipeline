@@ -22,7 +22,9 @@ struct alignas(64) StagedFileHeader {
     std::atomic<std::uint32_t> refCount { 1 };
     std::uint64_t payloadSize { 0 };
     std::uint32_t flags { 0 };
-    std::uint8_t reserved[44] { 0 };
+    std::uint32_t reserved0 { 0 };
+    std::uint64_t timestampNs { 0 };
+    std::uint8_t reserved[32] { 0 };
 };
 
 static_assert(sizeof(StagedFileHeader) == 64, "StagedFileHeader must be 64 bytes");

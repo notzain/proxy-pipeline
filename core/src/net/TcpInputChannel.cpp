@@ -14,27 +14,6 @@
 
 namespace Core::Net {
 
-namespace {
-
-    bool assignOversizedTcpFrame(
-        ::Backend::IngressFrame& frame,
-        std::vector<std::byte>&& payload) noexcept
-    {
-        auto* owned = new (std::nothrow) std::vector<std::byte>(std::move(payload));
-        if (!owned) {
-            return false;
-        }
-        const Common::Compat::span<const std::byte> bytes(owned->data(), owned->size());
-        auto settler = [](void*, ::Backend::Settlement) noexcept { };
-        auto deleter = [](void* raw) noexcept {
-            delete static_cast<std::vector<std::byte>*>(raw);
-        };
-        frame.assign(bytes, ::Backend::Lease(owned, settler, deleter), ::Backend::PayloadFormat::Raw);
-        return true;
-    }
-
-} // namespace
-
 TcpInputChannel::TcpInputChannel(
     std::string name,
     std::string host,
@@ -246,7 +225,7 @@ Common::Net::BatchResult TcpInputChannel::receiveBatch(
         constexpr std::size_t preambleSize = sizeof(Backend::EnvelopeHeader) + sizeof(TcpMetadata);
         const std::size_t totalBytes = preambleSize + parsedFrame->payload.size();
         if (staged.writable.size() < totalBytes) {
-            if (!assignOversizedTcpFrame(frame, std::move(parsedFrame->payload))) {
+            if (!frame.assignOwned(std::move(parsedFrame->payload), ::Backend::PayloadFormat::Raw)) {
                 return Common::Net::BatchResult::err(Common::Net::ReceiveBatchFailure {
                     .receivedCount = received,
                     .cause = Common::Net::ReceiveFailure { std::make_error_code(std::errc::no_buffer_space) } });

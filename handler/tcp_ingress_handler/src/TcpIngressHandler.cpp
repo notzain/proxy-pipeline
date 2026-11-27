@@ -33,7 +33,8 @@ bool TcpIngressHandler::onConfigure(const Core::Config::Configuration& config)
         parser = std::make_unique<Core::Net::Framing::LengthFramingParser>(Core::Net::Framing::LengthFramingConfig {
             .lengthBytes = static_cast<std::size_t>(cfg.lengthBytes.value()),
             .endianness = cfg.lengthEndian.value(),
-            .lengthIncludesPrefix = cfg.lengthIncludesPrefix.value() });
+            .lengthIncludesPrefix = cfg.lengthIncludesPrefix.value(),
+            .maxFrameSize = static_cast<std::size_t>(std::max(1024, cfg.maxFrameSize.value())) });
     } else if (cfg.framing.value() == TcpIngressFramingMode::Delimiter) {
         parser = std::make_unique<Core::Net::Framing::DelimiterFramingParser>(Core::Net::Framing::DelimiterFramingConfig {
             .delimiter = cfg.delimiter.value(),

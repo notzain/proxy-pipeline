@@ -30,6 +30,7 @@ unsafe impl Sync for FrameBacking {}
 #[repr(C, align(64))]
 pub struct IngressFrame {
     backing: FrameBacking,
+    timestamp_ns: u64,
     channel_idx: u16,
     format: PayloadFormat,
 }
@@ -46,6 +47,7 @@ impl IngressFrame {
     pub const fn empty() -> Self {
         Self {
             backing: FrameBacking::Empty,
+            timestamp_ns: 0,
             channel_idx: 0,
             format: PayloadFormat::Enveloped,
         }
@@ -55,6 +57,7 @@ impl IngressFrame {
     #[inline]
     pub fn reset(&mut self) {
         self.backing = FrameBacking::Empty;
+        self.timestamp_ns = 0;
         self.channel_idx = 0;
         self.format = PayloadFormat::Enveloped;
     }
@@ -155,7 +158,12 @@ impl IngressFrame {
     }
 
     #[inline]
+    pub fn set_timestamp_ns(&mut self, ts: u64) {
+        self.timestamp_ns = ts;
+    }
+
+    #[inline]
     pub fn resolve_message_view(&self) -> Result<MessageView<'_>, EnvelopeError> {
-        MessageView::parse(self.payload(), self.format)
+        MessageView::parse_with_timestamp(self.payload(), self.format, self.timestamp_ns)
     }
 }

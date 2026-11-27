@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <optional>
 #include <variant>
+#include <vector>
 
 namespace Common::Memory {
 class BufferPool;
@@ -119,6 +120,14 @@ public:
     void assign(
         Common::Io::MappedFile file,
         Lease owner = { },
+        PayloadFormat format = PayloadFormat::Enveloped) noexcept;
+
+    /**
+     * @brief Populates the frame by taking heap ownership of @p payload via a `Lease`.
+     * @return true on success, false if allocation fails.
+     */
+    bool assignOwned(
+        std::vector<std::byte>&& payload,
         PayloadFormat format = PayloadFormat::Enveloped) noexcept;
 
     /**

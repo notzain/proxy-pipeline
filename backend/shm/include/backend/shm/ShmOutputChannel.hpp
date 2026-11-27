@@ -45,7 +45,8 @@ public:
 private:
     ::Backend::ChannelSendStatus sendSpanWithStatus(
         Common::Compat::span<const std::byte> message,
-        ::Backend::PayloadFormat format);
+        ::Backend::PayloadFormat format,
+        std::uint64_t timestampNs = 0);
 
     ::Backend::ChannelSendStatus sendStagedRefWithStatus(
         std::string_view stagedPath,

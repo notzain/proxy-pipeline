@@ -98,7 +98,8 @@ template <typename PushFn>
 
 ::Backend::ChannelSendStatus ShmOutputChannel::sendSpanWithStatus(
     Common::Compat::span<const std::byte> message,
-    ::Backend::PayloadFormat format)
+    ::Backend::PayloadFormat format,
+    std::uint64_t timestampNs)
 {
     if (!isValid()) {
         return ::Backend::ChannelSendStatus::FatalError;
@@ -110,7 +111,7 @@ template <typename PushFn>
         name(),
         m_backpressureTimeoutCount,
         [this](bool throttled) { notifyBackpressure(throttled); },
-        [&](bool* wasEmpty) { return m_ring->push(message, wasEmpty, format); });
+        [&](bool* wasEmpty) { return m_ring->push(message, wasEmpty, format, timestampNs); });
 }
 
 ::Backend::ChannelSendStatus ShmOutputChannel::sendStagedRefWithStatus(
@@ -164,7 +165,7 @@ template <typename PushFn>
         return ::Backend::IOutputChannel::sendWithStatus(message);
     }
 
-    return sendSpanWithStatus(message.payload(), ::Backend::PayloadFormat::Raw);
+    return sendSpanWithStatus(message.payload(), ::Backend::PayloadFormat::Raw, message.timestampNs());
 }
 
 bool ShmOutputChannel::send(const ::Backend::MessageView& message)

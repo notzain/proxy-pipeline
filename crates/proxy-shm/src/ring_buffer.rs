@@ -691,6 +691,7 @@ impl ShmRingBuffer {
                             }
                         }
 
+                        let timestamp_ns = u64::from_le_bytes(mmap[24..32].try_into().unwrap());
                         let ptr = unsafe { mmap.as_ptr().add(FILE_HDR_SIZE) };
                         let lease = Lease::from_settler(StagedFileLease {
                             mmap,
@@ -699,6 +700,7 @@ impl ShmRingBuffer {
                         unsafe {
                             frame.assign_raw_parts(ptr, file_size, lease, format);
                         }
+                        frame.set_timestamp_ns(timestamp_ns);
                         return Ok(Some(file_size));
                     } else {
                         slot.seq
