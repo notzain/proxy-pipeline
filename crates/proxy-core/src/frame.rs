@@ -164,10 +164,6 @@ impl IngressFrame {
 
     #[inline]
     pub fn resolve_message_view(&self) -> Result<MessageView<'_>, EnvelopeError> {
-        if matches!(self.backing, FrameBacking::Raw { .. }) {
-            MessageView::parse_unbounded_with_timestamp(self.payload(), self.format, self.timestamp_ns)
-        } else {
-            MessageView::parse_with_timestamp(self.payload(), self.format, self.timestamp_ns)
-        }
+        MessageView::parse_with_timestamp(self.payload(), self.format, self.timestamp_ns)
     }
 }

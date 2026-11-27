@@ -37,8 +37,7 @@ Common::Net::BatchResult receivePooledSocketBatch(
     std::array<Common::Net::PollerBufferSlot, MaxBatch> pollerSlots;
     for (std::size_t i = 0; i < batchSize; ++i) {
         frames[i].reset();
-        const auto receiveBuffer = poolWindow[i].writable.first(
-            std::min(poolWindow[i].writable.size(), MaxEnvelopeFrameBytes));
+        const auto receiveBuffer = poolWindow[i].writable;
         pollerSlots[i] = Common::Net::PollerBufferSlot { receiveBuffer, 0 };
     }
 

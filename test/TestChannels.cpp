@@ -1108,18 +1108,23 @@ TEST_CASE("writeEnvelopeHeader serializes valid wire header", "[backend][envelop
 
 TEST_CASE("Envelope packing and parsing enforce frame bounds", "[backend][envelope][hardening]")
 {
-    const std::size_t maxPayloadSize = Backend::MaxEnvelopeFrameBytes - sizeof(Backend::EnvelopeHeader);
-    std::vector<std::byte> payload(maxPayloadSize);
-    auto maxFrame = Backend::EnvelopeEncoder::packRaw(payload);
+    const std::size_t largePayloadSize = 65536;
+    std::vector<std::byte> payload(largePayloadSize);
+    auto largeFrame = Backend::EnvelopeEncoder::packRaw(payload);
 
-    REQUIRE(maxFrame.has_value());
-    REQUIRE(maxFrame->size() == Backend::MaxEnvelopeFrameBytes);
-    CHECK(Backend::MessageView::from(*maxFrame).has_value());
+    REQUIRE(largeFrame.has_value());
+    REQUIRE(largeFrame->size() == sizeof(Backend::EnvelopeHeader) + largePayloadSize);
+    CHECK(Backend::MessageView::from(*largeFrame).has_value());
 
-    payload.push_back(std::byte { 0 });
-    std::vector<std::byte> destination(Backend::MaxEnvelopeFrameBytes + 1);
-    CHECK(Backend::EnvelopeEncoder::packInto(destination, Backend::RawProtocol, { }, payload) == 0);
-    CHECK_FALSE(Backend::EnvelopeEncoder::packRaw(payload).has_value());
+    std::vector<std::byte> smallDestination(largeFrame->size() - 1);
+    CHECK(Backend::EnvelopeEncoder::packInto(smallDestination, Backend::RawProtocol, { }, payload) == 0);
+
+    std::vector<std::byte> oversizedMetadata(std::size_t { std::numeric_limits<std::uint16_t>::max() } + 1);
+    CHECK_FALSE(Backend::EnvelopeEncoder::pack(
+        Backend::RawProtocol,
+        Common::Compat::span<const std::byte>(oversizedMetadata),
+        Common::Compat::span<const std::byte> { })
+            .has_value());
 
     std::vector<std::byte> malformedHeader(sizeof(Backend::EnvelopeHeader));
     REQUIRE(Backend::writeEnvelopeHeader(
@@ -1133,9 +1138,6 @@ TEST_CASE("Envelope packing and parsing enforce frame bounds", "[backend][envelo
     auto trailingBytes = Backend::EnvelopeEncoder::packRaw({ }).value();
     trailingBytes.push_back(std::byte { 0 });
     CHECK_FALSE(Backend::MessageView::from(trailingBytes).has_value());
-
-    std::vector<std::byte> oversized(Backend::MaxEnvelopeFrameBytes + 1);
-    CHECK_FALSE(Backend::MessageView::from(oversized).has_value());
 }
 
 TEST_CASE("MessageView preserves version and unparsed metadata across withPayload", "[backend][envelope][compatibility]")
@@ -1218,14 +1220,23 @@ TEST_CASE("Output channels take zero-copy fast path when MessageView has wire en
     CHECK(std::memcmp(channel.rawSentBytes[1].data(), packed->data(), packed->size()) == 0);
 }
 
-TEST_CASE("Output channels reject oversized MessageViews without throwing", "[backend][envelope][hardening]")
+TEST_CASE("Output channels handle large MessageViews and reject oversized metadata without throwing", "[backend][envelope][hardening]")
 {
     MockOutputChannel output;
-    std::vector<std::byte> payload(Backend::MaxEnvelopeFrameBytes);
-    Backend::MessageView message { Common::Compat::span<const std::byte>(payload) };
+    std::vector<std::byte> payload(65664);
+    Backend::MessageView largeMessage { Common::Compat::span<const std::byte>(payload) };
+    CHECK(output.send(largeMessage));
+    REQUIRE(output.sentMessages.size() == 1);
 
-    CHECK_FALSE(output.send(message));
-    CHECK(output.sentMessages.empty());
+    std::vector<std::byte> oversizedMeta(std::size_t { std::numeric_limits<std::uint16_t>::max() } + 1);
+    Backend::MessageView invalidMetaMessage(
+        { },
+        { },
+        0,
+        Backend::RawProtocol,
+        Common::Compat::span<const std::byte>(oversizedMeta));
+    CHECK_FALSE(output.send(invalidMetaMessage));
+    CHECK(output.sentMessages.size() == 1);
 }
 
 TEST_CASE("Socket poller rejects truncated datagrams", "[channel][receive][hardening]")

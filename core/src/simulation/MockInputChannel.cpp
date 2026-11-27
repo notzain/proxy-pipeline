@@ -102,8 +102,7 @@ Common::Net::BatchResult MockInputChannel::receiveBatch(
             const std::size_t batchSize = m_poolWindow.prepare(frames.size());
             while (drained < batchSize && !m_queue.empty() && isReady(m_queue.front())) {
                 const auto& item = m_queue.front();
-                if (item.data.size() > m_poolWindow[validCount].writable.size()
-                    || item.data.size() > ::Backend::MaxEnvelopeFrameBytes) {
+                if (item.data.size() > m_poolWindow[validCount].writable.size()) {
                     frames[drained].reset();
                     oversized = true;
                 } else {

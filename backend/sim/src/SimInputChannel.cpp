@@ -149,8 +149,7 @@ BatchResult SimInputChannel::receiveBatch(
     auto start = std::chrono::steady_clock::now();
 
     while (count < batchSize) {
-        const auto receiveBuffer = m_poolWindow[validCount].writable.first(
-            std::min(m_poolWindow[validCount].writable.size(), ::Backend::MaxEnvelopeFrameBytes));
+        const auto receiveBuffer = m_poolWindow[validCount].writable;
         iovec iov { receiveBuffer.data(), receiveBuffer.size() };
         msghdr msg { };
         msg.msg_iov = &iov;
@@ -159,8 +158,7 @@ BatchResult SimInputChannel::receiveBatch(
 
         if (n >= 0) {
             const bool tooLarge = (msg.msg_flags & MSG_TRUNC) != 0
-                || static_cast<std::size_t>(n) > receiveBuffer.size()
-                || static_cast<std::size_t>(n) > ::Backend::MaxEnvelopeFrameBytes;
+                || static_cast<std::size_t>(n) > receiveBuffer.size();
             if (tooLarge) {
                 frames[count].reset();
                 truncated = true;

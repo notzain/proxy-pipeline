@@ -185,20 +185,8 @@ template <typename PushFn>
         return sendWithStatus(message.rawBuffer());
     }
 
-    const std::size_t envelopeBytes = sizeof(::Backend::EnvelopeHeader) + message.metadata().size() + message.payload().size();
-    if (envelopeBytes <= ::Backend::MaxEnvelopeFrameBytes) {
-        return ::Backend::IOutputChannel::sendWithStatus(message);
-    }
-
     if (message.metadata().size() > std::numeric_limits<std::uint16_t>::max()) {
         return ::Backend::ChannelSendStatus::FatalError;
-    }
-
-    if (message.protocol() == ::Backend::RawProtocol
-        && message.metadata().empty()
-        && message.timestampNs() == 0
-        && message.version() == ::Backend::EnvelopeVersion) {
-        return sendSpanWithStatus(message.payload(), ::Backend::PayloadFormat::Raw, 0);
     }
 
     return sendEnvelopedWithStatus(message);

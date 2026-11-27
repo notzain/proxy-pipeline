@@ -60,7 +60,10 @@ namespace {
         ++iovCount;
 
         for (const auto& seg : segments) {
-            if (!seg.empty() && iovCount < static_cast<int>(iov.size())) {
+            if (!seg.empty()) {
+                if (iovCount >= static_cast<int>(iov.size())) {
+                    return false;
+                }
                 iov[iovCount].iov_base = const_cast<std::byte*>(seg.data());
                 iov[iovCount].iov_len = seg.size();
                 ++iovCount;
@@ -404,7 +407,7 @@ namespace {
             outPayloadSize = mappedSize;
             return true;
         }
-        auto env = ::Backend::EnvelopeView::fromUnbounded(
+        auto env = ::Backend::EnvelopeView::from(
             Common::Compat::span<const std::byte>(mappedPtr, mappedSize));
         if (!env) {
             return false;
@@ -774,6 +777,9 @@ bool ShmRingBuffer::pushEnveloped(
     Common::Compat::span<const std::byte> payload,
     bool* wasEmpty)
 {
+    if (metadata.size() > std::numeric_limits<std::uint16_t>::max()) {
+        return false;
+    }
     std::array<std::byte, sizeof(::Backend::EnvelopeHeader)> hdrBytes { };
     const auto ts = Common::Compat::fromEpochNs(timestampNs);
     if (::Backend::writeEnvelopeHeader(

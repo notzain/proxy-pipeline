@@ -8,9 +8,6 @@ pub const ENVELOPE_MAGIC: u16 = 0x5058;
 /// Binary envelope protocol version.
 pub const ENVELOPE_VERSION: u8 = 1;
 
-/// Maximum total size of an enveloped frame accepted by ingress buffers.
-pub const MAX_ENVELOPE_FRAME_BYTES: usize = 65535;
-
 /// Packed binary header size in bytes.
 pub const HEADER_SIZE: usize = std::mem::size_of::<EnvelopeHeader>();
 
@@ -114,8 +111,11 @@ impl EnvelopeHeader {
     }
 
     #[inline]
-    pub fn total_frame_size(&self) -> usize {
-        HEADER_SIZE + self.metadata_length() + self.payload_length()
+    pub fn total_frame_size(&self) -> Option<usize> {
+        let payload_len = usize::try_from(self.payload_length.get()).ok()?;
+        HEADER_SIZE
+            .checked_add(self.metadata_length())
+            .and_then(|n| n.checked_add(payload_len))
     }
 }
 
@@ -163,14 +163,11 @@ impl<'a> EnvelopeView<'a> {
     }
 }
 
-impl<'a> EnvelopeView<'a> {
-    /// Parses an envelope from an unbounded out-of-band buffer (e.g. a staged SHM file)
-    /// without enforcing `MAX_ENVELOPE_FRAME_BYTES`.
-    pub fn parse_unbounded(buf: &'a [u8]) -> Result<Self, EnvelopeError> {
-        Self::parse_inner(buf, false)
-    }
+// "Parse, don't validate": parsing guarantees a fully validated envelope or returns an error.
+impl<'a> TryFrom<&'a [u8]> for EnvelopeView<'a> {
+    type Error = EnvelopeError;
 
-    fn parse_inner(buf: &'a [u8], enforce_max_frame_bytes: bool) -> Result<Self, EnvelopeError> {
+    fn try_from(buf: &'a [u8]) -> Result<Self, Self::Error> {
         let (header, rest) = EnvelopeHeader::ref_from_prefix(buf)
             .map_err(|_| EnvelopeError::BufferTooSmall { actual: buf.len() })?;
 
@@ -185,13 +182,12 @@ impl<'a> EnvelopeView<'a> {
             });
         }
 
-        let total = header.total_frame_size();
-        if enforce_max_frame_bytes && total > MAX_ENVELOPE_FRAME_BYTES {
-            return Err(EnvelopeError::FrameTooLarge {
-                actual: total,
-                max: MAX_ENVELOPE_FRAME_BYTES,
+        let Some(total) = header.total_frame_size() else {
+            return Err(EnvelopeError::FrameTruncated {
+                expected: usize::MAX,
+                actual: buf.len(),
             });
-        }
+        };
         if buf.len() < total {
             return Err(EnvelopeError::FrameTruncated {
                 expected: total,
@@ -217,15 +213,6 @@ impl<'a> EnvelopeView<'a> {
             metadata,
             payload,
         })
-    }
-}
-
-// "Parse, don't validate": parsing guarantees a fully validated envelope or returns an error.
-impl<'a> TryFrom<&'a [u8]> for EnvelopeView<'a> {
-    type Error = EnvelopeError;
-
-    fn try_from(buf: &'a [u8]) -> Result<Self, Self::Error> {
-        Self::parse_inner(buf, true)
     }
 }
 
@@ -276,21 +263,6 @@ impl<'a> MessageView<'a> {
     ) -> Result<Self, EnvelopeError> {
         match format {
             PayloadFormat::Enveloped => EnvelopeView::try_from(buf).map(Self::Enveloped),
-            PayloadFormat::Raw if timestamp_ns != 0 => Ok(Self::RawTimed(buf, timestamp_ns)),
-            PayloadFormat::Raw => Ok(Self::Raw(buf)),
-        }
-    }
-
-    /// Parses an `IngressFrame` payload without enforcing `MAX_ENVELOPE_FRAME_BYTES`
-    /// (for out-of-band staged SHM files).
-    #[inline]
-    pub fn parse_unbounded_with_timestamp(
-        buf: &'a [u8],
-        format: PayloadFormat,
-        timestamp_ns: u64,
-    ) -> Result<Self, EnvelopeError> {
-        match format {
-            PayloadFormat::Enveloped => EnvelopeView::parse_unbounded(buf).map(Self::Enveloped),
             PayloadFormat::Raw if timestamp_ns != 0 => Ok(Self::RawTimed(buf, timestamp_ns)),
             PayloadFormat::Raw => Ok(Self::Raw(buf)),
         }
@@ -361,25 +333,21 @@ impl<'a> MessageView<'a> {
         timestamp_ns: u64,
     ) -> Result<usize, EnvelopeError> {
         let meta_len = u16::try_from(metadata.len()).map_err(|_| EnvelopeError::FrameTooLarge {
-            actual: HEADER_SIZE + metadata.len() + payload.len(),
-            max: MAX_ENVELOPE_FRAME_BYTES,
+            actual: metadata.len(),
+            max: usize::from(u16::MAX),
         })?;
-        let payload_len = u32::try_from(payload.len()).map_err(|_| EnvelopeError::FrameTooLarge {
-            actual: HEADER_SIZE + metadata.len() + payload.len(),
-            max: MAX_ENVELOPE_FRAME_BYTES,
-        })?;
-        let total = HEADER_SIZE + metadata.len() + payload.len();
-        if total > MAX_ENVELOPE_FRAME_BYTES {
-            return Err(EnvelopeError::FrameTooLarge {
-                actual: total,
-                max: MAX_ENVELOPE_FRAME_BYTES,
-            });
-        }
+        let total = HEADER_SIZE
+            .checked_add(metadata.len())
+            .and_then(|n| n.checked_add(payload.len()))
+            .ok_or(EnvelopeError::FrameTooLarge {
+                actual: usize::MAX,
+                max: usize::MAX,
+            })?;
         if dst.len() < total {
             return Err(EnvelopeError::BufferTooSmall { actual: dst.len() });
         }
 
-        let header = EnvelopeHeader::new(protocol, meta_len, payload_len as u64, timestamp_ns);
+        let header = EnvelopeHeader::new(protocol, meta_len, payload.len() as u64, timestamp_ns);
         header
             .write_to_prefix(dst)
             .map_err(|_| EnvelopeError::BufferTooSmall { actual: dst.len() })?;
@@ -402,13 +370,13 @@ impl<'a> MessageView<'a> {
         payload: &[u8],
         timestamp_ns: u64,
     ) -> Result<Vec<u8>, EnvelopeError> {
-        let total = HEADER_SIZE + metadata.len() + payload.len();
-        if total > MAX_ENVELOPE_FRAME_BYTES {
-            return Err(EnvelopeError::FrameTooLarge {
-                actual: total,
-                max: MAX_ENVELOPE_FRAME_BYTES,
-            });
-        }
+        let total = HEADER_SIZE
+            .checked_add(metadata.len())
+            .and_then(|n| n.checked_add(payload.len()))
+            .ok_or(EnvelopeError::FrameTooLarge {
+                actual: usize::MAX,
+                max: usize::MAX,
+            })?;
         let mut buf = vec![0u8; total];
         Self::pack_into(&mut buf, protocol, metadata, payload, timestamp_ns)?;
         Ok(buf)

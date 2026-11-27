@@ -9,8 +9,6 @@
 namespace Backend {
 
 inline constexpr std::uint16_t EnvelopeMagic = 0x5058; // 'PX' (Proxy eXchange)
-/// Maximum total size of an enveloped frame accepted by the current ingress buffers.
-inline constexpr std::size_t MaxEnvelopeFrameBytes = 65535;
 
 namespace V1 {
     inline constexpr std::uint8_t Version = 1;

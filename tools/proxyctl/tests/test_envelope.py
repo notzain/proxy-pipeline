@@ -8,8 +8,8 @@ class TestEnvelope(unittest.TestCase):
     def test_unpack_valid_envelope(self):
         payload = b'{"msg": "hello proxy"}'
         timestamp_ns = 1700000000123456789
-        # Pack V1 header: uint16 magic, uint8 version, uint8 protocol, uint16 meta_len, uint32 payload_len, uint64 timestamp_ns
-        header = struct.pack("<HBBIHQ", ENVELOPE_MAGIC, 1, 0, 0, len(payload), timestamp_ns)
+        # Pack V1 header: uint16 magic, uint8 version, uint8 protocol, uint16 meta_len, uint64 payload_len, uint64 timestamp_ns
+        header = struct.pack("<HBBHQQ", ENVELOPE_MAGIC, 1, 0, 0, len(payload), timestamp_ns)
         packet = header + payload
 
         env = unpack_envelope(packet)

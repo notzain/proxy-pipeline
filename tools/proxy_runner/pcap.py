@@ -47,7 +47,7 @@ class PcapPacket:
     def pack_envelope(self) -> bytes:
         """
         Packs payload and UDP metadata into standard Proxy MessageEnvelope wire format.
-        EnvelopeHeader (18 bytes) + UdpMetadata (48 bytes) + raw payload.
+        EnvelopeHeader (22 bytes) + UdpMetadata (48 bytes) + raw payload.
         """
         src_ip_bytes = socket.inet_aton(self.src_ip)
         dst_ip_bytes = socket.inet_aton(self.dst_ip)

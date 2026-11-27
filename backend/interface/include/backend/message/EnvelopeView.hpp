@@ -25,17 +25,11 @@ public:
     /**
      * @brief Parses and validates an envelope from a raw Proxy binary envelope buffer.
      *
-     * @param buffer Non-owning view of raw bytes received from an IPC channel.
-     * @return Valid `EnvelopeView` if the frame is within `MaxEnvelopeFrameBytes` and its
-     *         declared lengths exactly match `buffer.size()`, or `std::nullopt`.
+     * @param buffer Non-owning view of raw bytes received from a channel or mapped backing.
+     * @return Valid `EnvelopeView` if the header is valid and its declared lengths
+     *         exactly match `buffer.size()`, or `std::nullopt`.
      */
     [[nodiscard]] static std::optional<EnvelopeView> from(Common::Compat::span<const std::byte> buffer) noexcept;
-
-    /**
-     * @brief Parses and validates an envelope from a large out-of-band buffer (e.g. `MappedFileFrameBacking`)
-     *        without enforcing `MaxEnvelopeFrameBytes`.
-     */
-    [[nodiscard]] static std::optional<EnvelopeView> fromUnbounded(Common::Compat::span<const std::byte> buffer) noexcept;
 
     /**
      * @brief Returns the complete wire frame (Header + Metadata + Payload).
@@ -86,10 +80,6 @@ public:
     }
 
 private:
-    [[nodiscard]] static std::optional<EnvelopeView> parse(
-        Common::Compat::span<const std::byte> buffer,
-        bool enforceMaxFrameBytes) noexcept;
-
     EnvelopeView(
         const std::byte* frameData,
         std::uint64_t timestampNs,

@@ -12,11 +12,10 @@ inline constexpr std::uint8_t MaxSupportedEnvelopeVersion = 1;
 
 [[nodiscard]] inline bool isEnvelopeSizeValid(std::size_t metadataSize, std::size_t payloadSize) noexcept
 {
-    if (metadataSize > std::numeric_limits<std::uint16_t>::max()
-        || metadataSize > MaxEnvelopeFrameBytes - sizeof(EnvelopeHeader)) {
+    if (metadataSize > std::numeric_limits<std::uint16_t>::max()) {
         return false;
     }
-    return payloadSize <= MaxEnvelopeFrameBytes - sizeof(EnvelopeHeader) - metadataSize;
+    return payloadSize <= std::numeric_limits<std::size_t>::max() - sizeof(EnvelopeHeader) - metadataSize;
 }
 
 std::size_t writeEnvelopeHeaderWithVersion(

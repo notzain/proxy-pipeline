@@ -9,7 +9,7 @@ In multi-stage distributed message pipelines, passing naked application payloads
 - **Protocol Ambiguity**: Pipelines processing multiple simultaneous protocols (e.g. FIX, ITCH/OUCH, XML) cannot inspect protocol identity without parsing each message's internal payload.
 
 ### The Solution
-The system encapsulates wire messages in a standardized, compact binary **envelope** (`EnvelopeHeader` + metadata + payload), parsed via `EnvelopeView` / `MessageView` (`Enveloped` or `Raw`) and packed via `EnvelopeEncoder`. The envelope prepends a fixed-size 18-byte header containing timestamps, protocol IDs, and an extensible metadata section (**`UdpMetadata`**) that preserves network origin across arbitrary pipeline stages. The current envelope does not contain an integrity checksum or authentication tag.
+The system encapsulates wire messages in a standardized, compact binary **envelope** (`EnvelopeHeader` + metadata + payload), parsed via `EnvelopeView` / `MessageView` (`Enveloped` or `Raw`) and packed via `EnvelopeEncoder`. The envelope prepends a fixed-size 22-byte header containing timestamps, protocol IDs, and an extensible metadata section (**`UdpMetadata`**) that preserves network origin across arbitrary pipeline stages. The current envelope does not contain an integrity checksum or authentication tag.
 
 ---
 
@@ -19,12 +19,12 @@ An encoded `MessageEnvelope` on the wire consists of three contiguous segments:
 
 ```
 +-------------------------------------------------------------------------------+
-| EnvelopeHeader (Fixed 18 bytes, Big-Endian)                                   |
+| EnvelopeHeader (Fixed 22 bytes, Big-Endian)                                   |
 |   Magic: uint16_t (0x5058 - 'PX')                                             |
 |   Version: uint8_t (Current = 1)                                              |
 |   ProtocolId: uint8_t (Common::Types::StrongType<uint8_t, ProtocolIdTag>)     |
 |   MetadataLength: uint16_t (Size of metadata section in bytes)                |
-|   PayloadLength: uint32_t (Size of payload in bytes)                          |
+|   PayloadLength: uint64_t (Size of payload in bytes)                          |
 |   TimestampNs: uint64_t (Unix epoch ingress timestamp in nanoseconds)         |
 +-------------------------------------------------------------------------------+
 | Metadata Block (Variable size, indicated by MetadataLength)                   |
@@ -95,9 +95,9 @@ sequenceDiagram
 
 ## 6. Safe Framing and Receive Limits
 
-The current wire-frame ceiling is `Backend::MaxEnvelopeFrameBytes` (65,535 bytes total, including the 18-byte `EnvelopeHeader` and metadata). A transport may impose a lower limit. This shared ceiling matches the fixed ingress scratch-slot size; it is not a configurable per-channel setting.
+The `EnvelopeHeader` wire format supports 64-bit payload lengths (`uint64_t`) and up to 65,535 bytes of metadata (`uint16_t`). `EnvelopeView::from()` / `MessageView::from()` and `EnvelopeEncoder` do not impose an artificial frame-size ceiling—size limits are enforced at the **transport and allocator boundaries** that actually own fixed buffers (for example, `UdpInputChannel` enforces `MaxDatagramBytes = 65535`, TCP framing enforces `ingress.max_frame_size`, and pool-backed channels bound reads to their `BufferPool` block size).
 
-`EnvelopeView::from()` / `MessageView::from()` accepts only complete frames whose declared header, metadata, and payload lengths exactly consume the provided byte span. Length arithmetic and wire-field conversions are checked before reading or writing a frame. Packing via `EnvelopeEncoder::packInto()` / `EnvelopeEncoder::pack()` that cannot be represented by the wire format reports failure by returning zero or `std::nullopt`.
+`EnvelopeView::from()` / `MessageView::from()` accepts only complete frames whose declared header, metadata, and payload lengths exactly consume the provided byte span. Length arithmetic and wire-field conversions are overflow-checked before reading or writing a frame. Packing via `EnvelopeEncoder::packInto()` / `EnvelopeEncoder::pack()` that cannot be represented by the wire format (such as metadata exceeding `uint16_t::max()`) reports failure by returning zero or `std::nullopt`.
 
 Datagram pollers use receive flags that expose truncation. A truncated datagram is returned as `std::errc::message_size` and is not parsed or dispatched as a complete frame. Batched pollers mark individual truncated slots and preserve that information through channel wrappers. File, in-process, simulation, and mock input paths reject oversized input rather than silently accepting a prefix.
 
@@ -108,7 +108,7 @@ For file-backed shared memory, a mapping is accepted only when its backing file 
 Wire formats and message headers adhere strictly to Semantic Versioning (`MAJOR.MINOR.PATCH`) to allow heterogeneous deployments across distributed pipelines:
 
 ### 1. Wire Framing Versioning
-- **`EnvelopeHeader::version`**: Byte 2 of the 18-byte header defines the wire framing format version (currently `1`).
+- **`EnvelopeHeader::version`**: Byte 2 of the 22-byte header defines the wire framing format version (currently `1`).
 - **Major Bumps (`X.0.0`)**: Triggered by changes to byte alignments, structural field removals/renames, or redefinition of header field units (e.g. modifying `timestampNs` domain). Handlers reading incompatible major versions discard or dead-letter frames with explicit error codes rather than parsing corrupted offsets.
 - **Minor Additions (`0.Y.0`)**: Handled via extensible metadata sections or Tag-Length-Value (TLV) extension blocks. New protocol IDs registered in `MetadataCatalog` are backward-compatible.
 

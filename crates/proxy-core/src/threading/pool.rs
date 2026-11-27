@@ -62,7 +62,7 @@ impl ThreadPoolStrategy {
         }
 
         if frame.format() == PayloadFormat::Enveloped {
-            if let Ok(view) = EnvelopeView::parse_unbounded(frame.payload()) {
+            if let Ok(view) = EnvelopeView::try_from(frame.payload()) {
                 let meta = view.metadata();
                 if !meta.is_empty() {
                     use std::hash::Hasher;

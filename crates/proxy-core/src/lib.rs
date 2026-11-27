@@ -24,7 +24,6 @@ pub use config::Config;
 pub use diagnostics::should_log_event_count;
 pub use envelope::{
     EnvelopeError, EnvelopeHeader, EnvelopeView, MessageView, PayloadFormat,
-    MAX_ENVELOPE_FRAME_BYTES,
 };
 pub use error::ProxyError;
 pub use frame::{FrameBacking, IngressFrame};

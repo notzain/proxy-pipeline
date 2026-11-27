@@ -1,6 +1,7 @@
 #include "InProcOutputChannel.hpp"
 #include "backend/message/EnvelopeHeader.hpp"
 #include "backend/message/MessageView.hpp"
+#include "common/memory/BufferPool.hpp"
 
 namespace Proxy::Backend::InProc {
 
@@ -26,7 +27,7 @@ bool InProcOutputChannel::send(const ::Backend::MessageView& message)
         return send(message.rawBuffer());
     }
     const std::size_t envelopeBytes = sizeof(::Backend::EnvelopeHeader) + message.metadata().size() + message.payload().size();
-    if (envelopeBytes <= ::Backend::MaxEnvelopeFrameBytes) {
+    if (envelopeBytes <= Common::Memory::BufferPool::DefaultBlockSize) {
         return ::Backend::IOutputChannel::send(message);
     }
     return send(message.payload());

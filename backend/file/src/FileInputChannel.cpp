@@ -43,7 +43,7 @@ namespace {
             return false;
         }
 
-        const auto maxBytes = std::min(destination.size(), ::Backend::MaxEnvelopeFrameBytes);
+        const auto maxBytes = destination.size();
         if (fileSize > static_cast<std::streamoff>(maxBytes)) {
             file.close();
             std::error_code removeError;
