@@ -607,51 +607,78 @@ impl ShmRingBuffer {
                         const STAGED_FILE_MAGIC: u32 = 0x5354_4746;
 
                         let file_path = PathBuf::from(&path_str);
-                        let file = match OpenOptions::new().read(true).write(true).open(&file_path) {
-                            Ok(f) => f,
-                            Err(e) => {
-                                let _ = std::fs::remove_file(&file_path);
-                                return Err(ChannelError::Io(e));
+                        static POOLED_MMAP_CACHE: std::sync::OnceLock<
+                            std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<MmapMut>>>,
+                        > = std::sync::OnceLock::new();
+
+                        let mmap: Arc<MmapMut> = {
+                            let cache = POOLED_MMAP_CACHE
+                                .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+                            let cached = {
+                                let guard = cache.lock().unwrap();
+                                guard
+                                    .get(&file_path)
+                                    .filter(|m| m.len() >= FILE_HDR_SIZE + file_size)
+                                    .cloned()
+                            };
+                            if let Some(m) = cached {
+                                m
+                            } else {
+                                let file = match OpenOptions::new().read(true).write(true).open(&file_path) {
+                                    Ok(f) => f,
+                                    Err(e) => {
+                                        let _ = std::fs::remove_file(&file_path);
+                                        return Err(ChannelError::Io(e));
+                                    }
+                                };
+                                let m = match unsafe { MmapOptions::new().map_mut(&file) } {
+                                    Ok(m) => m,
+                                    Err(e) => {
+                                        let _ = std::fs::remove_file(&file_path);
+                                        return Err(ChannelError::Io(e));
+                                    }
+                                };
+                                if m.len() < FILE_HDR_SIZE + file_size {
+                                    drop(m);
+                                    let _ = std::fs::remove_file(&file_path);
+                                    return Err(ChannelError::Io(std::io::Error::new(
+                                        std::io::ErrorKind::InvalidData,
+                                        "staged file size mismatch",
+                                    )));
+                                }
+                                let magic = u32::from_le_bytes(m[0..4].try_into().unwrap());
+                                let hdr_payload_size =
+                                    u64::from_le_bytes(m[8..16].try_into().unwrap()) as usize;
+                                if magic != STAGED_FILE_MAGIC || hdr_payload_size != file_size {
+                                    drop(m);
+                                    let _ = std::fs::remove_file(&file_path);
+                                    return Err(ChannelError::Io(std::io::Error::new(
+                                        std::io::ErrorKind::InvalidData,
+                                        "staged file header mismatch",
+                                    )));
+                                }
+                                let is_pooled = (u32::from_le_bytes(m[16..20].try_into().unwrap()) & 1) != 0;
+                                let arc_m = Arc::new(m);
+                                if is_pooled {
+                                    let mut guard = cache.lock().unwrap();
+                                    guard.insert(file_path.clone(), Arc::clone(&arc_m));
+                                }
+                                arc_m
                             }
                         };
-                        let mmap = match unsafe { MmapOptions::new().map_mut(&file) } {
-                            Ok(m) => m,
-                            Err(e) => {
-                                let _ = std::fs::remove_file(&file_path);
-                                return Err(ChannelError::Io(e));
-                            }
-                        };
-                        if mmap.len() < FILE_HDR_SIZE + file_size {
-                            drop(mmap);
-                            let _ = std::fs::remove_file(&file_path);
-                            return Err(ChannelError::Io(std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                "staged file size mismatch",
-                            )));
-                        }
-                        let magic = u32::from_le_bytes(mmap[0..4].try_into().unwrap());
-                        let hdr_payload_size = u64::from_le_bytes(mmap[8..16].try_into().unwrap()) as usize;
-                        if magic != STAGED_FILE_MAGIC || hdr_payload_size != file_size {
-                            drop(mmap);
-                            let _ = std::fs::remove_file(&file_path);
-                            return Err(ChannelError::Io(std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                "staged file header mismatch",
-                            )));
-                        }
 
                         struct StagedFileLease {
-                            _mmap: MmapMut,
+                            mmap: Arc<MmapMut>,
                             path: PathBuf,
                         }
                         impl Settler for StagedFileLease {
                             fn settle(&self, _outcome: Settlement) {
                                 let is_pooled = (u32::from_le_bytes(
-                                    self._mmap[16..20].try_into().unwrap(),
+                                    self.mmap[16..20].try_into().unwrap(),
                                 ) & 1)
                                     != 0;
                                 let ref_count =
-                                    unsafe { &*(self._mmap.as_ptr().add(4) as *const AtomicU32) };
+                                    unsafe { &*(self.mmap.as_ptr().add(4) as *const AtomicU32) };
                                 if ref_count.fetch_sub(1, Ordering::AcqRel) == 1 && !is_pooled {
                                     let _ = std::fs::remove_file(&self.path);
                                 }
@@ -660,7 +687,7 @@ impl ShmRingBuffer {
 
                         let ptr = unsafe { mmap.as_ptr().add(FILE_HDR_SIZE) };
                         let lease = Lease::from_settler(StagedFileLease {
-                            _mmap: mmap,
+                            mmap,
                             path: file_path,
                         });
                         unsafe {

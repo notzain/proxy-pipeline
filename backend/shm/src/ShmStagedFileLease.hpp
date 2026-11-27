@@ -1,10 +1,12 @@
 #pragma once
 
 #include "backend/memory/Settlement.hpp"
+#include "common/io/MappedFile.hpp"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 
 namespace Proxy::Backend::Shm {
@@ -36,6 +38,7 @@ struct ShmStagedFileLease {
     StagedFileHeader* header { nullptr };
     const std::byte* payloadPtr { nullptr };
     std::size_t payloadSize { 0 };
+    std::shared_ptr<Common::Io::MappedFile> cachedMapping { };
     bool settled { false };
 
     static void settle(void* raw, ::Backend::Settlement /*outcome*/) noexcept

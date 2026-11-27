@@ -6,14 +6,17 @@
 #include "backend/shm/ShmBackend.hpp"
 #include "backend/shm/ShmInputChannel.hpp"
 #include "backend/shm/ShmOutputChannel.hpp"
+#include "backend/shm/ShmRingBuffer.hpp"
 #include "common/io/MappedFile.hpp"
 #include "common/memory/ByteView.hpp"
 #include "core/config/Configuration.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
+#include <csignal>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <sys/resource.h>
 #include <vector>
 
 TEST_CASE("IngressFrame MappedFileFrameBacking exposes file contents and settles Lease", "[mapped-file][ingress-frame]")
@@ -113,7 +116,7 @@ TEST_CASE("SHM transparently stages >64KB XML payloads into MappedFileFrameBacki
         REQUIRE(rawInChan->receiveFrame(rawFrame, std::chrono::milliseconds(50)).isOk());
         auto rawMsg = rawFrame.resolveMessageView();
         REQUIRE(rawMsg.has_value());
-        REQUIRE(rawFrame.backing().is<Backend::MappedFileFrameBacking>());
+        REQUIRE((rawFrame.backing().is<Backend::MappedFileFrameBacking>() || rawFrame.backing().is<Backend::LeasedFrameBacking>()));
         CHECK(rawMsg->payload().size() == validLargeXml.size());
 
         const std::array<std::size_t, 1> validIdx = { 0 };
@@ -127,7 +130,7 @@ TEST_CASE("SHM transparently stages >64KB XML payloads into MappedFileFrameBacki
         REQUIRE(inVerified->receiveFrame(verifiedFrame, std::chrono::milliseconds(50)).isOk());
         auto verifiedMsg = verifiedFrame.resolveMessageView();
         REQUIRE(verifiedMsg.has_value());
-        REQUIRE(verifiedFrame.backing().is<Backend::MappedFileFrameBacking>());
+        REQUIRE((verifiedFrame.backing().is<Backend::MappedFileFrameBacking>() || verifiedFrame.backing().is<Backend::LeasedFrameBacking>()));
         CHECK(verifiedMsg->payload().size() == validLargeXml.size());
         verifiedFrame.ack();
 
@@ -415,7 +418,7 @@ TEST_CASE("Multi-hop SHM forwarding reuses refcounted staged file without re-sta
         REQUIRE(in1.receiveFrame(hop1Frame, std::chrono::milliseconds(50)).isOk());
         auto hop1Msg = hop1Frame.resolveMessageView();
         REQUIRE(hop1Msg.has_value());
-        REQUIRE(hop1Frame.backing().is<Backend::MappedFileFrameBacking>());
+        REQUIRE((hop1Frame.backing().is<Backend::MappedFileFrameBacking>() || hop1Frame.backing().is<Backend::LeasedFrameBacking>()));
 
         // Forward hop1Msg to out2 -> must reuse the exact same staged file (no new file created)
         REQUIRE(out2.sendWithStatus(*hop1Msg) == ::Backend::ChannelSendStatus::Success);
@@ -429,7 +432,7 @@ TEST_CASE("Multi-hop SHM forwarding reuses refcounted staged file without re-sta
         REQUIRE(in2.receiveFrame(hop2Frame, std::chrono::milliseconds(50)).isOk());
         auto hop2Msg = hop2Frame.resolveMessageView();
         REQUIRE(hop2Msg.has_value());
-        REQUIRE(hop2Frame.backing().is<Backend::MappedFileFrameBacking>());
+        REQUIRE((hop2Frame.backing().is<Backend::MappedFileFrameBacking>() || hop2Frame.backing().is<Backend::LeasedFrameBacking>()));
         CHECK(hop2Msg->payload().size() == payload.size());
         CHECK(std::memcmp(hop2Msg->payload().data(), payload.data(), payload.size()) == 0);
 
@@ -446,4 +449,45 @@ TEST_CASE("Multi-hop SHM forwarding reuses refcounted staged file without re-sta
 
     std::filesystem::remove(shm1);
     std::filesystem::remove(shm2);
+}
+
+TEST_CASE("StagedFilePool handles growSlot failure without null dereference", "[mapped-file][shm][grow-fail]")
+{
+    const std::string shmPath = "/tmp/test_pool_grow_fail.dat";
+    std::filesystem::remove(shmPath);
+
+    {
+        Proxy::Backend::Shm::ShmRingBuffer ring(shmPath, 8);
+        REQUIRE(ring.isValid());
+
+        // 1. Warm pool slot 0 at 256 KB
+        const std::string smallPayload(256 * 1024, 'A');
+        REQUIRE(ring.push(Common::Memory::ByteView(smallPayload), nullptr, Backend::PayloadFormat::Raw));
+        Backend::IngressFrame f1;
+        REQUIRE(ring.popFrame(f1) == smallPayload.size());
+        f1.ack();
+
+        // 2. Lower RLIMIT_FSIZE so growSlot's ftruncate(3 MB) fails even if slot was pre-grown to 1 MB
+        struct rlimit prevLimit { };
+        REQUIRE(::getrlimit(RLIMIT_FSIZE, &prevLimit) == 0);
+        auto prevSig = std::signal(SIGXFSZ, SIG_IGN);
+
+        struct rlimit tightLimit = prevLimit;
+        tightLimit.rlim_cur = 1500 * 1024;
+        REQUIRE(::setrlimit(RLIMIT_FSIZE, &tightLimit) == 0);
+
+        const std::string largePayload(3 * 1024 * 1024, 'B');
+        CHECK_FALSE(ring.push(Common::Memory::ByteView(largePayload), nullptr, Backend::PayloadFormat::Raw));
+
+        REQUIRE(::setrlimit(RLIMIT_FSIZE, &prevLimit) == 0);
+        std::signal(SIGXFSZ, prevSig);
+
+        // 3. Subsequent send still works cleanly
+        REQUIRE(ring.push(Common::Memory::ByteView(smallPayload), nullptr, Backend::PayloadFormat::Raw));
+        Backend::IngressFrame f2;
+        REQUIRE(ring.popFrame(f2) == smallPayload.size());
+        f2.ack();
+    }
+
+    std::filesystem::remove(shmPath);
 }

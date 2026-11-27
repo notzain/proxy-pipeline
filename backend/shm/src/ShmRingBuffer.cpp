@@ -7,11 +7,13 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
 #include <fmt/core.h>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <sys/file.h>
@@ -19,6 +21,7 @@
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <unistd.h>
+#include <unordered_map>
 
 namespace Proxy::Backend::Shm {
 
@@ -183,7 +186,6 @@ namespace {
                     }
                     const std::size_t neededTotal = sizeof(StagedFileHeader) + data.size();
                     if (neededTotal > slot.mappedSize && !growSlot(slot, neededTotal)) {
-                        slot.header()->refCount.store(0, std::memory_order_release);
                         return false;
                     }
                 }
@@ -201,6 +203,23 @@ namespace {
         }
 
     private:
+        static bool mapPoolSlot(PooledStageSlot& slot, std::size_t totalSize)
+        {
+            if (::ftruncate(slot.fd.get(), static_cast<off_t>(totalSize)) != 0) {
+                return false;
+            }
+            void* mapped = ::mmap(nullptr, totalSize, PROT_READ | PROT_WRITE, MAP_SHARED, slot.fd.get(), 0);
+            if (mapped == MAP_FAILED) {
+                return false;
+            }
+            auto* hdr = new (mapped) StagedFileHeader { };
+            hdr->flags = StagedFileHeader::FlagPooled;
+            hdr->refCount.store(1, std::memory_order_release);
+            slot.mapped = mapped;
+            slot.mappedSize = totalSize;
+            return true;
+        }
+
         static bool initSlot(
             const std::filesystem::path& dir,
             std::size_t idx,
@@ -222,28 +241,16 @@ namespace {
                 return false;
             }
 
-            const std::size_t totalSize = sizeof(StagedFileHeader) + std::max(payloadBytes, InitialPoolPayloadBytes);
-            if (::ftruncate(fd.get(), static_cast<off_t>(totalSize)) != 0) {
-                std::error_code ec;
-                std::filesystem::remove(filePath, ec);
-                return false;
-            }
-
-            void* mapped = ::mmap(nullptr, totalSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd.get(), 0);
-            if (mapped == MAP_FAILED) {
-                std::error_code ec;
-                std::filesystem::remove(filePath, ec);
-                return false;
-            }
-
-            auto* hdr = new (mapped) StagedFileHeader { };
-            hdr->flags = StagedFileHeader::FlagPooled;
-            hdr->refCount.store(1, std::memory_order_release);
-
             slot.path = pathStr;
             slot.fd = std::move(fd);
-            slot.mapped = mapped;
-            slot.mappedSize = totalSize;
+            const std::size_t totalSize = sizeof(StagedFileHeader) + std::max(payloadBytes, InitialPoolPayloadBytes);
+            if (!mapPoolSlot(slot, totalSize)) {
+                slot.fd.reset();
+                slot.path.clear();
+                std::error_code ec;
+                std::filesystem::remove(filePath, ec);
+                return false;
+            }
             return true;
         }
 
@@ -253,18 +260,13 @@ namespace {
             slot.mapped = nullptr;
             slot.mappedSize = 0;
 
-            if (::ftruncate(slot.fd.get(), static_cast<off_t>(newTotalSize)) != 0) {
+            if (!mapPoolSlot(slot, newTotalSize)) {
+                slot.fd.reset();
+                std::error_code ec;
+                std::filesystem::remove(slot.path, ec);
+                slot.path.clear();
                 return false;
             }
-            void* mapped = ::mmap(nullptr, newTotalSize, PROT_READ | PROT_WRITE, MAP_SHARED, slot.fd.get(), 0);
-            if (mapped == MAP_FAILED) {
-                return false;
-            }
-            auto* hdr = new (mapped) StagedFileHeader { };
-            hdr->flags = StagedFileHeader::FlagPooled;
-            hdr->refCount.store(1, std::memory_order_release);
-            slot.mapped = mapped;
-            slot.mappedSize = newTotalSize;
             return true;
         }
 
@@ -289,6 +291,20 @@ namespace {
             auto d = defaultStagingDir();
             std::error_code ec;
             std::filesystem::create_directories(d, ec);
+            const auto now = std::filesystem::file_time_type::clock::now();
+            for (const auto& entry : std::filesystem::directory_iterator(d, ec)) {
+                if (ec || !entry.is_regular_file(ec)) {
+                    continue;
+                }
+                const auto name = entry.path().filename().string();
+                if (name.rfind("shm_pool_", 0) != 0 && name.rfind("shm_stage_", 0) != 0) {
+                    continue;
+                }
+                const auto mtime = entry.last_write_time(ec);
+                if (!ec && (now - mtime) > std::chrono::minutes(5)) {
+                    std::filesystem::remove(entry.path(), ec);
+                }
+            }
             return d;
         }();
 
@@ -333,19 +349,44 @@ namespace {
         std::string stagedPath,
         StagedFileHeader* header,
         const std::byte* payloadPtr,
-        std::size_t payloadSize) noexcept
+        std::size_t payloadSize,
+        std::shared_ptr<Common::Io::MappedFile> cachedMapping = { }) noexcept
     {
         auto* ctx = new (std::nothrow) ShmStagedFileLease {
             std::move(stagedPath),
             header,
             payloadPtr,
             payloadSize,
+            std::move(cachedMapping),
             false
         };
         if (!ctx) {
             return { };
         }
         return ::Backend::Lease(ctx, &ShmStagedFileLease::settle, &ShmStagedFileLease::destroy);
+    }
+
+    std::shared_ptr<Common::Io::MappedFile> acquireCachedPooledMmap(
+        const std::string& path,
+        std::size_t minPayloadBytes)
+    {
+        static std::mutex cacheMutex;
+        static std::unordered_map<std::string, std::shared_ptr<Common::Io::MappedFile>> cache;
+
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        auto it = cache.find(path);
+        if (it != cache.end() && it->second->size() >= minPayloadBytes) {
+            return it->second;
+        }
+
+        auto mapped = Common::Io::MappedFile::openShared(path, sizeof(StagedFileHeader));
+        if (!mapped || mapped->size() < minPayloadBytes) {
+            return { };
+        }
+
+        auto entry = std::make_shared<Common::Io::MappedFile>(std::move(*mapped));
+        cache[path] = entry;
+        return entry;
     }
 
 } // namespace
@@ -949,10 +990,31 @@ std::size_t ShmRingBuffer::popFrame(::Backend::IngressFrame& frame, bool* wasFul
             hdr.pathLength);
         releaseSlot(*shmSlot, pos + m_capacity, slotWasFull);
 
+        const std::size_t payloadSize = static_cast<std::size_t>(hdr.fileSize);
+        const auto format = static_cast<::Backend::PayloadFormat>(hdr.format);
+
+        // Fast path for pooled staged files: reuse process-local cached MAP_SHARED mapping
+        if (stagedPath.find("shm_pool_") != std::string::npos) {
+            if (auto cached = acquireCachedPooledMmap(stagedPath, payloadSize)) {
+                auto* fileHdr = reinterpret_cast<StagedFileHeader*>(cached->rawBase());
+                if (fileHdr && fileHdr->magic == StagedFileHeader::Magic && fileHdr->payloadSize == hdr.fileSize) {
+                    const std::byte* payloadPtr = cached->span().data();
+                    auto lease = makeStagedFileLease(
+                        std::move(stagedPath),
+                        fileHdr,
+                        payloadPtr,
+                        payloadSize,
+                        cached);
+                    frame.assign(Common::Compat::span<const std::byte>(payloadPtr, payloadSize), std::move(lease), format);
+                    return payloadSize;
+                }
+            }
+        }
+
         auto mapped = Common::Io::MappedFile::openShared(
             stagedPath,
             sizeof(StagedFileHeader),
-            static_cast<std::size_t>(hdr.fileSize));
+            payloadSize);
         if (!mapped) {
             std::error_code ec;
             std::filesystem::remove(stagedPath, ec);
@@ -968,9 +1030,9 @@ std::size_t ShmRingBuffer::popFrame(::Backend::IngressFrame& frame, bool* wasFul
         const std::byte* payloadPtr = mapped->span().data();
         frame.assign(
             std::move(*mapped),
-            makeStagedFileLease(std::move(stagedPath), fileHdr, payloadPtr, static_cast<std::size_t>(hdr.fileSize)),
-            static_cast<::Backend::PayloadFormat>(hdr.format));
-        return static_cast<std::size_t>(hdr.fileSize);
+            makeStagedFileLease(std::move(stagedPath), fileHdr, payloadPtr, payloadSize),
+            format);
+        return payloadSize;
     }
     default:
         releaseSlot(*shmSlot, pos + m_capacity, slotWasFull);
