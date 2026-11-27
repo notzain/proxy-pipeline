@@ -17,8 +17,11 @@ public:
 
     using ::Backend::IOutputChannel::send;
     using ::Backend::IOutputChannel::sendBatch;
+    using ::Backend::IOutputChannel::sendWithStatus;
 
     bool send(Common::Compat::span<const std::byte> message) override;
+    bool send(const ::Backend::MessageView& message) override;
+    ::Backend::ChannelSendStatus sendWithStatus(const ::Backend::MessageView& message) override;
     std::size_t sendBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages) override;
 
 private:

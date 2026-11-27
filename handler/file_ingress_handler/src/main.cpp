@@ -1,0 +1,34 @@
+#include "FileIngressHandler.hpp"
+#include "backend/IBackend.hpp"
+#include "core/config/Configuration.hpp"
+#include "core/handler/HandlerRunner.hpp"
+#include "log/Log.hpp"
+#include <filesystem>
+#include <memory>
+
+int main(int argc, char* argv[])
+{
+    std::filesystem::path configPath = "proxy.conf";
+    if (argc > 1) {
+        configPath = argv[1];
+    }
+
+    auto configOpt = Core::Config::Configuration::fromJsonFile(configPath);
+    if (!configOpt) {
+        PROXY_LOG_CRITICAL("Failed to load configuration file '{}'", configPath.string());
+        return 1;
+    }
+    auto config = std::move(*configOpt);
+
+    std::unique_ptr<::Backend::IBackend> backend = ::Backend::createBackend();
+    backend->configure(config);
+
+    Proxy::Handler::FileIngressHandler handler(*backend);
+    Core::Handler::HandlerRunner runner(handler);
+    if (!runner.configure(config)) {
+        return 1;
+    }
+
+    runner.start();
+    return 0;
+}

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "name": "file_ingress_handler",
+  "displayName": "File Ingress",
+  "role": "external_ingress",
+  "protocol": "none",
+  "category": "Ingress",
+  "description": "Watches an input directory, memory-maps incoming files, and emits them as MessageView payloads.",
+  "ports": {
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "output_channel",
+        "label": "Output Channel",
+        "cardinality": "single",
+        "default": "files_raw",
+        "description": "Destination channel receiving file payloads."
+      }
+    ]
+  },
+  "parameters": {
+    "file.watch_dir": {
+      "type": "string",
+      "label": "Watch Directory",
+      "required": true,
+      "description": "Directory polled for incoming files."
+    },
+    "file.delete_source": {
+      "type": "boolean",
+      "label": "Delete Source After Forwarding",
+      "default": true,
+      "description": "Whether to remove the original file from watch_dir once forwarded."
+    },
+    "file.poll_interval_ms": {
+      "type": "integer",
+      "label": "Poll Interval (ms)",
+      "default": 50,
+      "min": 1,
+      "max": 60000,
+      "description": "Interval between directory scans in milliseconds."
+    }
+  }
+}

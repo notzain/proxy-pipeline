@@ -32,6 +32,7 @@ namespace Proxy::Backend::Shm {
 struct alignas(64) ShmSlot {
     static constexpr uint32_t FlagInline = 0; ///< Payload bytes are stored inline in `payload[0..length)`.
     static constexpr uint32_t FlagIndirect = 1; ///< Payload resides in `ShmSlabAllocator`; `payload[0..4)` holds `uint32_t slabIndex`.
+    static constexpr uint32_t FlagStagedFile = 2; ///< Oversized payload resides in a staged file; `payload` holds `StagedSlotHeader` + path.
 
     alignas(64) std::atomic<uint64_t> sequence { 0 };
     uint32_t length { 0 };
@@ -116,11 +117,28 @@ public:
     /**
      * @brief Writes a message into the next available ring buffer slot without holding locks.
      *
+     * Messages exceeding `maxMessageBytes()` are transparently staged to a temporary file
+     * and referenced via `ShmSlot::FlagStagedFile`.
+     *
      * @param message Raw payload span to write.
      * @param wasEmpty Optional out-parameter set to true if the ring buffer was empty prior to this push.
-     * @return true if written successfully; false if queue is full or message is oversized.
+     * @param format Payload format (`Enveloped` or `Raw`) preserved when popping into `IngressFrame`.
+     * @return true if written successfully; false if queue is full or staging fails.
      */
-    bool push(Common::Compat::span<const std::byte> message, bool* wasEmpty = nullptr);
+    bool push(
+        Common::Compat::span<const std::byte> message,
+        bool* wasEmpty = nullptr,
+        ::Backend::PayloadFormat format = ::Backend::PayloadFormat::Enveloped,
+        std::uint64_t timestampNs = 0);
+
+    /**
+     * @brief Pushes a `FlagStagedFile` slot referencing an existing staged file (zero copy / zero file write).
+     */
+    bool pushStagedRef(
+        std::string_view stagedPath,
+        std::size_t payloadSize,
+        bool* wasEmpty = nullptr,
+        ::Backend::PayloadFormat format = ::Backend::PayloadFormat::Raw);
 
     /**
      * @brief Lock-free transmission writing a batch of messages into reserved ring slots.
@@ -130,15 +148,6 @@ public:
      * @return Number of messages successfully written.
      */
     std::size_t pushBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages, bool* wasEmpty = nullptr);
-
-    /**
-     * @brief Reads the next available message from the ring buffer into the destination buffer.
-     *
-     * @param destination Target buffer receiving the message bytes.
-     * @param wasFull Optional out-parameter set to true if the ring buffer was completely full prior to this pop.
-     * @return Number of bytes copied, or 0 if queue is empty.
-     */
-    std::size_t popInto(Common::Compat::span<std::byte> destination, bool* wasFull = nullptr);
 
     /**
      * @brief Vectorized zero-copy reception draining up to frames.size() messages from the ring buffer.

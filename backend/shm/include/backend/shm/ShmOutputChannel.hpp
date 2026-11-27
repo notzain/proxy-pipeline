@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/channel/IOutputChannel.hpp"
+#include "backend/message/PayloadFormat.hpp"
 #include "common/net/FlowController.hpp"
 #include <atomic>
 #include <cstdint>
@@ -32,6 +33,8 @@ public:
 
     bool send(Common::Compat::span<const std::byte> message) override;
     ::Backend::ChannelSendStatus sendWithStatus(Common::Compat::span<const std::byte> message) override;
+    ::Backend::ChannelSendStatus sendWithStatus(const ::Backend::MessageView& message) override;
+    bool send(const ::Backend::MessageView& message) override;
     std::size_t sendBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages) override;
 
     /**
@@ -40,6 +43,16 @@ public:
     [[nodiscard]] bool isValid() const noexcept;
 
 private:
+    ::Backend::ChannelSendStatus sendSpanWithStatus(
+        Common::Compat::span<const std::byte> message,
+        ::Backend::PayloadFormat format,
+        std::uint64_t timestampNs = 0);
+
+    ::Backend::ChannelSendStatus sendStagedRefWithStatus(
+        std::string_view stagedPath,
+        std::size_t payloadSize,
+        ::Backend::PayloadFormat format);
+
     std::string m_destPath;
     std::unique_ptr<ShmRingBuffer> m_ring;
     std::unique_ptr<Common::Net::FlowController> m_flowController;

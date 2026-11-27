@@ -244,14 +244,27 @@ impl<'a> AsRef<[u8]> for EnvelopeView<'a> {
 pub enum MessageView<'a> {
     Enveloped(EnvelopeView<'a>),
     Raw(&'a [u8]),
+    RawTimed(&'a [u8], u64),
 }
 
 impl<'a> MessageView<'a> {
     /// Parses a wire frame according to `format`.
     #[inline]
     pub fn parse(buf: &'a [u8], format: PayloadFormat) -> Result<Self, EnvelopeError> {
+        Self::parse_with_timestamp(buf, format, 0)
+    }
+
+    /// Parses a wire frame according to `format`, attaching `timestamp_ns` when
+    /// the frame is raw (e.g. a staged SHM file whose header carries the producer timestamp).
+    #[inline]
+    pub fn parse_with_timestamp(
+        buf: &'a [u8],
+        format: PayloadFormat,
+        timestamp_ns: u64,
+    ) -> Result<Self, EnvelopeError> {
         match format {
             PayloadFormat::Enveloped => EnvelopeView::try_from(buf).map(Self::Enveloped),
+            PayloadFormat::Raw if timestamp_ns != 0 => Ok(Self::RawTimed(buf, timestamp_ns)),
             PayloadFormat::Raw => Ok(Self::Raw(buf)),
         }
     }
@@ -260,7 +273,7 @@ impl<'a> MessageView<'a> {
     pub fn payload(&self) -> &'a [u8] {
         match self {
             Self::Enveloped(v) => v.payload(),
-            Self::Raw(bytes) => bytes,
+            Self::Raw(bytes) | Self::RawTimed(bytes, _) => bytes,
         }
     }
 
@@ -269,7 +282,7 @@ impl<'a> MessageView<'a> {
     pub fn frame(&self) -> &'a [u8] {
         match self {
             Self::Enveloped(v) => v.frame(),
-            Self::Raw(bytes) => bytes,
+            Self::Raw(bytes) | Self::RawTimed(bytes, _) => bytes,
         }
     }
 
@@ -277,7 +290,7 @@ impl<'a> MessageView<'a> {
     pub fn metadata(&self) -> &'a [u8] {
         match self {
             Self::Enveloped(v) => v.metadata(),
-            Self::Raw(_) => &[],
+            Self::Raw(_) | Self::RawTimed(_, _) => &[],
         }
     }
 
@@ -285,7 +298,7 @@ impl<'a> MessageView<'a> {
     pub fn protocol(&self) -> u8 {
         match self {
             Self::Enveloped(v) => v.protocol(),
-            Self::Raw(_) => 0,
+            Self::Raw(_) | Self::RawTimed(_, _) => 0,
         }
     }
 
@@ -294,6 +307,7 @@ impl<'a> MessageView<'a> {
         match self {
             Self::Enveloped(v) => v.timestamp_ns(),
             Self::Raw(_) => 0,
+            Self::RawTimed(_, ts) => *ts,
         }
     }
 
@@ -306,7 +320,7 @@ impl<'a> MessageView<'a> {
     pub fn as_envelope(&self) -> Option<&EnvelopeView<'a>> {
         match self {
             Self::Enveloped(v) => Some(v),
-            Self::Raw(_) => None,
+            Self::Raw(_) | Self::RawTimed(_, _) => None,
         }
     }
 

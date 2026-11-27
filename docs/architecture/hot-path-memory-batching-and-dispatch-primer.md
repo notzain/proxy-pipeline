@@ -44,12 +44,13 @@ That creates a lifetime problem: **who owns the memory while the `MessageView` i
 `Backend::IngressFrame` (`backend/interface/include/backend/message/IngressFrame.hpp`) is the **64-byte (`alignas(64)`) move-only descriptor** that travels alongside or wraps the bytes from the moment a transport receives them until the handler finishes processing them.
 
 - **Why `alignas(64)`?** Modern CPUs load memory in 64-byte cache lines. Aligning `IngressFrame` to 64 bytes prevents *false sharing* when two CPU cores touch adjacent slots in an array or ring buffer.
-- **Why `FrameBacking` (two different ownership models)?** Different transports get their memory in fundamentally different ways:
+- **Why `FrameBacking` (three ownership models)?** Different transports get their memory in fundamentally different ways:
 
 | Backing Type | Used By | How Memory Is Obtained | What Happens on `settle()` / Destruction |
 | :--- | :--- | :--- | :--- |
 | **`PooledFrameBacking`** | `socket`, `uds`, `file`, `tcp` | Transport asks `StagedPoolWindow` / `BufferPool` for a pre-allocated block, then tells the OS kernel to write incoming bytes into it. | Returns `blockIndex` directly back to `Common::Memory::BufferPool` (no `Lease` indirection). |
-| **`LeasedFrameBacking`** | `shm`, `vendor` | Transport *already* owns the memory (e.g., an `ShmSlot` in shared memory or a Vendor SDK ring buffer). No copy is made into a `BufferPool`. | Invokes the `Lease` callback (`SettlerFn` + optional `DeleterFn`) to tell the transport the slot can now be freed/reused. |
+| **`LeasedFrameBacking`** | `shm`, `vendor`, `tcp` (> 64 KB) | Transport *already* owns the memory (e.g., an `ShmSlot`, a cached `shm_pool_*` mapping, a Vendor SDK buffer, or a moved oversized `std::vector`). No copy is made into a `BufferPool`. | Invokes the `Lease` callback (`SettlerFn` + optional `DeleterFn`) to release the slot/refcount/buffer. |
+| **`MappedFileFrameBacking`** | `shm` (one-off `FlagStagedFile`), `file_ingress_handler` | Transport maps an out-of-band file via `Common::Io::MappedFile` (`mmap`) when payloads exceed `BufferPool` / `ShmSlabAllocator` limits. | Invokes optional `Lease` (e.g., decrementing `StagedFileHeader::refCount` and unlinking if 0) and unmaps `MappedFile`. |
 
 ### Why `StagedPoolWindow` Exists
 Suppose a poller calls `receiveBatch()` asking for up to 32 packets, and **0 packets arrive** (timeout) or only **2 packets arrive**.

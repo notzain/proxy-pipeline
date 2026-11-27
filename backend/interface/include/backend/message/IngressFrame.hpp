@@ -5,11 +5,13 @@
 #include "backend/message/MessageView.hpp"
 #include "backend/message/PayloadFormat.hpp"
 #include "common/compat/Span.hpp"
+#include "common/io/MappedFile.hpp"
 #include "common/types/Variant.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <variant>
+#include <vector>
 
 namespace Common::Memory {
 class BufferPool;
@@ -55,9 +57,20 @@ struct LeasedFrameBacking {
 };
 
 /**
+ * @brief Backing for an out-of-band memory-mapped file.
+ *
+ * Exposes the mapped file contents directly via `payload()` and optionally attaches
+ * a `Lease` for transport-managed settlement/cleanup (e.g. unlinking a staged file).
+ */
+struct MappedFileFrameBacking {
+    Common::Io::MappedFile file;
+    Lease lease { };
+};
+
+/**
  * @brief Tagged ownership backing for an `IngressFrame`.
  */
-using FrameBacking = Common::Types::Variant<std::monostate, PooledFrameBacking, LeasedFrameBacking>;
+using FrameBacking = Common::Types::Variant<std::monostate, PooledFrameBacking, LeasedFrameBacking, MappedFileFrameBacking>;
 
 /**
  * @brief Cache-line-aligned (64-byte) zero-copy ingress message descriptor.
@@ -99,6 +112,22 @@ public:
         Common::Compat::span<const std::byte> bytes,
         Common::Memory::BufferPool& pool,
         std::uint32_t blockIndex,
+        PayloadFormat format = PayloadFormat::Enveloped) noexcept;
+
+    /**
+     * @brief Populates the frame with an out-of-band `MappedFile`, optional `Lease`, and payload format.
+     */
+    void assign(
+        Common::Io::MappedFile file,
+        Lease owner = { },
+        PayloadFormat format = PayloadFormat::Enveloped) noexcept;
+
+    /**
+     * @brief Populates the frame by taking heap ownership of @p payload via a `Lease`.
+     * @return true on success, false if allocation fails.
+     */
+    bool assignOwned(
+        std::vector<std::byte>&& payload,
         PayloadFormat format = PayloadFormat::Enveloped) noexcept;
 
     /**

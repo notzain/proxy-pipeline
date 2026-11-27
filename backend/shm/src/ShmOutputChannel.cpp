@@ -1,4 +1,7 @@
 #include "backend/shm/ShmOutputChannel.hpp"
+#include "ShmStagedFileLease.hpp"
+#include "backend/message/EnvelopeHeader.hpp"
+#include "backend/message/MessageView.hpp"
 #include "backend/shm/ShmRingBuffer.hpp"
 #include "common/diagnostics/RateLimitedLogging.hpp"
 #include "log/Log.hpp"
@@ -40,28 +43,34 @@ bool ShmOutputChannel::isValid() const noexcept
     return m_ring && m_ring->isValid();
 }
 
-::Backend::ChannelSendStatus ShmOutputChannel::sendWithStatus(Common::Compat::span<const std::byte> message)
+template <typename PushFn>
+::Backend::ChannelSendStatus pushWithBackpressure(
+    ShmRingBuffer& ring,
+    Common::Net::FlowController* flowController,
+    std::string_view channelName,
+    std::atomic<std::uint64_t>& timeoutCount,
+    const std::function<void(bool)>& notifyFn,
+    PushFn&& pushFn)
 {
-    if (!isValid() || message.size() > m_ring->maxMessageBytes()) {
-        return ::Backend::ChannelSendStatus::FatalError;
-    }
-
-    bool wasEmpty = false;
-    if (m_ring->push(message, &wasEmpty)) {
+    auto finish = [&](bool wasEmpty) -> ::Backend::ChannelSendStatus {
         if (wasEmpty) {
-            ShmSignaler::notifyOne(m_ring->notEmptySync());
+            ShmSignaler::notifyOne(ring.notEmptySync());
         }
-        if (m_flowController) {
-            bool throttled = m_flowController->update(m_ring->size());
-            notifyBackpressure(throttled);
+        if (flowController) {
+            bool throttled = flowController->update(ring.size());
+            notifyFn(throttled);
             if (throttled) {
                 return ::Backend::ChannelSendStatus::HighWatermarkReached;
             }
         }
         return ::Backend::ChannelSendStatus::Success;
+    };
+
+    bool wasEmpty = false;
+    if (pushFn(&wasEmpty)) {
+        return finish(wasEmpty);
     }
 
-    // Adaptive backpressure retry loop
     auto start = std::chrono::steady_clock::now();
     constexpr auto timeout = std::chrono::seconds(2);
 
@@ -71,30 +80,97 @@ bool ShmOutputChannel::isValid() const noexcept
         } else if (retry < 256) {
             std::this_thread::yield();
         } else {
-            ShmSignaler::wait(m_ring->notFullSync(), std::chrono::milliseconds(2));
+            ShmSignaler::wait(ring.notFullSync(), std::chrono::milliseconds(2));
         }
 
-        if (m_ring->push(message, &wasEmpty)) {
-            if (wasEmpty) {
-                ShmSignaler::notifyOne(m_ring->notEmptySync());
-            }
-            if (m_flowController) {
-                bool throttled = m_flowController->update(m_ring->size());
-                notifyBackpressure(throttled);
-                if (throttled) {
-                    return ::Backend::ChannelSendStatus::HighWatermarkReached;
-                }
-            }
-            return ::Backend::ChannelSendStatus::Success;
+        if (pushFn(&wasEmpty)) {
+            return finish(wasEmpty);
         }
     }
 
-    const auto count = m_backpressureTimeoutCount.fetch_add(1, std::memory_order_relaxed) + 1;
+    const auto count = timeoutCount.fetch_add(1, std::memory_order_relaxed) + 1;
     if (Common::Diagnostics::shouldLogEventCount(count)) {
         PROXY_LOG_WARN("Backpressure timeout on channel '{channel}'",
-            name(), count);
+            channelName, count);
     }
     return ::Backend::ChannelSendStatus::QueueFull;
+}
+
+::Backend::ChannelSendStatus ShmOutputChannel::sendSpanWithStatus(
+    Common::Compat::span<const std::byte> message,
+    ::Backend::PayloadFormat format,
+    std::uint64_t timestampNs)
+{
+    if (!isValid()) {
+        return ::Backend::ChannelSendStatus::FatalError;
+    }
+
+    return pushWithBackpressure(
+        *m_ring,
+        m_flowController.get(),
+        name(),
+        m_backpressureTimeoutCount,
+        [this](bool throttled) { notifyBackpressure(throttled); },
+        [&](bool* wasEmpty) { return m_ring->push(message, wasEmpty, format, timestampNs); });
+}
+
+::Backend::ChannelSendStatus ShmOutputChannel::sendStagedRefWithStatus(
+    std::string_view stagedPath,
+    std::size_t payloadSize,
+    ::Backend::PayloadFormat format)
+{
+    if (!isValid()) {
+        return ::Backend::ChannelSendStatus::FatalError;
+    }
+
+    return pushWithBackpressure(
+        *m_ring,
+        m_flowController.get(),
+        name(),
+        m_backpressureTimeoutCount,
+        [this](bool throttled) { notifyBackpressure(throttled); },
+        [&](bool* wasEmpty) { return m_ring->pushStagedRef(stagedPath, payloadSize, wasEmpty, format); });
+}
+
+::Backend::ChannelSendStatus ShmOutputChannel::sendWithStatus(Common::Compat::span<const std::byte> message)
+{
+    return sendSpanWithStatus(message, ::Backend::PayloadFormat::Enveloped);
+}
+
+::Backend::ChannelSendStatus ShmOutputChannel::sendWithStatus(const ::Backend::MessageView& message)
+{
+    if (auto lease = message.token(); lease && lease->settler() == &ShmStagedFileLease::settle) {
+        auto* ctx = static_cast<ShmStagedFileLease*>(lease->context());
+        if (ctx && ctx->header != nullptr
+            && message.payload().data() == ctx->payloadPtr
+            && message.payload().size() == ctx->payloadSize) {
+            ctx->header->refCount.fetch_add(1, std::memory_order_acq_rel);
+            const auto status = sendStagedRefWithStatus(ctx->path, ctx->payloadSize, ::Backend::PayloadFormat::Raw);
+            if (!::Backend::isAccepted(status)) {
+                if (ctx->header->refCount.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                    std::error_code ec;
+                    std::filesystem::remove(ctx->path, ec);
+                }
+            }
+            return status;
+        }
+    }
+
+    if (message.isEnveloped()) {
+        return sendWithStatus(message.rawBuffer());
+    }
+
+    const std::size_t envelopeBytes = sizeof(::Backend::EnvelopeHeader) + message.metadata().size() + message.payload().size();
+    if (envelopeBytes <= ::Backend::MaxEnvelopeFrameBytes) {
+        return ::Backend::IOutputChannel::sendWithStatus(message);
+    }
+
+    return sendSpanWithStatus(message.payload(), ::Backend::PayloadFormat::Raw, message.timestampNs());
+}
+
+bool ShmOutputChannel::send(const ::Backend::MessageView& message)
+{
+    return ::Backend::isAccepted(sendWithStatus(message));
 }
 
 bool ShmOutputChannel::send(Common::Compat::span<const std::byte> message)

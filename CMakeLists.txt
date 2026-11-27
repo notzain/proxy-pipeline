@@ -83,6 +83,8 @@ add_subdirectory(handler/tcp_egress_handler)
 add_subdirectory(handler/route_handler)
 add_subdirectory(handler/scatter_handler)
 add_subdirectory(handler/gather_handler)
+add_subdirectory(handler/file_ingress_handler)
+add_subdirectory(handler/file_egress_handler)
 
 # Tests and Benchmarks
 enable_testing()

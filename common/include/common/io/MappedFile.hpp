@@ -32,6 +32,26 @@ public:
     [[nodiscard]] static std::optional<MappedFile> open(const std::string& path) noexcept;
 
     /**
+     * @brief Maps @p path read/write with `MAP_SHARED`, exposing bytes starting at @p payloadOffset.
+     *
+     * @return The mapping, or std::nullopt if the file cannot be opened, is smaller than
+     *         @p payloadOffset, or mapping fails.
+     */
+    [[nodiscard]] static std::optional<MappedFile> openShared(
+        const std::string& path,
+        std::size_t payloadOffset = 0,
+        std::optional<std::size_t> expectedPayloadSize = std::nullopt) noexcept;
+
+    /**
+     * @brief Creates or truncates @p path and writes @p data via `ftruncate` + `mmap`.
+     *
+     * @return true if the file was written successfully, false otherwise.
+     */
+    [[nodiscard]] static bool write(
+        const std::string& path,
+        Common::Compat::span<const std::byte> data) noexcept;
+
+    /**
      * @brief Returns a read-only span over the mapped bytes.
      */
     [[nodiscard]] Common::Compat::span<const std::byte> span() const noexcept;
@@ -46,12 +66,19 @@ public:
      */
     [[nodiscard]] std::size_t size() const noexcept;
 
+    /**
+     * @brief Returns the base address of the underlying `mmap` region (before any `payloadOffset`).
+     */
+    [[nodiscard]] std::byte* rawBase() noexcept;
+    [[nodiscard]] const std::byte* rawBase() const noexcept;
+
 private:
-    MappedFile(std::byte* data, std::size_t size) noexcept;
+    MappedFile(std::byte* data, std::size_t size, std::size_t offset = 0) noexcept;
     void reset() noexcept;
 
     std::byte* m_data { nullptr };
     std::size_t m_size { 0 };
+    std::size_t m_offset { 0 };
 };
 
 } // namespace Common::Io

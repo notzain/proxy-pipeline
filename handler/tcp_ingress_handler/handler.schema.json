@@ -61,6 +61,14 @@
       "min": 4096,
       "max": 268435456,
       "description": "Operating system kernel socket receive buffer size."
+    },
+    "ingress.max_frame_size": {
+      "type": "integer",
+      "label": "Max Frame Size (bytes)",
+      "default": 16777216,
+      "min": 1024,
+      "max": 1073741824,
+      "description": "Maximum allowed length-prefixed frame size in bytes."
     }
   },
   "dslContributions": {

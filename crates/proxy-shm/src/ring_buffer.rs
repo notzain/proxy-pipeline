@@ -23,6 +23,7 @@ pub const DEFAULT_SLAB_BLOCK_SIZE: usize = 65664;
 pub const INVALID_SLAB_INDEX: u32 = u32::MAX;
 pub const SLOT_FLAG_INLINE: u32 = 0;
 pub const SLOT_FLAG_INDIRECT: u32 = 1;
+pub const SLOT_FLAG_STAGED_FILE: u32 = 2;
 pub const HEADER_SIZE: usize = std::mem::size_of::<RawShmHeader>();
 
 #[repr(C)]
@@ -551,6 +552,156 @@ impl ShmRingBuffer {
                             });
                         }
                         (self.shared.slab_block_ptr(idx), idx)
+                    } else if flags == SLOT_FLAG_STAGED_FILE {
+                        const HDR_SIZE: usize = 16;
+                        if len < HDR_SIZE {
+                            slot.seq
+                                .store(pos + (self.capacity as u64), Ordering::Release);
+                            if was_full {
+                                unsafe { ShmSignaler::notify_one(self.not_full_sync()) };
+                            }
+                            return Err(ChannelError::BufferTooSmall {
+                                capacity: SLOT_PAYLOAD_SIZE,
+                                needed: len,
+                            });
+                        }
+                        let file_size = u64::from_le_bytes(slot.payload[0..8].try_into().unwrap()) as usize;
+                        let path_len = u16::from_le_bytes([slot.payload[8], slot.payload[9]]) as usize;
+                        let format = if slot.payload[10] == 1 {
+                            PayloadFormat::Raw
+                        } else {
+                            PayloadFormat::Enveloped
+                        };
+                        if path_len == 0 || HDR_SIZE + path_len + 1 > SLOT_PAYLOAD_SIZE {
+                            slot.seq
+                                .store(pos + (self.capacity as u64), Ordering::Release);
+                            if was_full {
+                                unsafe { ShmSignaler::notify_one(self.not_full_sync()) };
+                            }
+                            return Err(ChannelError::BufferTooSmall {
+                                capacity: SLOT_PAYLOAD_SIZE,
+                                needed: HDR_SIZE + path_len + 1,
+                            });
+                        }
+                        let path_str = match std::str::from_utf8(&slot.payload[HDR_SIZE..HDR_SIZE + path_len]) {
+                            Ok(s) => s.to_owned(),
+                            Err(_) => {
+                                slot.seq
+                                    .store(pos + (self.capacity as u64), Ordering::Release);
+                                if was_full {
+                                    unsafe { ShmSignaler::notify_one(self.not_full_sync()) };
+                                }
+                                return Err(ChannelError::Io(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    "invalid UTF-8 in staged path",
+                                )));
+                            }
+                        };
+                        slot.seq
+                            .store(pos + (self.capacity as u64), Ordering::Release);
+                        if was_full {
+                            unsafe { ShmSignaler::notify_one(self.not_full_sync()) };
+                        }
+
+                        const FILE_HDR_SIZE: usize = 64;
+                        const STAGED_FILE_MAGIC: u32 = 0x5354_4746;
+
+                        let file_path = PathBuf::from(&path_str);
+                        static POOLED_MMAP_CACHE: std::sync::OnceLock<
+                            std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<MmapMut>>>,
+                        > = std::sync::OnceLock::new();
+
+                        let mmap: Arc<MmapMut> = {
+                            let cache = POOLED_MMAP_CACHE
+                                .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+                            let cached = {
+                                let guard = cache.lock().unwrap();
+                                guard
+                                    .get(&file_path)
+                                    .filter(|m| m.len() >= FILE_HDR_SIZE + file_size)
+                                    .cloned()
+                            };
+                            if let Some(m) = cached {
+                                m
+                            } else {
+                                let file = match OpenOptions::new().read(true).write(true).open(&file_path) {
+                                    Ok(f) => f,
+                                    Err(e) => {
+                                        let _ = std::fs::remove_file(&file_path);
+                                        return Err(ChannelError::Io(e));
+                                    }
+                                };
+                                let m = match unsafe { MmapOptions::new().map_mut(&file) } {
+                                    Ok(m) => m,
+                                    Err(e) => {
+                                        let _ = std::fs::remove_file(&file_path);
+                                        return Err(ChannelError::Io(e));
+                                    }
+                                };
+                                if m.len() < FILE_HDR_SIZE + file_size {
+                                    drop(m);
+                                    let _ = std::fs::remove_file(&file_path);
+                                    return Err(ChannelError::Io(std::io::Error::new(
+                                        std::io::ErrorKind::InvalidData,
+                                        "staged file size mismatch",
+                                    )));
+                                }
+                                let magic = u32::from_le_bytes(m[0..4].try_into().unwrap());
+                                let hdr_payload_size =
+                                    u64::from_le_bytes(m[8..16].try_into().unwrap()) as usize;
+                                if magic != STAGED_FILE_MAGIC || hdr_payload_size != file_size {
+                                    drop(m);
+                                    let _ = std::fs::remove_file(&file_path);
+                                    return Err(ChannelError::Io(std::io::Error::new(
+                                        std::io::ErrorKind::InvalidData,
+                                        "staged file header mismatch",
+                                    )));
+                                }
+                                let is_pooled = (u32::from_le_bytes(m[16..20].try_into().unwrap()) & 1) != 0;
+                                let arc_m = Arc::new(m);
+                                if is_pooled {
+                                    const MAX_CACHED_MMAPS: usize = 64;
+                                    let mut guard = cache.lock().unwrap();
+                                    if !guard.contains_key(&file_path) && guard.len() >= MAX_CACHED_MMAPS {
+                                        if let Some(evict_key) = guard.keys().next().cloned() {
+                                            guard.remove(&evict_key);
+                                        }
+                                    }
+                                    guard.insert(file_path.clone(), Arc::clone(&arc_m));
+                                }
+                                arc_m
+                            }
+                        };
+
+                        struct StagedFileLease {
+                            mmap: Arc<MmapMut>,
+                            path: PathBuf,
+                        }
+                        impl Settler for StagedFileLease {
+                            fn settle(&self, _outcome: Settlement) {
+                                let is_pooled = (u32::from_le_bytes(
+                                    self.mmap[16..20].try_into().unwrap(),
+                                ) & 1)
+                                    != 0;
+                                let ref_count =
+                                    unsafe { &*(self.mmap.as_ptr().add(4) as *const AtomicU32) };
+                                if ref_count.fetch_sub(1, Ordering::AcqRel) == 1 && !is_pooled {
+                                    let _ = std::fs::remove_file(&self.path);
+                                }
+                            }
+                        }
+
+                        let timestamp_ns = u64::from_le_bytes(mmap[24..32].try_into().unwrap());
+                        let ptr = unsafe { mmap.as_ptr().add(FILE_HDR_SIZE) };
+                        let lease = Lease::from_settler(StagedFileLease {
+                            mmap,
+                            path: file_path,
+                        });
+                        unsafe {
+                            frame.assign_raw_parts(ptr, file_size, lease, format);
+                        }
+                        frame.set_timestamp_ns(timestamp_ns);
+                        return Ok(Some(file_size));
                     } else {
                         slot.seq
                             .store(pos + (self.capacity as u64), Ordering::Release);

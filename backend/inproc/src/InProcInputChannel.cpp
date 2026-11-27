@@ -46,8 +46,10 @@ Common::Net::BatchResult InProcInputChannel::receiveBatch(
         for (std::size_t i = 0; i < slice.size() && i < batchSize; ++i) {
             const auto& msg = slice[i];
             if (msg.size() > m_poolWindow[validCount].writable.size() || msg.size() > ::Backend::MaxEnvelopeFrameBytes) {
-                frames[i].reset();
-                oversized = true;
+                if (!frames[i].assignOwned(std::vector<std::byte>(msg), ::Backend::PayloadFormat::Raw)) {
+                    frames[i].reset();
+                    oversized = true;
+                }
                 ++count;
                 continue;
             }

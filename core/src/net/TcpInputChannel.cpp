@@ -10,6 +10,7 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <vector>
 
 namespace Core::Net {
 
@@ -224,9 +225,13 @@ Common::Net::BatchResult TcpInputChannel::receiveBatch(
         constexpr std::size_t preambleSize = sizeof(Backend::EnvelopeHeader) + sizeof(TcpMetadata);
         const std::size_t totalBytes = preambleSize + parsedFrame->payload.size();
         if (staged.writable.size() < totalBytes) {
-            return Common::Net::BatchResult::err(Common::Net::ReceiveBatchFailure {
-                .receivedCount = received,
-                .cause = Common::Net::ReceiveFailure { std::make_error_code(std::errc::no_buffer_space) } });
+            if (!frame.assignOwned(std::move(parsedFrame->payload), ::Backend::PayloadFormat::Raw)) {
+                return Common::Net::BatchResult::err(Common::Net::ReceiveBatchFailure {
+                    .receivedCount = received,
+                    .cause = Common::Net::ReceiveFailure { std::make_error_code(std::errc::no_buffer_space) } });
+            }
+            ++received;
+            continue;
         }
 
         Backend::writeEnvelopeHeader(
