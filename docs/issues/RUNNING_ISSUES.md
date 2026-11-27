@@ -20,11 +20,7 @@ This document is the single consolidated backlog of active issues, tactical work
 
 ## 2. Remaining C++ & Rust Architectural Gaps
 
-### 2.1 `backend-shm` 1,976-Byte Payload Cap
-- **Problem**: `EnvelopeHeader` supports frames up to `MaxEnvelopeFrameBytes` (`65535`), but `ShmSlot` in `backend/shm/include/backend/shm/ShmRingBuffer.hpp` (and its Rust counterpart in `crates/proxy-shm`) hardcodes a `1976`-byte payload array (`sizeof(ShmSlot) == 2048`). Payloads exceeding `1976` bytes cannot be sent over SHM.
-- **Target**: Support larger or variable/chunked SHM payloads (or an out-of-band large-payload slab) without breaking the fixed-slot fast path.
-
-### 2.2 Rust Backpressure & Flow Control Unwired
+### 2.1 Rust Backpressure & Flow Control Unwired
 - **Problem**: `InputChannel::pause_ingress` in `crates/proxy-core/src/channel.rs` is an unwired default no-op, and `ChannelRegistry` / `FlowController` hysteresis (80%/50% watermarks) is not yet implemented in Rust.
 - **Target**: Wire `FlowController` watermark feedback from Rust output channels and worker queues to `InputChannel::pause_ingress()` / `resume_ingress()`.
 

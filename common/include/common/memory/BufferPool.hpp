@@ -19,7 +19,8 @@ namespace Common::Memory {
  */
 class BufferPool {
 public:
-    static constexpr std::size_t DefaultBlockSize = 65536;
+    /// 64 KB + 128 B headroom so MaxEnvelopeFrameBytes (65535) fits alongside the 66 B ingress preamble.
+    static constexpr std::size_t DefaultBlockSize = 65664;
     static constexpr std::size_t DefaultBlockCount = 4096;
 
     /**

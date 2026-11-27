@@ -37,6 +37,7 @@ ShmRingBuffer::ShmRingBuffer(ShmRingBuffer&& other) noexcept
     , m_mappedSize(other.m_mappedSize)
     , m_header(other.m_header)
     , m_slots(other.m_slots)
+    , m_slab(other.m_slab)
     , m_capacity(other.m_capacity)
     , m_slotLeases(std::move(other.m_slotLeases))
     , m_corrupted(other.m_corrupted.load(std::memory_order_relaxed))
@@ -44,12 +45,14 @@ ShmRingBuffer::ShmRingBuffer(ShmRingBuffer&& other) noexcept
 {
     for (auto& lease : m_slotLeases) {
         lease.ring = this;
+        lease.slab = &m_slab;
     }
     other.m_fd = -1;
     other.m_mappedMemory = nullptr;
     other.m_mappedSize = 0;
     other.m_header = nullptr;
     other.m_slots = nullptr;
+    other.m_slab.detach();
     other.m_capacity = 0;
 }
 
@@ -63,10 +66,12 @@ ShmRingBuffer& ShmRingBuffer::operator=(ShmRingBuffer&& other) noexcept
         m_mappedSize = other.m_mappedSize;
         m_header = other.m_header;
         m_slots = other.m_slots;
+        m_slab = other.m_slab;
         m_capacity = other.m_capacity;
         m_slotLeases = std::move(other.m_slotLeases);
         for (auto& lease : m_slotLeases) {
             lease.ring = this;
+            lease.slab = &m_slab;
         }
         m_corrupted.store(other.m_corrupted.load(std::memory_order_relaxed), std::memory_order_relaxed);
         m_invalidSlotCount.store(other.m_invalidSlotCount.load(std::memory_order_relaxed), std::memory_order_relaxed);
@@ -76,6 +81,7 @@ ShmRingBuffer& ShmRingBuffer::operator=(ShmRingBuffer&& other) noexcept
         other.m_mappedSize = 0;
         other.m_header = nullptr;
         other.m_slots = nullptr;
+        other.m_slab.detach();
         other.m_capacity = 0;
     }
     return *this;
@@ -84,7 +90,7 @@ ShmRingBuffer& ShmRingBuffer::operator=(ShmRingBuffer&& other) noexcept
 bool ShmRingBuffer::isValid() const noexcept
 {
     return m_mappedMemory != nullptr && m_header != nullptr && m_slots != nullptr
-        && m_capacity != 0 && !m_corrupted.load(std::memory_order_relaxed);
+        && m_slab.isValid() && m_capacity != 0 && !m_corrupted.load(std::memory_order_relaxed);
 }
 
 namespace {
@@ -105,6 +111,88 @@ namespace {
         int fd;
     };
 
+    /**
+     * @brief Byte-offset layout of the single memory-mapped SHM file.
+     *
+     * All four regions live contiguously in one file:
+     *   [ ShmHeader | ShmSlot[capacity] | slab next-links[slabCapacity] | slab blocks[slabCapacity] ]
+     */
+    struct ShmRegionLayout {
+        std::size_t slotsOffset { 0 };
+        std::size_t slabNextOffset { 0 };
+        std::size_t slabStorageOffset { 0 };
+        std::size_t totalBytes { 0 };
+
+        static ShmRegionLayout compute(
+            std::size_t ringCapacity,
+            std::size_t slabCapacity,
+            std::size_t slabBlockSize) noexcept
+        {
+            ShmRegionLayout layout;
+            layout.slotsOffset = sizeof(ShmHeader);
+            layout.slabNextOffset = layout.slotsOffset + ringCapacity * sizeof(ShmSlot);
+            const std::size_t slabNextBytes = slabCapacity * sizeof(std::atomic<std::uint32_t>);
+            layout.slabStorageOffset = (layout.slabNextOffset + slabNextBytes + 63U) & ~std::size_t { 63U };
+            layout.totalBytes = layout.slabStorageOffset + slabCapacity * slabBlockSize;
+            return layout;
+        }
+    };
+
+    int openAndLockShmFile(const std::string& path)
+    {
+        int openFlags = O_RDWR | O_CREAT;
+#ifdef O_CLOEXEC
+        openFlags |= O_CLOEXEC;
+#endif
+#ifdef O_NOFOLLOW
+        openFlags |= O_NOFOLLOW;
+#endif
+
+        const int fd = ::open(path.c_str(), openFlags, S_IRUSR | S_IWUSR);
+        if (fd < 0) {
+            PROXY_LOG_ERROR("Failed to open shared memory file '{filePath}': {errorMessage}", path, std::strerror(errno));
+            return -1;
+        }
+        if (::flock(fd, LOCK_EX) != 0) {
+            PROXY_LOG_ERROR("Failed to lock shared memory file '{filePath}': {errorMessage}", path, std::strerror(errno));
+            ::close(fd);
+            return -1;
+        }
+        return fd;
+    }
+
+    bool prepareShmFileSize(int fd, const std::string& path, std::size_t totalBytes, bool& outIsNewlyCreated)
+    {
+        struct stat st { };
+        if (::fstat(fd, &st) != 0) {
+            PROXY_LOG_ERROR("Failed to inspect shared memory file '{filePath}': {errorMessage}", path, std::strerror(errno));
+            return false;
+        }
+        if (!S_ISREG(st.st_mode) || st.st_uid != ::geteuid()) {
+            PROXY_LOG_ERROR("Shared memory path '{filePath}' is not a regular file owned by this user", path);
+            return false;
+        }
+        if (::fchmod(fd, S_IRUSR | S_IWUSR) != 0) {
+            PROXY_LOG_ERROR("Failed to restrict permissions on '{filePath}': {errorMessage}", path, std::strerror(errno));
+            return false;
+        }
+
+        outIsNewlyCreated = (st.st_size == 0);
+        if (outIsNewlyCreated) {
+            if (::ftruncate(fd, static_cast<off_t>(totalBytes)) != 0) {
+                PROXY_LOG_ERROR("Failed to truncate shared memory file '{filePath}': {errorMessage}",
+                    path, std::strerror(errno), totalBytes);
+                return false;
+            }
+            return true;
+        }
+        if (st.st_size < 0 || static_cast<std::uintmax_t>(st.st_size) != totalBytes) {
+            PROXY_LOG_ERROR("Shared memory file '{filePath}' has an incompatible size", path);
+            return false;
+        }
+        return true;
+    }
+
 } // namespace
 
 void ShmRingBuffer::mapMemory(std::size_t capacity)
@@ -116,29 +204,14 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
         return;
     }
 
-    const std::size_t totalBytes = sizeof(ShmHeader) + capacity * sizeof(ShmSlot);
-    if (totalBytes > static_cast<std::size_t>(std::numeric_limits<off_t>::max())) {
-        PROXY_LOG_ERROR("Shared memory mapping size unsupported for '{filePath}'", m_path, totalBytes);
+    const auto layout = ShmRegionLayout::compute(capacity, DefaultSlabCapacity, DefaultSlabBlockSize);
+    if (layout.totalBytes > static_cast<std::size_t>(std::numeric_limits<off_t>::max())) {
+        PROXY_LOG_ERROR("Shared memory mapping size unsupported for '{filePath}'", m_path, layout.totalBytes);
         return;
     }
 
-    int openFlags = O_RDWR | O_CREAT;
-#ifdef O_CLOEXEC
-    openFlags |= O_CLOEXEC;
-#endif
-#ifdef O_NOFOLLOW
-    openFlags |= O_NOFOLLOW;
-#endif
-
-    m_fd = ::open(m_path.c_str(), openFlags, S_IRUSR | S_IWUSR);
+    m_fd = openAndLockShmFile(m_path);
     if (m_fd < 0) {
-        PROXY_LOG_ERROR("Failed to open shared memory file '{filePath}': {errorMessage}", m_path, std::strerror(errno));
-        return;
-    }
-
-    if (::flock(m_fd, LOCK_EX) != 0) {
-        PROXY_LOG_ERROR("Failed to lock shared memory file '{filePath}': {errorMessage}", m_path, std::strerror(errno));
-        unmapMemory();
         return;
     }
 
@@ -157,42 +230,31 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
         }
     } rollback { *this, fileLock };
 
-    struct stat st { };
-    if (::fstat(m_fd, &st) != 0) {
-        PROXY_LOG_ERROR("Failed to inspect shared memory file '{filePath}': {errorMessage}", m_path, std::strerror(errno));
-        return;
-    }
-    if (!S_ISREG(st.st_mode) || st.st_uid != ::geteuid()) {
-        PROXY_LOG_ERROR("Shared memory path '{filePath}' is not a regular file owned by this user", m_path);
-        return;
-    }
-    if (::fchmod(m_fd, S_IRUSR | S_IWUSR) != 0) {
-        PROXY_LOG_ERROR("Failed to restrict permissions on '{filePath}': {errorMessage}", m_path, std::strerror(errno));
+    bool isNewlyCreated = false;
+    if (!prepareShmFileSize(m_fd, m_path, layout.totalBytes, isNewlyCreated)) {
         return;
     }
 
-    const bool isNewlyCreated = (st.st_size == 0);
-    if (isNewlyCreated) {
-        if (::ftruncate(m_fd, static_cast<off_t>(totalBytes)) != 0) {
-            PROXY_LOG_ERROR("Failed to truncate shared memory file '{filePath}': {errorMessage}",
-                m_path, std::strerror(errno), totalBytes);
-            return;
-        }
-    } else if (st.st_size < 0 || static_cast<std::uintmax_t>(st.st_size) != totalBytes) {
-        PROXY_LOG_ERROR("Shared memory file '{filePath}' has an incompatible size", m_path);
-        return;
-    }
-
-    m_mappedMemory = ::mmap(nullptr, totalBytes, PROT_READ | PROT_WRITE, MAP_SHARED, m_fd, 0);
+    m_mappedMemory = ::mmap(nullptr, layout.totalBytes, PROT_READ | PROT_WRITE, MAP_SHARED, m_fd, 0);
     if (m_mappedMemory == MAP_FAILED) {
         PROXY_LOG_ERROR("Failed to mmap shared memory file '{filePath}': {errorMessage}", m_path, std::strerror(errno));
         m_mappedMemory = nullptr;
         return;
     }
 
-    m_mappedSize = totalBytes;
-    m_header = static_cast<ShmHeader*>(m_mappedMemory);
-    m_slots = reinterpret_cast<ShmSlot*>(static_cast<char*>(m_mappedMemory) + sizeof(ShmHeader));
+    m_mappedSize = layout.totalBytes;
+    auto* baseBytes = static_cast<std::byte*>(m_mappedMemory);
+
+    // Slice the single mmap'd file into its four contiguous regions; ShmRingBuffer owns
+    // the mapping while m_slab holds non-owning pointers into the trailing slab region.
+    m_header = reinterpret_cast<ShmHeader*>(baseBytes);
+    m_slots = reinterpret_cast<ShmSlot*>(baseBytes + layout.slotsOffset);
+    m_slab.attach(
+        &m_header->slabHead,
+        reinterpret_cast<std::atomic<std::uint32_t>*>(baseBytes + layout.slabNextOffset),
+        baseBytes + layout.slabStorageOffset,
+        DefaultSlabCapacity,
+        DefaultSlabBlockSize);
 
     if (!initializeOrValidateHeader(capacity, isNewlyCreated)) {
         return;
@@ -201,7 +263,9 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
     m_slotLeases.resize(capacity);
     for (std::size_t i = 0; i < capacity; ++i) {
         m_slotLeases[i].ring = this;
+        m_slotLeases[i].slab = &m_slab;
         m_slotLeases[i].slot = &m_slots[i];
+        m_slotLeases[i].slabIndex = ShmSlotLease::InvalidSlabIndex;
     }
     rollback.committed = true;
 }
@@ -212,14 +276,18 @@ bool ShmRingBuffer::initializeOrValidateHeader(std::size_t capacity, bool isNewl
         m_header->version = ShmHeader::Version;
         m_header->capacity = static_cast<uint32_t>(capacity);
         m_header->slotPayloadSize = static_cast<uint32_t>(MaxPayloadBytes);
+        m_header->slabCapacity = static_cast<uint32_t>(DefaultSlabCapacity);
+        m_header->slabBlockSize = static_cast<uint32_t>(DefaultSlabBlockSize);
         m_header->writeIndex.store(0, std::memory_order_release);
         m_header->readIndex.store(0, std::memory_order_release);
 
         for (uint32_t i = 0; i < capacity; ++i) {
             m_slots[i].sequence.store(i, std::memory_order_release);
             m_slots[i].length = 0;
+            m_slots[i].flags = ShmSlot::FlagInline;
         }
 
+        m_slab.reset();
         ShmSignaler::init(&m_header->notEmptySync);
         ShmSignaler::init(&m_header->notFullSync);
         std::atomic_thread_fence(std::memory_order_release);
@@ -232,7 +300,9 @@ bool ShmRingBuffer::initializeOrValidateHeader(std::size_t capacity, bool isNewl
         || m_header->capacity != capacity
         || m_header->capacity == 0
         || (m_header->capacity & (m_header->capacity - 1)) != 0
-        || m_header->slotPayloadSize != MaxPayloadBytes) {
+        || m_header->slotPayloadSize != MaxPayloadBytes
+        || m_header->slabCapacity != DefaultSlabCapacity
+        || m_header->slabBlockSize != DefaultSlabBlockSize) {
         PROXY_LOG_ERROR("Shared memory file '{filePath}' has an incompatible header", m_path);
         return false;
     }
@@ -241,6 +311,7 @@ bool ShmRingBuffer::initializeOrValidateHeader(std::size_t capacity, bool isNewl
 
 void ShmRingBuffer::unmapMemory()
 {
+    m_slab.detach();
     if (m_mappedMemory != nullptr && m_mappedMemory != MAP_FAILED) {
         ::munmap(m_mappedMemory, m_mappedSize);
         m_mappedMemory = nullptr;
@@ -256,8 +327,21 @@ void ShmRingBuffer::unmapMemory()
 
 bool ShmRingBuffer::push(Common::Compat::span<const std::byte> message, bool* wasEmpty)
 {
-    if (!isValid() || message.size() > MaxPayloadBytes) {
+    if (!isValid() || message.size() > m_slab.blockSize()) {
         return false;
+    }
+
+    // Messages that fit in 1976 B go straight into the ring slot (inline fast path).
+    // Larger messages are copied into an out-of-band slab block first, and only the 4-byte
+    // slab index is stored in the ring slot.
+    const bool isIndirect = (message.size() > MaxPayloadBytes);
+    std::uint32_t slabIdx = ShmSlabAllocator::InvalidIndex;
+    if (isIndirect) {
+        slabIdx = m_slab.acquire();
+        if (slabIdx == ShmSlabAllocator::InvalidIndex) {
+            return false;
+        }
+        std::memcpy(m_slab.blockData(slabIdx), message.data(), message.size());
     }
 
     const uint64_t mask = m_capacity - 1;
@@ -275,11 +359,20 @@ bool ShmRingBuffer::push(Common::Compat::span<const std::byte> message, bool* wa
                     *wasEmpty = (pos == r);
                 }
                 slot.length = static_cast<uint32_t>(message.size());
-                std::memcpy(slot.payload, message.data(), message.size());
+                if (isIndirect) {
+                    slot.flags = ShmSlot::FlagIndirect;
+                    std::memcpy(slot.payload, &slabIdx, sizeof(slabIdx));
+                } else {
+                    slot.flags = ShmSlot::FlagInline;
+                    std::memcpy(slot.payload, message.data(), message.size());
+                }
                 slot.sequence.store(pos + 1, std::memory_order_release);
                 return true;
             }
         } else if (diff < 0) {
+            if (isIndirect) {
+                m_slab.release(slabIdx);
+            }
             return false;
         } else {
             pos = m_header->writeIndex.load(std::memory_order_relaxed);
@@ -315,6 +408,46 @@ void ShmRingBuffer::releaseSlot(ShmSlot& slot, std::uint64_t releaseSequence, bo
     }
 }
 
+bool ShmRingBuffer::validateClaimedSlot(ShmSlot& slot, std::uint64_t pos, bool wasFull)
+{
+    const std::size_t length = slot.length;
+    if (slot.flags == ShmSlot::FlagInline) {
+        if (length <= MaxPayloadBytes) {
+            return true;
+        }
+        releaseSlot(slot, pos + m_capacity, wasFull);
+        m_corrupted.store(true, std::memory_order_relaxed);
+        logInvalidSlot("shared-memory slot length exceeds slot capacity", length, MaxPayloadBytes);
+        return false;
+    }
+    if (slot.flags == ShmSlot::FlagIndirect) {
+        std::uint32_t slabIdx = ShmSlabAllocator::InvalidIndex;
+        std::memcpy(&slabIdx, slot.payload, sizeof(slabIdx));
+        if (length <= m_slab.blockSize() && slabIdx < m_slab.capacity()) {
+            return true;
+        }
+        releaseSlot(slot, pos + m_capacity, wasFull);
+        m_corrupted.store(true, std::memory_order_relaxed);
+        logInvalidSlot("shared-memory indirect slab descriptor is invalid", length, m_slab.blockSize());
+        return false;
+    }
+
+    releaseSlot(slot, pos + m_capacity, wasFull);
+    m_corrupted.store(true, std::memory_order_relaxed);
+    logInvalidSlot("shared-memory slot has unknown flags", slot.flags, ShmSlot::FlagIndirect);
+    return false;
+}
+
+const std::byte* ShmRingBuffer::resolveSlotPayload(const ShmSlot& slot, std::uint32_t& outSlabIdx) const noexcept
+{
+    if (slot.flags == ShmSlot::FlagIndirect) {
+        std::memcpy(&outSlabIdx, slot.payload, sizeof(outSlabIdx));
+        return m_slab.blockData(outSlabIdx);
+    }
+    outSlabIdx = ShmSlabAllocator::InvalidIndex;
+    return reinterpret_cast<const std::byte*>(slot.payload);
+}
+
 ShmSlot* ShmRingBuffer::claimNextReadSlot(std::uint64_t& outPos, std::size_t& outSlotIdx, bool& outWasFull) noexcept
 {
     if (!isValid()) {
@@ -336,15 +469,7 @@ ShmSlot* ShmRingBuffer::claimNextReadSlot(std::uint64_t& outPos, std::size_t& ou
                 outWasFull = (w - pos >= m_capacity);
                 outPos = pos;
                 outSlotIdx = slotIdx;
-
-                const std::size_t length = slot.length;
-                if (length > MaxPayloadBytes) {
-                    releaseSlot(slot, pos + m_capacity, outWasFull);
-                    m_corrupted.store(true, std::memory_order_relaxed);
-                    logInvalidSlot("shared-memory slot length exceeds slot capacity", length, MaxPayloadBytes);
-                    return nullptr;
-                }
-                return &slot;
+                return validateClaimedSlot(slot, pos, outWasFull) ? &slot : nullptr;
             }
         } else if (diff < 0) {
             return nullptr;
@@ -369,13 +494,22 @@ std::size_t ShmRingBuffer::popInto(Common::Compat::span<std::byte> destination, 
     }
 
     const std::size_t length = slot->length;
+    std::uint32_t slabIdx = ShmSlabAllocator::InvalidIndex;
+    const std::byte* sourcePtr = resolveSlotPayload(*slot, slabIdx);
+
     if (length > destination.size()) {
+        if (slabIdx != ShmSlabAllocator::InvalidIndex) {
+            m_slab.release(slabIdx);
+        }
         releaseSlot(*slot, pos + m_capacity, slotWasFull);
         logInvalidSlot("destination buffer is too small for shared-memory slot", length, destination.size());
         return 0;
     }
     if (length > 0) {
-        std::memcpy(destination.data(), slot->payload, length);
+        std::memcpy(destination.data(), sourcePtr, length);
+    }
+    if (slabIdx != ShmSlabAllocator::InvalidIndex) {
+        m_slab.release(slabIdx);
     }
     releaseSlot(*slot, pos + m_capacity, slotWasFull);
     return length;
@@ -401,9 +535,8 @@ std::size_t ShmRingBuffer::popFrame(::Backend::IngressFrame& frame, bool* wasFul
     slotLease.releaseSequence = pos + m_capacity;
     slotLease.notifyNotFull = slotWasFull;
 
-    Common::Compat::span<const std::byte> payloadView(
-        reinterpret_cast<const std::byte*>(shmSlot->payload),
-        length);
+    const std::byte* payloadPtr = resolveSlotPayload(*shmSlot, slotLease.slabIndex);
+    Common::Compat::span<const std::byte> payloadView(payloadPtr, length);
     frame.assign(payloadView, ::Backend::Lease(&slotLease, &ShmSlotLease::settle), ::Backend::PayloadFormat::Enveloped);
     return length;
 }
@@ -462,7 +595,9 @@ void ShmRingBuffer::reset()
         for (uint32_t i = 0; i < m_capacity; ++i) {
             m_slots[i].sequence.store(i, std::memory_order_release);
             m_slots[i].length = 0;
+            m_slots[i].flags = ShmSlot::FlagInline;
         }
+        m_slab.reset();
     }
 }
 
