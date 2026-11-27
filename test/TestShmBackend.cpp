@@ -367,3 +367,48 @@ TEST_CASE("ShmInputChannel: Zero-copy leased reception with SettlementToken rele
 
     std::filesystem::remove(testPath);
 }
+
+TEST_CASE("ShmOutputChannel and ShmInputChannel transport 4KB, 10KB, and 64KB payloads", "[shm][large-payload]")
+{
+    const std::string testPath = "/tmp/test_shm_large_payload.dat";
+    std::filesystem::remove(testPath);
+
+    {
+        constexpr std::size_t capacity = 8;
+        ShmInputChannel in("large_in", testPath, capacity);
+        ShmOutputChannel out("large_out", testPath, capacity);
+        REQUIRE(in.isValid());
+        REQUIRE(out.isValid());
+
+        const std::array<std::size_t, 3> payloadSizes = { 4096, 10240, 65535 };
+        for (std::size_t idx = 0; idx < payloadSizes.size(); ++idx) {
+            std::string payload(payloadSizes[idx], static_cast<char>('A' + idx));
+            REQUIRE(out.sendWithStatus(Common::Memory::ByteView(payload)) == ::Backend::ChannelSendStatus::Success);
+
+            ::Backend::IngressFrame frame;
+            auto recvRes = in.receiveFrame(frame, std::chrono::milliseconds(50));
+            REQUIRE(recvRes.isOk());
+            REQUIRE(frame.isActive());
+            REQUIRE(frame.payload().size() == payloadSizes[idx]);
+
+            std::string recovered(reinterpret_cast<const char*>(frame.payload().data()), frame.payload().size());
+            CHECK(recovered == payload);
+            frame.ack();
+            CHECK_FALSE(frame.isActive());
+        }
+
+        // Verify slab block recycling across more messages than DefaultSlabCapacity (64)
+        for (std::size_t iter = 0; iter < ShmRingBuffer::DefaultSlabCapacity + 16; ++iter) {
+            std::string payload(10240, static_cast<char>('0' + (iter % 10)));
+            REQUIRE(out.sendWithStatus(Common::Memory::ByteView(payload)) == ::Backend::ChannelSendStatus::Success);
+
+            ::Backend::IngressFrame frame;
+            auto recvRes = in.receiveFrame(frame, std::chrono::milliseconds(50));
+            REQUIRE(recvRes.isOk());
+            REQUIRE(frame.payload().size() == 10240);
+            frame.ack();
+        }
+    }
+
+    std::filesystem::remove(testPath);
+}

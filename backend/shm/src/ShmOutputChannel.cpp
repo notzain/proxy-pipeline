@@ -42,7 +42,7 @@ bool ShmOutputChannel::isValid() const noexcept
 
 ::Backend::ChannelSendStatus ShmOutputChannel::sendWithStatus(Common::Compat::span<const std::byte> message)
 {
-    if (!isValid() || message.size() > ShmRingBuffer::MaxPayloadBytes) {
+    if (!isValid() || message.size() > m_ring->maxMessageBytes()) {
         return ::Backend::ChannelSendStatus::FatalError;
     }
 

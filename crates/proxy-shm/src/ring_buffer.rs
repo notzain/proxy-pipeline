@@ -8,16 +8,21 @@ use std::fs::{File, OpenOptions, Permissions};
 use std::io::IoSlice;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::info;
 
 pub const SHM_MAGIC: u32 = 0x5052_5859; // 'PRXY'
-pub const SHM_VERSION: u32 = 3;
+pub const SHM_VERSION: u32 = 4;
 pub const DEFAULT_CAPACITY: usize = 1024;
 pub const SLOT_PAYLOAD_SIZE: usize = 1976;
 pub const SLOT_SIZE: usize = 2048;
+pub const DEFAULT_SLAB_CAPACITY: usize = 64;
+pub const DEFAULT_SLAB_BLOCK_SIZE: usize = 65664;
+pub const INVALID_SLAB_INDEX: u32 = u32::MAX;
+pub const SLOT_FLAG_INLINE: u32 = 0;
+pub const SLOT_FLAG_INDIRECT: u32 = 1;
 pub const HEADER_SIZE: usize = std::mem::size_of::<RawShmHeader>();
 
 #[repr(C)]
@@ -26,33 +31,38 @@ pub struct ShmMeta {
     pub version: u32,
     pub capacity: u32,
     pub slot_payload_size: u32,
+    pub slab_capacity: u32,
+    pub slab_block_size: u32,
 }
 
-/// Control block matching C++ `ShmHeader` (v3).
+/// Control block matching C++ `ShmHeader` (v4).
 #[repr(C, align(64))]
 pub struct RawShmHeader {
     pub meta: CacheAligned<ShmMeta>,
     pub write_index: CacheAligned<AtomicU64>,
     pub read_index: CacheAligned<AtomicU64>,
+    pub slab_head: CacheAligned<AtomicU64>,
     pub not_empty_sync: ShmSyncBlock,
     pub not_full_sync: ShmSyncBlock,
 }
 
 const _: () = assert!(std::mem::offset_of!(RawShmHeader, write_index) == 64);
 const _: () = assert!(std::mem::offset_of!(RawShmHeader, read_index) == 128);
-const _: () = assert!(std::mem::offset_of!(RawShmHeader, not_empty_sync) == 192);
+const _: () = assert!(std::mem::offset_of!(RawShmHeader, slab_head) == 192);
+const _: () = assert!(std::mem::offset_of!(RawShmHeader, not_empty_sync) == 256);
 
 #[cfg(not(target_os = "linux"))]
-const _: () = assert!(std::mem::size_of::<RawShmHeader>() == 576);
+const _: () = assert!(std::mem::size_of::<RawShmHeader>() == 640);
 
 #[cfg(target_os = "linux")]
-const _: () = assert!(std::mem::size_of::<RawShmHeader>() == 320);
+const _: () = assert!(std::mem::size_of::<RawShmHeader>() == 384);
 
 #[repr(C, align(64))]
 struct ShmSlot {
     seq: AtomicU64,
     len: u32,
     payload: [u8; SLOT_PAYLOAD_SIZE],
+    flags: u32,
 }
 
 const _: () = assert!(std::mem::size_of::<ShmSlot>() == SLOT_SIZE);
@@ -60,6 +70,10 @@ const _: () = assert!(std::mem::size_of::<ShmSlot>() == SLOT_SIZE);
 struct ShmMmap {
     _file: File,
     mmap: MmapMut,
+    slab_next_offset: usize,
+    slab_storage_offset: usize,
+    slab_capacity: usize,
+    slab_block_size: usize,
 }
 
 // Safety: `MmapMut` points to a shared memory mapping whose slots are synchronized atomically.
@@ -96,17 +110,60 @@ impl ShmMmap {
     fn not_full_sync(&self) -> *mut ShmSyncBlock {
         &raw const self.header().not_full_sync as *mut ShmSyncBlock
     }
+
+    #[inline]
+    fn slab_next(&self, idx: usize) -> &AtomicU32 {
+        unsafe {
+            let ptr = self.mmap.as_ptr().add(self.slab_next_offset + idx * 4) as *const AtomicU32;
+            &*ptr
+        }
+    }
+
+    #[inline]
+    fn slab_block_ptr(&self, idx: u32) -> *const u8 {
+        unsafe {
+            self.mmap
+                .as_ptr()
+                .add(self.slab_storage_offset + (idx as usize) * self.slab_block_size)
+        }
+    }
+
+    #[inline]
+    fn release_slab_block(&self, idx: u32) {
+        if (idx as usize) >= self.slab_capacity {
+            return;
+        }
+        let head_atom = &self.header().slab_head;
+        let mut head = head_atom.load(Ordering::Acquire);
+        loop {
+            let head_idx = (head & 0xFFFF_FFFF) as u32;
+            let tag = ((head >> 32) as u32).wrapping_add(1);
+            self.slab_next(idx as usize).store(head_idx, Ordering::Relaxed);
+            let new_head = ((tag as u64) << 32) | (idx as u64);
+            if head_atom
+                .compare_exchange_weak(head, new_head, Ordering::Release, Ordering::Acquire)
+                .is_ok()
+            {
+                return;
+            }
+            head = head_atom.load(Ordering::Acquire);
+        }
+    }
 }
 
 struct ShmSlotLease {
     shared: Arc<ShmMmap>,
     slot_idx: usize,
+    slab_index: u32,
     release_sequence: u64,
     notify_not_full: bool,
 }
 
 impl Settler for ShmSlotLease {
     fn settle(&self, _outcome: Settlement) {
+        if self.slab_index != INVALID_SLAB_INDEX {
+            self.shared.release_slab_block(self.slab_index);
+        }
         self.shared
             .slot(self.slot_idx)
             .seq
@@ -135,7 +192,10 @@ impl ShmRingBuffer {
         }
 
         let path = path.as_ref().to_path_buf();
-        let file_size = HEADER_SIZE + (capacity * SLOT_SIZE);
+        let slots_end = HEADER_SIZE + (capacity * SLOT_SIZE);
+        let slab_next_bytes = DEFAULT_SLAB_CAPACITY * 4;
+        let slab_storage_offset = (slots_end + slab_next_bytes + 63) & !63usize;
+        let file_size = slab_storage_offset + (DEFAULT_SLAB_CAPACITY * DEFAULT_SLAB_BLOCK_SIZE);
 
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -172,28 +232,43 @@ impl ShmRingBuffer {
 
         let mut mmap = unsafe { MmapOptions::new().map_mut(&file)? };
 
-        let actual_capacity = if is_new {
+        let (actual_capacity, slab_cap, slab_blk_sz) = if is_new {
             // Initialize slots, sync blocks, and metadata before releasing file lock.
             for i in 0..capacity {
                 unsafe {
                     let slot = &mut *(mmap.as_ptr().add(HEADER_SIZE + (i * SLOT_SIZE)) as *mut ShmSlot);
                     slot.seq.store(i as u64, Ordering::Release);
                     slot.len = 0;
+                    slot.flags = SLOT_FLAG_INLINE;
+                }
+            }
+            for i in 0..DEFAULT_SLAB_CAPACITY {
+                let next_val = if i + 1 < DEFAULT_SLAB_CAPACITY {
+                    (i + 1) as u32
+                } else {
+                    INVALID_SLAB_INDEX
+                };
+                unsafe {
+                    let next_ptr = mmap.as_ptr().add(slots_end + i * 4) as *mut AtomicU32;
+                    (*next_ptr).store(next_val, Ordering::Relaxed);
                 }
             }
             let header = unsafe { &mut *(mmap.as_mut_ptr() as *mut RawShmHeader) };
             header.meta.version = SHM_VERSION;
             header.meta.capacity = capacity as u32;
             header.meta.slot_payload_size = SLOT_PAYLOAD_SIZE as u32;
+            header.meta.slab_capacity = DEFAULT_SLAB_CAPACITY as u32;
+            header.meta.slab_block_size = DEFAULT_SLAB_BLOCK_SIZE as u32;
             header.write_index.store(0, Ordering::Release);
             header.read_index.store(0, Ordering::Release);
+            header.slab_head.store(0, Ordering::Release);
             unsafe {
                 ShmSignaler::init(&mut header.not_empty_sync);
                 ShmSignaler::init(&mut header.not_full_sync);
             }
             std::sync::atomic::fence(Ordering::Release);
             header.meta.magic = SHM_MAGIC;
-            capacity
+            (capacity, DEFAULT_SLAB_CAPACITY, DEFAULT_SLAB_BLOCK_SIZE)
         } else {
             let header = unsafe { &*(mmap.as_ptr() as *const RawShmHeader) };
             if header.meta.magic != SHM_MAGIC {
@@ -209,17 +284,24 @@ impl ShmRingBuffer {
                 )));
             }
             let cap = header.meta.capacity as usize;
+            let slab_cap = header.meta.slab_capacity as usize;
+            let slab_blk_sz = header.meta.slab_block_size as usize;
             if cap == 0
                 || !cap.is_power_of_two()
                 || header.meta.slot_payload_size != SLOT_PAYLOAD_SIZE as u32
+                || slab_cap == 0
+                || slab_blk_sz == 0
             {
                 return Err(ChannelError::Io(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "Invalid SHM ring geometry",
                 )));
             }
-            cap
+            (cap, slab_cap, slab_blk_sz)
         };
+
+        let actual_slots_end = HEADER_SIZE + (actual_capacity * SLOT_SIZE);
+        let actual_slab_storage_offset = (actual_slots_end + slab_cap * 4 + 63) & !63usize;
 
         let _ = file.unlock();
 
@@ -227,7 +309,14 @@ impl ShmRingBuffer {
 
         Ok(Self {
             path,
-            shared: Arc::new(ShmMmap { _file: file, mmap }),
+            shared: Arc::new(ShmMmap {
+                _file: file,
+                mmap,
+                slab_next_offset: actual_slots_end,
+                slab_storage_offset: actual_slab_storage_offset,
+                slab_capacity: slab_cap,
+                slab_block_size: slab_blk_sz,
+            }),
             capacity: actual_capacity,
         })
     }
@@ -428,8 +517,41 @@ impl ShmRingBuffer {
                     let w = header.write_index.load(Ordering::Relaxed);
                     let was_full = w.saturating_sub(pos) >= self.capacity as u64;
                     let len = slot.len as usize;
+                    let flags = slot.flags;
 
-                    if len > SLOT_PAYLOAD_SIZE {
+                    let (payload_ptr, slab_index) = if flags == SLOT_FLAG_INLINE {
+                        if len > SLOT_PAYLOAD_SIZE {
+                            slot.seq
+                                .store(pos + (self.capacity as u64), Ordering::Release);
+                            if was_full {
+                                unsafe { ShmSignaler::notify_one(self.not_full_sync()) };
+                            }
+                            return Err(ChannelError::BufferTooSmall {
+                                capacity: SLOT_PAYLOAD_SIZE,
+                                needed: len,
+                            });
+                        }
+                        (slot.payload.as_ptr(), INVALID_SLAB_INDEX)
+                    } else if flags == SLOT_FLAG_INDIRECT {
+                        let idx = u32::from_le_bytes([
+                            slot.payload[0],
+                            slot.payload[1],
+                            slot.payload[2],
+                            slot.payload[3],
+                        ]);
+                        if len > self.shared.slab_block_size || (idx as usize) >= self.shared.slab_capacity {
+                            slot.seq
+                                .store(pos + (self.capacity as u64), Ordering::Release);
+                            if was_full {
+                                unsafe { ShmSignaler::notify_one(self.not_full_sync()) };
+                            }
+                            return Err(ChannelError::BufferTooSmall {
+                                capacity: self.shared.slab_block_size,
+                                needed: len,
+                            });
+                        }
+                        (self.shared.slab_block_ptr(idx), idx)
+                    } else {
                         slot.seq
                             .store(pos + (self.capacity as u64), Ordering::Release);
                         if was_full {
@@ -439,16 +561,16 @@ impl ShmRingBuffer {
                             capacity: SLOT_PAYLOAD_SIZE,
                             needed: len,
                         });
-                    }
+                    };
 
                     let lease = Lease::from_settler(ShmSlotLease {
                         shared: self.shared.clone(),
                         slot_idx,
+                        slab_index,
                         release_sequence: pos + (self.capacity as u64),
                         notify_not_full: was_full,
                     });
                     unsafe {
-                        let payload_ptr = slot.payload.as_ptr();
                         frame.assign_raw_parts(payload_ptr, len, lease, PayloadFormat::Enveloped);
                     }
                     return Ok(Some(len));

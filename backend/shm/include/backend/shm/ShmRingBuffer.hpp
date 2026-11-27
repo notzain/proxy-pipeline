@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/message/IngressFrame.hpp"
+#include "backend/shm/ShmSlabAllocator.hpp"
 #include "backend/shm/ShmSlotLease.hpp"
 #include "backend/shm/sync/ShmSignaler.hpp"
 #include "common/compat/Span.hpp"
@@ -14,36 +15,52 @@
 namespace Proxy::Backend::Shm {
 
 /**
- * @brief Fixed-size slot in shared memory ring buffer.
+ * @brief Fixed-size 2048-byte slot in the shared-memory ring buffer.
  *
- * Aligned to 64-byte hardware cache lines with a 2048-byte total footprint.
- * Includes an atomic sequence counter for lock-free multi-producer coordination.
+ * Designed as a two-tier storage slot so small packets stay fast without limiting
+ * message size:
+ * - Inline (`flags == FlagInline`): Payloads up to `MaxPayloadBytes` (1976 B) are
+ *   copied straight into `payload`, keeping common network packets compact and cache-local.
+ * - Indirect (`flags == FlagIndirect`): Larger payloads (up to `DefaultSlabBlockSize`)
+ *   are stored in an out-of-band `ShmSlabAllocator` block instead of inflating every ring
+ *   slot. The first 4 bytes of `payload` hold the `uint32_t` slab block index.
+ *
+ * The atomic `sequence` counter acts as a per-slot ticket for lock-free coordination
+ * across processes: a producer claims a slot when `sequence == writePos`, and a consumer
+ * reads it when `sequence == readPos + 1`.
  */
 struct alignas(64) ShmSlot {
+    static constexpr uint32_t FlagInline = 0; ///< Payload bytes are stored inline in `payload[0..length)`.
+    static constexpr uint32_t FlagIndirect = 1; ///< Payload resides in `ShmSlabAllocator`; `payload[0..4)` holds `uint32_t slabIndex`.
+
     alignas(64) std::atomic<uint64_t> sequence { 0 };
     uint32_t length { 0 };
     uint8_t payload[1976];
-    uint8_t pad[4] { 0 };
+    uint32_t flags { FlagInline };
 };
 
 static_assert(sizeof(ShmSlot) == 2048, "ShmSlot must be exactly 2048 bytes");
 
 /**
- * @brief Control block residing at the base of the shared memory region.
+ * @brief Shared control block at offset 0 of the memory-mapped region.
  *
- * Producer write index and consumer read index reside on separate 64-byte
- * cache lines to prevent cross-core false sharing.
+ * Producer and consumer processes map the same backing file into their address spaces,
+ * allowing them to coordinate via atomic indices in shared RAM without kernel syscalls.
+ * Hot atomics (`writeIndex`, `readIndex`, `slabHead`) are padded onto separate 64-byte
+ * cache lines so concurrent CPU cores do not invalidate each other's caches (false sharing).
  */
 struct alignas(64) ShmHeader {
     static constexpr uint32_t Magic = 0x50525859; // 'PRXY'
-    static constexpr uint32_t Version = 3; // Version 3: lock-free MPMC slot sequencing
+    static constexpr uint32_t Version = 4; // Version 4: out-of-band large-payload slab
 
     uint32_t magic { Magic };
     uint32_t version { Version };
     uint32_t capacity { 1024 };
     uint32_t slotPayloadSize { 1976 };
+    uint32_t slabCapacity { 64 };
+    uint32_t slabBlockSize { 65664 };
 
-    uint8_t reserved1[48] { 0 };
+    uint8_t reserved1[40] { 0 };
 
     alignas(64) std::atomic<uint64_t> writeIndex { 0 };
     uint8_t reserved2[56] { 0 };
@@ -51,20 +68,31 @@ struct alignas(64) ShmHeader {
     alignas(64) std::atomic<uint64_t> readIndex { 0 };
     uint8_t reserved3[56] { 0 };
 
+    alignas(64) std::atomic<uint64_t> slabHead { 0 }; ///< Shared free-list head for the embedded `ShmSlabAllocator`.
+    uint8_t reserved4[56] { 0 };
+
     alignas(64) ShmSyncBlock notEmptySync;
     alignas(64) ShmSyncBlock notFullSync;
 };
 
 /**
- * @brief Lock-free multi-producer multi-consumer (MPMC) shared memory circular ring buffer.
+ * @brief Lock-free multi-producer multi-consumer (MPMC) shared-memory ring buffer.
  *
- * Operates over memory-mapped files or POSIX shared memory with zero mutexes and zero system calls
- * during steady-state packet transmission and reception.
+ * Because `mmap` shares the same physical RAM pages across processes, steady-state sends
+ * and receives are just `memcpy` + atomic operations—zero mutexes and zero syscalls.
+ *
+ * Backing file layout:
+ * `[ ShmHeader ] -> [ ShmSlot x capacity ] -> [ slab next-free links ] -> [ slab blocks ]`
+ *
+ * Small messages (<= 1976 B) travel inline in `ShmSlot`; larger messages (up to ~64 KB)
+ * are placed in `ShmSlabAllocator` and referenced by index from `ShmSlot`.
  */
 class ShmRingBuffer {
 public:
     static constexpr std::size_t DefaultCapacity = 1024;
     static constexpr std::size_t MaxPayloadBytes = 1976;
+    static constexpr std::size_t DefaultSlabCapacity = 64;
+    static constexpr std::size_t DefaultSlabBlockSize = 65664;
 
     /**
      * @brief Constructs and maps the shared memory ring buffer.
@@ -142,6 +170,11 @@ public:
     void releaseSlot(ShmSlot& slot, std::uint64_t releaseSequence, bool notifyNotFull) noexcept;
 
     /**
+     * @brief Returns the maximum payload size supported by this ring (inline or out-of-band slab).
+     */
+    [[nodiscard]] std::size_t maxMessageBytes() const noexcept { return m_slab.blockSize(); }
+
+    /**
      * @brief Returns current number of unread messages in the ring buffer.
      */
     [[nodiscard]] std::size_t size() const noexcept;
@@ -179,6 +212,7 @@ private:
     std::size_t m_mappedSize { 0 };
     ShmHeader* m_header { nullptr };
     ShmSlot* m_slots { nullptr };
+    ShmSlabAllocator m_slab;
     std::size_t m_capacity { 0 };
     std::vector<ShmSlotLease> m_slotLeases;
     std::atomic<bool> m_corrupted { false };
@@ -188,6 +222,8 @@ private:
     void unmapMemory();
     bool initializeOrValidateHeader(std::size_t capacity, bool isNewlyCreated);
     void logInvalidSlot(std::string_view message, std::size_t length, std::size_t capacity);
+    [[nodiscard]] bool validateClaimedSlot(ShmSlot& slot, std::uint64_t pos, bool wasFull);
+    [[nodiscard]] const std::byte* resolveSlotPayload(const ShmSlot& slot, std::uint32_t& outSlabIdx) const noexcept;
     [[nodiscard]] ShmSlot* claimNextReadSlot(std::uint64_t& outPos, std::size_t& outSlotIdx, bool& outWasFull) noexcept;
 };
 

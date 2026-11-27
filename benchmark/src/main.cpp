@@ -102,6 +102,7 @@ int main(int argc, char* argv[])
 {
     std::size_t numMessages = 10000;
     std::size_t iterations = 1;
+    std::size_t payloadSize = 0;
     std::string targetStrategy = "all";
     bool strictFifo = false; // default false for benchmarks to allow full parallel queue utilization
 
@@ -112,6 +113,7 @@ int main(int argc, char* argv[])
             fmt::print("Options:\n");
             fmt::print("  --messages <N>        Number of messages to send (default: 10000)\n");
             fmt::print("  --iterations <N>      Number of benchmark runs (default: 1)\n");
+            fmt::print("  --payload-size <N>    Target XML payload size in bytes (default: 85)\n");
             fmt::print("  --strategy <NAME>     Strategy to run: all, direct, dedicated, sequential, threadpool4, threadpool8 (default: all)\n");
             fmt::print("  --strict-fifo         Enforce per-flow/channel strict FIFO ordering in ThreadPool (default: false)\n");
             fmt::print("  --help, -h            Show this help message\n");
@@ -120,6 +122,8 @@ int main(int argc, char* argv[])
             numMessages = std::stoul(argv[++i]);
         } else if (arg == "--iterations" && i + 1 < argc) {
             iterations = std::stoul(argv[++i]);
+        } else if (arg == "--payload-size" && i + 1 < argc) {
+            payloadSize = std::stoul(argv[++i]);
         } else if (arg == "--strategy" && i + 1 < argc) {
             targetStrategy = argv[++i];
         } else if (arg == "--strict-fifo") {
@@ -130,6 +134,8 @@ int main(int argc, char* argv[])
             numMessages = std::stoul(std::string(arg.substr(11)));
         } else if (arg.rfind("--iterations=", 0) == 0) {
             iterations = std::stoul(std::string(arg.substr(13)));
+        } else if (arg.rfind("--payload-size=", 0) == 0) {
+            payloadSize = std::stoul(std::string(arg.substr(15)));
         } else if (arg.rfind("--strategy=", 0) == 0) {
             targetStrategy = std::string(arg.substr(11));
         } else {
@@ -145,6 +151,14 @@ int main(int argc, char* argv[])
 
     std::filesystem::path xsdPath = "/tmp/benchmark_order.xsd";
     createTempXsd(xsdPath);
+
+    std::string benchXmlMsg = validXmlMsg;
+    if (payloadSize > validXmlMsg.size()) {
+        const std::size_t padLen = payloadSize - validXmlMsg.size();
+        benchXmlMsg = fmt::format(
+            "<order><customer>Alice</customer><item>Widget{}</item><quantity>5</quantity></order>",
+            std::string(padLen, 'X'));
+    }
 
     std::vector<Proxy::Benchmark::BenchmarkResult> results;
 
@@ -260,7 +274,7 @@ int main(int argc, char* argv[])
         // Brief delay to allow UDP socket binding
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
-        auto envelope = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(validXmlMsg)).value();
+        auto envelope = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(benchXmlMsg)).value();
         Common::Compat::span<const std::byte> msgSpan(envelope.data(), envelope.size());
 
         auto startAll = std::chrono::steady_clock::now();
@@ -315,7 +329,7 @@ int main(int argc, char* argv[])
         res.medianLatencyUs = latenciesUs.empty() ? 0 : latenciesUs[latenciesUs.size() / 2];
         res.p95LatencyUs = latenciesUs.empty() ? 0 : latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.95)];
         res.p99LatencyUs = latenciesUs.empty() ? 0 : latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.99)];
-        res.throughputMBps = (count * validXmlMsg.size()) / (sec * 1024.0 * 1024.0);
+        res.throughputMBps = (count * benchXmlMsg.size()) / (sec * 1024.0 * 1024.0);
 
         results.push_back(res);
 
@@ -372,7 +386,7 @@ int main(int argc, char* argv[])
         // Brief delay to allow UDS socket binding
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
-        auto envelope = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(validXmlMsg)).value();
+        auto envelope = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(benchXmlMsg)).value();
         Common::Compat::span<const std::byte> msgSpan(envelope.data(), envelope.size());
 
         auto startAll = std::chrono::steady_clock::now();
@@ -427,7 +441,7 @@ int main(int argc, char* argv[])
         res.medianLatencyUs = latenciesUs.empty() ? 0 : latenciesUs[latenciesUs.size() / 2];
         res.p95LatencyUs = latenciesUs.empty() ? 0 : latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.95)];
         res.p99LatencyUs = latenciesUs.empty() ? 0 : latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.99)];
-        res.throughputMBps = (count * validXmlMsg.size()) / (sec * 1024.0 * 1024.0);
+        res.throughputMBps = (count * benchXmlMsg.size()) / (sec * 1024.0 * 1024.0);
 
         results.push_back(res);
 
@@ -486,7 +500,7 @@ int main(int argc, char* argv[])
 
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
-        auto envelope = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(validXmlMsg)).value();
+        auto envelope = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(benchXmlMsg)).value();
         Common::Compat::span<const std::byte> msgSpan(envelope.data(), envelope.size());
 
         auto startAll = std::chrono::steady_clock::now();
@@ -548,7 +562,7 @@ int main(int argc, char* argv[])
         res.medianLatencyUs = latenciesUs.empty() ? 0 : latenciesUs[latenciesUs.size() / 2];
         res.p95LatencyUs = latenciesUs.empty() ? 0 : latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.95)];
         res.p99LatencyUs = latenciesUs.empty() ? 0 : latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.99)];
-        res.throughputMBps = (count * validXmlMsg.size()) / (sec * 1024.0 * 1024.0);
+        res.throughputMBps = (count * benchXmlMsg.size()) / (sec * 1024.0 * 1024.0);
 
         results.push_back(res);
 
@@ -589,7 +603,7 @@ int main(int argc, char* argv[])
 
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
-        auto envelope = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(validXmlMsg)).value();
+        auto envelope = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(benchXmlMsg)).value();
         Common::Compat::span<const std::byte> msgSpan(envelope.data(), envelope.size());
 
         auto startAll = std::chrono::steady_clock::now();
@@ -651,7 +665,7 @@ int main(int argc, char* argv[])
         res.medianLatencyUs = latenciesUs.empty() ? 0 : latenciesUs[latenciesUs.size() / 2];
         res.p95LatencyUs = latenciesUs.empty() ? 0 : latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.95)];
         res.p99LatencyUs = latenciesUs.empty() ? 0 : latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.99)];
-        res.throughputMBps = (count * validXmlMsg.size()) / (sec * 1024.0 * 1024.0);
+        res.throughputMBps = (count * benchXmlMsg.size()) / (sec * 1024.0 * 1024.0);
 
         results.push_back(res);
         std::this_thread::sleep_for(std::chrono::milliseconds(50));

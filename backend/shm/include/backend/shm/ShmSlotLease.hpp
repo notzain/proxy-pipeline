@@ -6,20 +6,30 @@
 namespace Proxy::Backend::Shm {
 
 class ShmRingBuffer;
+class ShmSlabAllocator;
 struct ShmSlot;
 
 /**
- * @brief Pre-allocated completion context linking a leased in-flight `ShmSlot` to its `Backend::Lease`.
+ * @brief Settlement context that keeps a zero-copy shared-memory message alive until processed.
  *
- * When a consumer receives a zero-copy leased view directly from shared memory (`ShmRingBuffer::popSlot`),
- * the ring slot cannot be recycled for producer overwrites until the handler finishes processing the message.
- * `ShmSlotLease` holds the slot pointer, the target release sequence number (`pos + capacity`), and whether
- * `notFullSync` must be notified upon completion.
+ * `ShmRingBuffer::popFrame()` populates an `IngressFrame` pointing directly into shared
+ * memory (`ShmSlot::payload` or a `ShmSlabAllocator` block) with zero copying. To prevent
+ * producers from overwriting those bytes while a handler is still reading them, the slot
+ * remains locked until the handler settles the frame (`ack()`, `reject()`, or destruction).
+ *
+ * On settlement, `settle()`:
+ * 1. Returns any attached out-of-band slab block (`slabIndex != InvalidSlabIndex`) to `ShmSlabAllocator`.
+ * 2. Advances `ShmSlot::sequence` to `releaseSequence` (`pos + capacity`) so producers can reuse the slot.
+ * 3. Signals `notFullSync` to wake a waiting producer if the ring was full when the slot was claimed.
  */
 struct ShmSlotLease {
+    static constexpr std::uint32_t InvalidSlabIndex = 0xFFFFFFFFU;
+
     ShmRingBuffer* ring { nullptr };
+    ShmSlabAllocator* slab { nullptr };
     ShmSlot* slot { nullptr };
     std::uint64_t releaseSequence { 0 };
+    std::uint32_t slabIndex { InvalidSlabIndex };
     bool notifyNotFull { false };
 
     /**

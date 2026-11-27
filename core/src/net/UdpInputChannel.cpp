@@ -194,7 +194,7 @@ Common::Net::BatchResult UdpInputChannel::receiveBatch(
         if (dest.size() <= EnvelopePreambleSize) {
             return BatchResult::err({ 0, Common::Net::ReceiveFailure { std::make_error_code(std::errc::invalid_argument) } });
         }
-        const std::size_t frameSize = std::min(dest.size(), Backend::MaxEnvelopeFrameBytes);
+        const std::size_t frameSize = std::min(dest.size(), Backend::MaxEnvelopeFrameBytes + EnvelopePreambleSize);
         payloadSlots[i] = Common::Net::PollerBufferSlot {
             dest.subspan(EnvelopePreambleSize, frameSize - EnvelopePreambleSize),
             0

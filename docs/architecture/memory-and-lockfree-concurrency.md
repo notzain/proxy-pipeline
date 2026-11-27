@@ -21,10 +21,10 @@ The `common/` and `backend/interface/` libraries provide a high-performance foun
 ```mermaid
 flowchart TD
     subgraph Pool ["BufferPool (Pre-allocated Contiguous Memory)"]
-        B0["Block 0 (64 KB)"]
-        B1["Block 1 (64 KB)"]
-        B2["Block 2 (64 KB)"]
-        BN["Block N-1 (64 KB)"]
+        B0["Block 0 (65,664 B)"]
+        B1["Block 1 (65,664 B)"]
+        B2["Block 2 (65,664 B)"]
+        BN["Block N-1 (65,664 B)"]
     end
 
     subgraph State ["64-bit Tagged Treiber Free-List (32b ABA Tag + 32b Index)"]

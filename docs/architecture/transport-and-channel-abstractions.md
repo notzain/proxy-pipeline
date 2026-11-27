@@ -87,8 +87,10 @@ graph TD
 
 ### 1. `backend-shm` (POSIX Shared Memory)
 - **Use Case**: Inter-process communication on a single host requiring sub-microsecond latency.
-- **Implementation**: Circular ring buffer (`ShmRingBuffer`) mapped in `/dev/shm`.
-- **Synchronization**: Lock-free atomic indices (`writeIndex`, `readIndex`) separated across 64-byte hardware cache lines, coupled with `ShmSignaler` for adaptive spinning and futex sleeping.
+- **Implementation**: Circular ring buffer (`ShmRingBuffer`, header v4) mapped in a single `mmap` file (`/dev/shm` or configured path) with two-tier payload storage:
+  - **Inline fast path (`<= 1976` bytes)**: Stored directly inside the cache-aligned 2,048-byte `ShmSlot`.
+  - **Out-of-band slab (`1977 .. 65664` bytes)**: Stored in `ShmSlabAllocator` (a lock-free, index-based Treiber free-list embedded in the same `mmap` region) and referenced by `slabIndex` in `ShmSlot`, with zero-copy reclamation via `ShmSlotLease`.
+- **Synchronization**: Lock-free atomic indices (`writeIndex`, `readIndex`, `slabHead`) separated across 64-byte hardware cache lines, coupled with `ShmSignaler` for adaptive spinning and futex/condvar sleeping.
 
 ### 2. `backend-socket` (Network UDP)
 - **Use Case**: Cross-host distributed messaging and external gateway ingress/egress.
