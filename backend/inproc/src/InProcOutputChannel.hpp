@@ -8,7 +8,7 @@
 namespace Proxy::Backend::InProc {
 
 /**
- * @brief In-process message output channel publishing to a lock-free SpscQueue ring.
+ * @brief In-process message output channel publishing to a lock-free ConcurrentQueue ring.
  */
 class InProcOutputChannel : public ::Backend::IOutputChannel {
 public:

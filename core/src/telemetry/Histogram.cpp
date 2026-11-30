@@ -77,11 +77,12 @@ void Histogram::observe(double value) noexcept
     m_count.fetch_add(1, std::memory_order_relaxed);
     atomicAddDouble(m_sumRawBits, value);
 
-    // Cumulative histogram: increment all buckets where bound >= value
-    for (auto& bucket : m_buckets) {
-        if (value <= bucket.upperBond) {
-            bucket.count.fetch_add(1, std::memory_order_relaxed);
-        }
+    // Increment only the first bucket whose upper bound >= value (O(log N) search + 1 atomic op);
+    // cumulative counts are computed on read inside snapshot().
+    const auto it = std::lower_bound(m_bounds.begin(), m_bounds.end(), value);
+    if (it != m_bounds.end()) {
+        const auto idx = static_cast<std::size_t>(std::distance(m_bounds.begin(), it));
+        m_buckets[idx].count.fetch_add(1, std::memory_order_relaxed);
     }
 }
 
@@ -113,8 +114,10 @@ Histogram::Snapshot Histogram::snapshot() const
     snap.sum = sum();
     snap.buckets.reserve(m_buckets.size());
 
+    uint64_t cumulative = 0;
     for (const auto& b : m_buckets) {
-        snap.buckets.emplace_back(b.upperBond, b.count.load(std::memory_order_relaxed));
+        cumulative += b.count.load(std::memory_order_relaxed);
+        snap.buckets.emplace_back(b.upperBond, cumulative);
     }
     return snap;
 }

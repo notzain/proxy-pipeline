@@ -31,6 +31,11 @@ if(NOT TARGET common)
             "${CMAKE_CURRENT_SOURCE_DIR}/src"
     )
 
+    target_include_directories(common
+        SYSTEM PUBLIC
+            "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party>"
+    )
+
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND PROXY_ENABLE_LIBURING)
         target_link_libraries(common PRIVATE liburing::liburing)
         target_compile_definitions(common PRIVATE PROXY_HAS_LIBURING=1)

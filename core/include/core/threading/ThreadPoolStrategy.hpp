@@ -3,8 +3,7 @@
 #include "backend/message/IngressFrame.hpp"
 #include "common/compat/Jthread.hpp"
 #include "common/net/FlowController.hpp"
-#include "common/queue/MpmcQueue.hpp"
-#include "common/queue/SpscQueue.hpp"
+#include "common/queue/ConcurrentQueue.hpp"
 #include "core/threading/IExecutionStrategy.hpp"
 #include <atomic>
 #include <cstddef>
@@ -20,18 +19,21 @@ namespace Core::Threading {
  * @brief Thread-pool based execution strategy.
  *
  * Dedicated polling threads read zero-copy `IngressFrame` descriptors from input channels
- * and enqueue them onto partitioned SPSC queues (`strictFifo = true`) or a shared MPMC queue
- * (`strictFifo = false`). A fixed-size pool of worker threads consumes and processes
- * the frames concurrently. Handler access serialization can be enabled when callbacks
- * and step() must not overlap.
+ * and bulk-enqueue them onto partitioned per-worker queues (`strictFifo = true`) or a shared
+ * queue (`strictFifo = false`) backed directly by `Common::Queue::BlockingConcurrentQueue`
+ * with explicit per-thread producer/consumer tokens. Handler access serialization can be
+ * enabled when callbacks and step() must not overlap.
  */
 class ThreadPoolStrategy : public IExecutionStrategy {
 public:
+    static constexpr std::size_t WorkerQueueCapacity = 1024;
+    static constexpr std::size_t SharedQueueCapacity = 4096;
+
     /**
      * @brief Constructs ThreadPoolStrategy with a specified number of worker threads.
      *
      * @param numWorkerThreads Number of pool workers. Defaults to hardware concurrency.
-     * @param strictFifo When true (default), messages from the same client flow/channel are pinned to the same worker via dedicated per-worker SPSC queues to guarantee strict FIFO ordering. When false, incoming tasks are enqueued onto a shared lock-free MPMC queue where worker threads consume them concurrently for unconstrained parallel throughput.
+     * @param strictFifo When true (default), messages from the same client flow/channel are pinned to the same worker via dedicated per-worker queues to guarantee strict FIFO ordering. When false, incoming tasks are enqueued onto a shared lock-free queue where worker threads consume them concurrently for unconstrained parallel throughput.
      * @param serializeHandlerAccess When true, processBatch() and step() calls are serialized.
      */
     explicit ThreadPoolStrategy(
@@ -56,8 +58,8 @@ public:
     [[nodiscard]] bool isRunning() const noexcept override;
 
 private:
-    void ensureWorkerQueues();
-    void ensureSharedQueue();
+    void prepareWorkerQueues(std::size_t explicitProducers);
+    void prepareSharedQueue(std::size_t explicitProducers);
 
     std::size_t m_numWorkerThreads;
     bool m_strictFifo { true };
@@ -65,12 +67,11 @@ private:
     std::mutex m_handlerMutex;
     std::atomic<bool> m_running { false };
 
-    using QueueType = Common::Queue::SpscQueue<::Backend::IngressFrame, 1024>;
-    std::vector<std::unique_ptr<QueueType>> m_workerQueues;
+    using FrameQueue = Common::Queue::BlockingConcurrentQueue<::Backend::IngressFrame>;
+    std::vector<std::unique_ptr<FrameQueue>> m_workerQueues;
     std::vector<std::unique_ptr<Common::Net::FlowController>> m_workerFlowControllers;
 
-    using SharedQueueType = Common::Queue::MpmcQueue<::Backend::IngressFrame, 4096>;
-    std::unique_ptr<SharedQueueType> m_sharedQueue;
+    std::unique_ptr<FrameQueue> m_sharedQueue;
     std::unique_ptr<Common::Net::FlowController> m_sharedFlowController;
     std::vector<std::string> m_channelNames;
 

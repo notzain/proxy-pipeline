@@ -10,7 +10,7 @@
 namespace Proxy::Backend::InProc {
 
 /**
- * @brief In-process message input channel reading from a lock-free SpscQueue ring.
+ * @brief In-process message input channel reading from a lock-free ConcurrentQueue ring.
  */
 class InProcInputChannel : public ::Backend::IInputChannel {
 public:

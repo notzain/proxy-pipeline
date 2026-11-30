@@ -9,12 +9,16 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <iterator>
 #include <mutex>
+#include <optional>
 #include <utility>
 
 namespace Core::Threading {
 
 namespace {
+
+    using FrameQueue = Common::Queue::BlockingConcurrentQueue<::Backend::IngressFrame>;
 
     std::size_t computeFlowWorkerIndex(
         std::size_t channelIdx,
@@ -77,9 +81,6 @@ namespace {
         }
     }
 
-    using QueueType = Common::Queue::SpscQueue<::Backend::IngressFrame, 1024>;
-    using SharedQueueType = Common::Queue::MpmcQueue<::Backend::IngressFrame, 4096>;
-
     /**
      * @brief Identifies contiguous run of frames that hash to the same worker index.
      */
@@ -124,7 +125,6 @@ namespace {
         std::string_view channelName;
         ::Backend::IInputChannel& channel;
         std::size_t channelIdx { 0 };
-        bool singleInputChannel { true };
         Common::Compat::span<::Backend::IngressFrame> frames;
         Core::Telemetry::Counter& enqueueBlockingFallbackCounter;
         Core::Telemetry::Counter& ingressPauseCounter;
@@ -134,30 +134,72 @@ namespace {
     };
 
     /**
+     * @brief Bulk-enqueues a contiguous span of frames into a pre-allocated moodycamel queue
+     *        without heap allocation, applying cooperative backpressure if soft capacity is full.
+     */
+    void enqueueFrameSpan(
+        FrameQueue& queue,
+        Common::Queue::ProducerToken& producerToken,
+        std::size_t softCapacity,
+        Common::Compat::span<::Backend::IngressFrame> frames,
+        Core::Telemetry::Counter& fallbackCounter,
+        const Common::Compat::stop_token& stoken)
+    {
+        if (frames.empty()) {
+            return;
+        }
+        if (queue.size_approx() < softCapacity
+            && queue.try_enqueue_bulk(producerToken, std::make_move_iterator(frames.begin()), frames.size())) {
+            return;
+        }
+
+        fallbackCounter.increment();
+        std::uint32_t spins = 0;
+        while (!stoken.stop_requested()) {
+            if (queue.size_approx() < softCapacity
+                && queue.try_enqueue_bulk(producerToken, std::make_move_iterator(frames.begin()), frames.size())) {
+                return;
+            }
+            if (++spins < 64) {
+                std::this_thread::yield();
+            } else {
+                std::this_thread::sleep_for(std::chrono::microseconds(50));
+            }
+        }
+    }
+
+    /**
      * @brief Ingests zero-copy frames and enqueues them onto the shared MPMC work queue.
      */
     bool pollUnconstrained(
         const PollerContext& ctx,
-        SharedQueueType& sharedQueue,
+        FrameQueue& sharedQueue,
+        Common::Queue::ProducerToken& producerToken,
         Common::Net::FlowController* flowController)
     {
         if (flowController) {
             updateIngressFlowControl(
                 ctx.channel,
-                flowController->update(sharedQueue.size()),
+                flowController->update(sharedQueue.size_approx()),
                 ctx.ingressPauseCounter,
                 ctx.ingressResumeCounter);
         }
 
         const auto outcome = Detail::pollChannelBatch(ctx.channel, ctx.frames, ctx.timeout);
+        if (outcome.receivedCount == 0) {
+            return outcome.keepRunning;
+        }
         const auto chIdx = static_cast<std::uint16_t>(ctx.channelIdx);
         for (std::size_t i = 0; i < outcome.receivedCount; ++i) {
             ctx.frames[i].setChannelIndex(chIdx);
-            if (!sharedQueue.tryPush(std::move(ctx.frames[i]))) {
-                ctx.enqueueBlockingFallbackCounter.increment();
-                sharedQueue.push(std::move(ctx.frames[i]), ctx.stoken);
-            }
         }
+        enqueueFrameSpan(
+            sharedQueue,
+            producerToken,
+            ThreadPoolStrategy::SharedQueueCapacity,
+            ctx.frames.first(outcome.receivedCount),
+            ctx.enqueueBlockingFallbackCounter,
+            ctx.stoken);
         return outcome.keepRunning;
     }
 
@@ -166,12 +208,13 @@ namespace {
      */
     bool pollStrictFifo(
         const PollerContext& ctx,
-        Common::Compat::span<const std::unique_ptr<QueueType>> queues,
+        Common::Compat::span<const std::unique_ptr<FrameQueue>> queues,
+        Common::Compat::span<Common::Queue::ProducerToken> producerTokens,
         Common::Compat::span<const std::unique_ptr<Common::Net::FlowController>> flowControllers)
     {
         bool anyThrottled = false;
         for (std::size_t i = 0; i < queues.size() && i < flowControllers.size(); ++i) {
-            if (flowControllers[i] && flowControllers[i]->update(queues[i]->size())) {
+            if (flowControllers[i] && flowControllers[i]->update(queues[i]->size_approx())) {
                 anyThrottled = true;
             }
         }
@@ -182,7 +225,7 @@ namespace {
             return outcome.keepRunning;
         }
 
-        // Coalesce consecutive frames hashing to the same worker to amortize queue atomic/mutex overhead.
+        // Coalesce consecutive frames hashing to the same worker to amortize queue atomic overhead.
         const std::size_t numWorkers = queues.size();
         const auto chIdx = static_cast<std::uint16_t>(ctx.channelIdx);
         std::size_t runStart = 0;
@@ -192,88 +235,68 @@ namespace {
                 runStart, outcome.receivedCount, ctx.channelIdx, ctx.frames, workerIdx, numWorkers);
             const std::size_t runCount = runEnd - runStart;
 
-            auto populateFrames = [&](::Backend::IngressFrame& slot, std::size_t idx) {
-                const std::size_t pktIdx = runStart + idx;
-                ctx.frames[pktIdx].setChannelIndex(chIdx);
-                slot = std::move(ctx.frames[pktIdx]);
-            };
-
-            // With 1 input channel, this poller is the sole producer for every worker SpscQueue (true 1P:1C),
-            // bypassing the producer mutex. Multiple channels can hash to the same worker and must synchronize.
-            if (ctx.singleInputChannel) {
-                if (!queues[workerIdx]->tryPushBatchSingleProducer(runCount, populateFrames)) {
-                    ctx.enqueueBlockingFallbackCounter.increment();
-                    queues[workerIdx]->pushBatchSingleProducer(runCount, populateFrames, ctx.stoken);
-                }
-            } else {
-                if (!queues[workerIdx]->tryPushBatch(runCount, populateFrames)) {
-                    ctx.enqueueBlockingFallbackCounter.increment();
-                    queues[workerIdx]->pushBatch(runCount, populateFrames, ctx.stoken);
-                }
+            for (std::size_t i = runStart; i < runEnd; ++i) {
+                ctx.frames[i].setChannelIndex(chIdx);
             }
+            enqueueFrameSpan(
+                *queues[workerIdx],
+                producerTokens[workerIdx],
+                ThreadPoolStrategy::WorkerQueueCapacity,
+                ctx.frames.subspan(runStart, runCount),
+                ctx.enqueueBlockingFallbackCounter,
+                ctx.stoken);
 
             runStart = runEnd;
         }
         return outcome.keepRunning;
     }
 
-    void runSharedQueueWorker(
+    /**
+     * @brief Unified worker loop with a persistent thread-local `ConsumerToken` and reusable
+     *        64-frame stack buffer (zero per-drain buffer construction/destruction).
+     */
+    void runWorkerLoop(
         Handler::IHandler& handler,
-        SharedQueueType& sharedQueue,
+        FrameQueue& queue,
         Common::Compat::span<const std::string> channelNames,
         std::mutex* handlerMutex,
         Common::Compat::stop_token stoken)
     {
         std::size_t invalidEnvelopeCount = 0;
-        std::uint32_t idleSpins = 0;
+        Common::Queue::ConsumerToken consumerToken(queue);
+        std::array<::Backend::IngressFrame, 64> batchFrames;
 
-        auto drainOnce = [&]() -> std::size_t {
-            std::array<::Backend::IngressFrame, 32> batchFrames;
-            std::size_t loaded = 0;
-            const std::size_t count = sharedQueue.popBatch(32, [&](::Backend::IngressFrame&& frame) {
-                batchFrames[loaded++] = std::move(frame);
-            });
-            if (count > 0) {
-                drainWorkerFrames(
-                    handler,
-                    channelNames,
-                    Common::Compat::span<const ::Backend::IngressFrame>(batchFrames.data(), count),
-                    invalidEnvelopeCount,
-                    handlerMutex);
+        auto dispatchPopped = [&](std::size_t popped) {
+            drainWorkerFrames(
+                handler,
+                channelNames,
+                Common::Compat::span<const ::Backend::IngressFrame>(batchFrames.data(), popped),
+                invalidEnvelopeCount,
+                handlerMutex);
+            // Release BufferPool / SHM / MappedFile leases immediately after batch processing.
+            for (std::size_t i = 0; i < popped; ++i) {
+                batchFrames[i].reset();
             }
-            return count;
         };
 
         while (!stoken.stop_requested()) {
-            if (drainOnce() > 0) {
-                idleSpins = 0;
-            } else if (++idleSpins < 64) {
-                // Brief yield phase absorbs micro-bursts at low latency before sleeping to save CPU.
-                std::this_thread::yield();
-            } else {
-                std::this_thread::sleep_for(std::chrono::microseconds(200));
+            std::size_t popped = queue.try_dequeue_bulk(consumerToken, batchFrames.data(), batchFrames.size());
+            if (popped == 0) {
+                popped = queue.wait_dequeue_bulk_timed(
+                    consumerToken, batchFrames.data(), batchFrames.size(), std::chrono::milliseconds(1));
+            }
+            if (popped > 0) {
+                dispatchPopped(popped);
             }
         }
-        while (drainOnce() > 0) { }
-    }
 
-    void runStrictFifoWorker(
-        Handler::IHandler& handler,
-        QueueType& workerQueue,
-        Common::Compat::span<const std::string> channelNames,
-        std::mutex* handlerMutex,
-        Common::Compat::stop_token stoken)
-    {
-        std::size_t invalidEnvelopeCount = 0;
-        auto dispatchSpan = [&](Common::Compat::span<const ::Backend::IngressFrame> frames) {
-            drainWorkerFrames(handler, channelNames, frames, invalidEnvelopeCount, handlerMutex);
-        };
-
-        while (!stoken.stop_requested()) {
-            // drainContiguous yields a direct span into the ring buffer, avoiding per-frame moves out of the queue.
-            workerQueue.drainContiguous(64, dispatchSpan, stoken);
+        while (true) {
+            const std::size_t popped = queue.try_dequeue_bulk(consumerToken, batchFrames.data(), batchFrames.size());
+            if (popped == 0) {
+                break;
+            }
+            dispatchPopped(popped);
         }
-        while (workerQueue.tryDrainContiguous(64, dispatchSpan) > 0) { }
     }
 
     void joinThreads(std::vector<Common::Compat::jthread>& threads)
@@ -288,26 +311,22 @@ namespace {
 
 } // namespace
 
-void ThreadPoolStrategy::ensureWorkerQueues()
+void ThreadPoolStrategy::prepareWorkerQueues(std::size_t explicitProducers)
 {
-    if (!m_workerQueues.empty()) {
-        return;
-    }
+    m_workerQueues.clear();
+    m_workerFlowControllers.clear();
     m_workerQueues.reserve(m_numWorkerThreads);
     m_workerFlowControllers.reserve(m_numWorkerThreads);
     for (std::size_t i = 0; i < m_numWorkerThreads; ++i) {
-        m_workerQueues.emplace_back(std::make_unique<QueueType>());
-        m_workerFlowControllers.emplace_back(std::make_unique<Common::Net::FlowController>(QueueType::BufferCapacity));
+        m_workerQueues.emplace_back(std::make_unique<FrameQueue>(WorkerQueueCapacity, explicitProducers, 0));
+        m_workerFlowControllers.emplace_back(std::make_unique<Common::Net::FlowController>(WorkerQueueCapacity));
     }
 }
 
-void ThreadPoolStrategy::ensureSharedQueue()
+void ThreadPoolStrategy::prepareSharedQueue(std::size_t explicitProducers)
 {
-    if (m_sharedQueue) {
-        return;
-    }
-    m_sharedQueue = std::make_unique<SharedQueueType>();
-    m_sharedFlowController = std::make_unique<Common::Net::FlowController>(SharedQueueType::BufferCapacity);
+    m_sharedQueue = std::make_unique<FrameQueue>(SharedQueueCapacity, explicitProducers, 0);
+    m_sharedFlowController = std::make_unique<Common::Net::FlowController>(SharedQueueCapacity);
 }
 
 ThreadPoolStrategy::ThreadPoolStrategy(
@@ -321,22 +340,11 @@ ThreadPoolStrategy::ThreadPoolStrategy(
     if (m_numWorkerThreads == 0) {
         m_numWorkerThreads = std::max(2UL, static_cast<std::size_t>(std::thread::hardware_concurrency()));
     }
-
-    if (m_strictFifo) {
-        ensureWorkerQueues();
-    } else {
-        ensureSharedQueue();
-    }
 }
 
 void ThreadPoolStrategy::setStrictFifo(bool enable) noexcept
 {
     m_strictFifo = enable;
-    if (enable) {
-        ensureWorkerQueues();
-    } else {
-        ensureSharedQueue();
-    }
 }
 
 bool ThreadPoolStrategy::isStrictFifo() const noexcept
@@ -361,6 +369,8 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
     });
 
     const auto channelCount = m_channelNames.size();
+    const std::size_t explicitProducers = std::max<std::size_t>(1, channelCount);
+
     auto& metrics = Core::Telemetry::MetricsRegistry::instance();
     auto* enqueueBlockingFallbackCounter = &metrics.counter(
         "queue_enqueue_blocking_fallbacks_total",
@@ -374,39 +384,33 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
     PROXY_LOG_INFO("Starting thread pool", Proxy::Log::LogField("workerCount", m_numWorkerThreads), channelCount);
 
     if (m_strictFifo) {
-        ensureWorkerQueues();
+        prepareWorkerQueues(explicitProducers);
     } else {
-        ensureSharedQueue();
+        prepareSharedQueue(explicitProducers);
     }
 
-    // 1. Launch pool worker threads with partitioned queues
+    // 1. Launch pool worker threads
     for (std::size_t i = 0; i < m_numWorkerThreads; ++i) {
         m_workerThreads.emplace_back([this, &handler, i](Common::Compat::stop_token stopToken) {
             const Common::Compat::span<const std::string> channelNamesSpan(m_channelNames.data(), m_channelNames.size());
             std::mutex* handlerMutex = m_serializeHandlerAccess ? &m_handlerMutex : nullptr;
-
-            if (!m_strictFifo) {
-                runSharedQueueWorker(handler, *m_sharedQueue, channelNamesSpan, handlerMutex, stopToken);
-                return;
-            }
-            runStrictFifoWorker(handler, *m_workerQueues[i], channelNamesSpan, handlerMutex, stopToken);
+            FrameQueue& targetQueue = m_strictFifo ? *m_workerQueues[i] : *m_sharedQueue;
+            runWorkerLoop(handler, targetQueue, channelNamesSpan, handlerMutex, stopToken);
         });
     }
 
-    // 2. Launch channel poller threads to enqueue message frames
+    // 2. Launch channel poller threads with explicit per-queue ProducerTokens
     const bool enforceFifo = m_strictFifo;
-    const bool singleInputChannel = (channelCount <= 1);
     std::size_t channelIdx = 0;
-    handler.forEachInputChannel([this, channelTimeout, enforceFifo, singleInputChannel, &channelIdx, enqueueBlockingFallbackCounter, ingressPauseCounter, ingressResumeCounter](::Backend::IInputChannel& channel) {
+    handler.forEachInputChannel([this, channelTimeout, enforceFifo, &channelIdx, enqueueBlockingFallbackCounter, ingressPauseCounter, ingressResumeCounter](::Backend::IInputChannel& channel) {
         auto* channelPtr = &channel;
         const auto currentChannelIdx = channelIdx++;
-        m_channelThreads.emplace_back([this, channelName = channel.name(), channelPtr, currentChannelIdx, singleInputChannel, channelTimeout, enforceFifo, enqueueBlockingFallbackCounter, ingressPauseCounter, ingressResumeCounter](Common::Compat::stop_token stopToken) {
+        m_channelThreads.emplace_back([this, channelName = channel.name(), channelPtr, currentChannelIdx, channelTimeout, enforceFifo, enqueueBlockingFallbackCounter, ingressPauseCounter, ingressResumeCounter](Common::Compat::stop_token stopToken) {
             std::array<::Backend::IngressFrame, 64> batchFrames;
             PollerContext ctx {
                 channelName,
                 *channelPtr,
                 currentChannelIdx,
-                singleInputChannel,
                 Common::Compat::span<::Backend::IngressFrame>(batchFrames.data(), batchFrames.size()),
                 *enqueueBlockingFallbackCounter,
                 *ingressPauseCounter,
@@ -415,10 +419,21 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
                 stopToken
             };
 
+            std::optional<Common::Queue::ProducerToken> sharedProducerToken;
+            std::vector<Common::Queue::ProducerToken> workerProducerTokens;
+            if (enforceFifo) {
+                workerProducerTokens.reserve(m_workerQueues.size());
+                for (const auto& wq : m_workerQueues) {
+                    workerProducerTokens.emplace_back(*wq);
+                }
+            } else {
+                sharedProducerToken.emplace(*m_sharedQueue);
+            }
+
             while (!stopToken.stop_requested() && m_running.load(std::memory_order_acquire)) {
                 const bool ok = enforceFifo
-                    ? pollStrictFifo(ctx, m_workerQueues, m_workerFlowControllers)
-                    : pollUnconstrained(ctx, *m_sharedQueue, m_sharedFlowController.get());
+                    ? pollStrictFifo(ctx, m_workerQueues, workerProducerTokens, m_workerFlowControllers)
+                    : pollUnconstrained(ctx, *m_sharedQueue, *sharedProducerToken, m_sharedFlowController.get());
                 if (!ok) {
                     break;
                 }
@@ -453,13 +468,6 @@ void ThreadPoolStrategy::stop()
 
     for (auto& t : m_workerThreads) {
         t.request_stop();
-    }
-
-    if (m_sharedQueue) {
-        m_sharedQueue->stop();
-    }
-    for (const auto& wq : m_workerQueues) {
-        wq->stop();
     }
 }
 
