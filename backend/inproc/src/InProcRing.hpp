@@ -1,44 +1,40 @@
 #pragma once
 
+#include "backend/message/IngressFrame.hpp"
 #include "common/compat/Span.hpp"
-#include "common/memory/SmallSpanBuffer.hpp"
+#include "common/memory/BufferPool.hpp"
 #include "common/queue/ConcurrentQueue.hpp"
-#include <algorithm>
 #include <atomic>
 #include <cstddef>
-#include <vector>
+#include <memory>
 
 namespace Proxy::Backend::InProc {
 
 /**
- * @brief Lock-free in-memory message queue supporting batch pushing and draining,
- *        backed directly by `Common::Queue::ConcurrentQueue`.
+ * @brief Lock-free in-memory message ring backed by `Common::Queue::ConcurrentQueue<IngressFrame>`
+ *        and a shared `Common::Memory::BufferPool`.
+ *
+ * Producers copy each message once into a pre-allocated `BufferPool` block and hand the resulting
+ * `IngressFrame` directly to consumers via `drain()`—zero steady-state heap allocations and no
+ * second copy on receive. Oversized (> blockSize) or burst-overflow payloads fall back cleanly to
+ * owned heap buffers via `IngressFrame::assignOwned()`.
  */
 class InProcRing {
 public:
     static constexpr std::size_t DefaultCapacity = 16384;
 
-    using QueueType = Common::Queue::ConcurrentQueue<std::vector<std::byte>>;
+    using QueueType = Common::Queue::ConcurrentQueue<::Backend::IngressFrame>;
 
-    InProcRing();
+    explicit InProcRing(std::shared_ptr<Common::Memory::BufferPool> pool = nullptr);
     ~InProcRing();
 
     bool push(Common::Compat::span<const std::byte> message);
     std::size_t pushBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages);
 
-    template <typename ConsumerFn>
-    std::size_t drain(std::size_t maxCount, ConsumerFn&& consumer)
-    {
-        if (maxCount == 0) {
-            return 0;
-        }
-        Common::Memory::SmallSpanBuffer<std::vector<std::byte>, 64> batch(maxCount);
-        const std::size_t popped = m_queue.try_dequeue_bulk(m_consumerToken, batch.data(), maxCount);
-        if (popped > 0) {
-            consumer(Common::Compat::span<const std::vector<std::byte>>(batch.data(), popped));
-        }
-        return popped;
-    }
+    /**
+     * @brief Dequeues up to `outFrames.size()` ready frames directly into caller-owned slots.
+     */
+    std::size_t drain(Common::Compat::span<::Backend::IngressFrame> outFrames);
 
     void stop() noexcept;
 
@@ -46,6 +42,11 @@ public:
     [[nodiscard]] bool empty() const noexcept;
 
 private:
+    [[nodiscard]] ::Backend::IngressFrame makeFrame(Common::Compat::span<const std::byte> message) const;
+
+    // Declared before m_queue so any remaining pooled IngressFrames are destroyed
+    // (returning their blocks) while m_pool is still alive.
+    std::shared_ptr<Common::Memory::BufferPool> m_pool;
     QueueType m_queue;
     Common::Queue::ConsumerToken m_consumerToken;
     std::atomic<bool> m_stopped { false };

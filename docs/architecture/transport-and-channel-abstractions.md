@@ -78,7 +78,7 @@ graph TD
         SHM["backend-shm<br/>(POSIX Shared Memory Ring Buffer)"]
         SOCK["backend-socket<br/>(UDP with io_uring / kqueue / POSIX)"]
         UDS["backend-uds<br/>(Unix Domain Socket DGRAM/SEQPACKET)"]
-        INPROC["backend-inproc<br/>(Lock-free Spsc/Mpmc Ring Queues)"]
+        INPROC["backend-inproc<br/>(Pooled ConcurrentQueue<IngressFrame> Rings)"]
         SIM["backend-sim<br/>(Simulation Interception & Hold Sockets)"]
         FILEB["backend-file<br/>(Directory Polling & File System)"]
         VEND["backend-vendor<br/>(3rd-Party Transport SDK & Leased Views)"]
@@ -104,7 +104,7 @@ graph TD
 
 ### 4. `backend-inproc` (In-Process Queues)
 - **Use Case**: High-speed monolithic benchmarking or single-process deployment where multi-process isolation is not required.
-- **Implementation**: Direct memory transfers over lock-free single-producer single-consumer queues (`Common::Queue::SpscQueue`).
+- **Implementation**: Direct in-memory `IngressFrame` handoff over `InProcRing` (`Common::Queue::ConcurrentQueue<Backend::IngressFrame>`) backed by the backend's shared `Common::Memory::BufferPool`. Producers copy once into a pooled block and consumers dequeue directly into `receiveBatch()` frames with zero steady-state heap allocations; oversized (> 64 KB) or burst-overflow payloads fall back seamlessly to `IngressFrame::assignOwned()`.
 
 ### 5. `backend-sim` (Interactive Simulation)
 - **Use Case**: Step-by-step interactive visual simulation and deterministic trace testing.

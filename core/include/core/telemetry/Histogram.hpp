@@ -85,6 +85,11 @@ public:
     void observe(double value) noexcept;
 
     /**
+     * @brief Resets all bucket counts, observation count, and sum to zero.
+     */
+    void reset() noexcept;
+
+    /**
      * @brief Captures a consistent snapshot of the histogram counters.
      */
     [[nodiscard]] Snapshot snapshot() const;

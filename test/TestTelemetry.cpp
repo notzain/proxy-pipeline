@@ -176,3 +176,38 @@ TEST_CASE("Core::Telemetry integration with IHandler pipeline execution", "[tele
     REQUIRE(snap.count == 1);
     REQUIRE(snap.sum > 0.0);
 }
+
+TEST_CASE("Core::Telemetry::MetricsRegistry built-in metrics stay valid across clear()", "[telemetry]")
+{
+    auto& reg = Core::Telemetry::MetricsRegistry::instance();
+    reg.clear();
+
+    auto& ingressFast = reg.messagesIngressCounter();
+    auto& ingressByName = reg.counter("messages_ingress_total");
+    CHECK(&ingressFast == &ingressByName);
+
+    auto& latencyFast = reg.messageProcessingLatencyHistogram();
+    auto& latencyByName = reg.latencyHistogram("message_processing_duration_us");
+    CHECK(&latencyFast == &latencyByName);
+
+    ingressFast.increment(7);
+    latencyFast.observe(12.5);
+    CHECK(ingressByName.value() == 7);
+    CHECK(latencyByName.count() == 1);
+
+    const std::string prom = reg.toPrometheus();
+    CHECK(prom.find("messages_ingress_total 7") != std::string::npos);
+    CHECK(prom.find("message_processing_duration_us_count 1") != std::string::npos);
+
+    reg.clear();
+    CHECK(ingressFast.value() == 0);
+    CHECK(latencyFast.count() == 0);
+    CHECK(latencyFast.sum() == 0.0);
+    for (const auto& [_, bucketCount] : latencyFast.snapshot().buckets) {
+        CHECK(bucketCount == 0);
+    }
+
+    // References acquired prior to clear() remain valid afterwards
+    ingressFast.increment(3);
+    CHECK(reg.counter("messages_ingress_total").value() == 3);
+}

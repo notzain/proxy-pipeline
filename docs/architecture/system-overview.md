@@ -49,7 +49,7 @@ flowchart TB
     subgraph Foundation ["Common Foundation (common/*)"]
         COMPAT["Common::Compat (span, jthread, stop_token, latch, atomic_wait)"]
         MEM["BufferPool, NotNull, Borrow, SmallSpanBuffer, ByteView"]
-        QUEUES["Lock-Free SpscQueue, MpmcQueue"]
+        QUEUES["Lock-Free ConcurrentQueue & BlockingConcurrentQueue"]
     end
 
     Control_Plane -->|Orchestrates processes & topologies| Core_Engine
@@ -97,7 +97,7 @@ Messages moving across the pipeline are encapsulated in a binary wire format ([`
 Execution is decoupled from handler logic through `HandlerRunner` and `IExecutionStrategy`:
 - **`SequentialStrategy`**: Deterministic, single-threaded execution ideal for unit testing, simulation, and strict sequential ordering.
 - **`DedicatedThreadStrategy`**: One dedicated polling thread per input channel with lock-free handoff, maximizing throughput for independent streams.
-- **`ThreadPoolStrategy`**: A worker thread pool fed by lock-free queues (`SpscQueue`), executing parallel batch processing for CPU-intensive tasks (e.g. schema verification).
+- **`ThreadPoolStrategy`**: A worker thread pool fed by pre-allocated lock-free queues (`Common::Queue::BlockingConcurrentQueue`), executing parallel batch processing for CPU-intensive tasks (e.g. schema verification) in either unconstrained work-stealing or flow-hashed strict-FIFO mode.
 
 ### Pillar V: Zero-External-Dependency C++17/20 Portability
 The codebase builds by default under C++20 while maintaining strict C++17 compatibility via `Common::Compat`:

@@ -25,7 +25,7 @@ flowchart TD
         subgraph CommonSuites ["Common & Foundation Tests"]
             T_COMPAT["TestCommonCompat.cpp<br/>(span, jthread, stop_token, latch)"]
             T_MEM["TestBufferPool.cpp / TestSmallSpanBuffer.cpp"]
-            T_QUEUES["TestSpscQueue.cpp / TestMpmcQueue.cpp"]
+            T_QUEUES["TestConcurrentQueue.cpp (moodycamel & IngressFrame)"]
             T_VAL["TestValueTypes.cpp (Borrow, NotNull, UniqueFd)"]
         end
 
@@ -85,28 +85,27 @@ Catch2 re-executes the `TEST_CASE` from the beginning for every `SECTION`, ensur
 
 ```cpp
 #include <catch2/catch_test_macros.hpp>
-#include "common/queue/SpscQueue.hpp"
+#include "common/queue/ConcurrentQueue.hpp"
 
-TEST_CASE("SpscQueue basic push and pop semantics", "[queue][spsc]")
+TEST_CASE("ConcurrentQueue basic enqueue and dequeue semantics", "[queue]")
 {
-    Common::Queue::SpscQueue<int, 4> queue;
+    Common::Queue::ConcurrentQueue<int> queue(16);
+    Common::Queue::ProducerToken ptok(queue);
+    Common::Queue::ConsumerToken ctok(queue);
 
     SECTION("Empty queue behavior") {
-        REQUIRE(queue.empty());
-        REQUIRE(queue.size() == 0);
-        REQUIRE_FALSE(queue.pop().has_value());
+        int val = 0;
+        REQUIRE_FALSE(queue.try_dequeue(ctok, val));
     }
 
-    SECTION("Pushing elements up to capacity") {
-        REQUIRE(queue.push(10));
-        REQUIRE(queue.push(20));
-        REQUIRE(queue.push(30));
-        REQUIRE(queue.size() == 3);
+    SECTION("Enqueuing and dequeuing elements in FIFO order") {
+        REQUIRE(queue.enqueue(ptok, 10));
+        REQUIRE(queue.enqueue(ptok, 20));
+        REQUIRE(queue.enqueue(ptok, 30));
 
-        // Pop elements in FIFO order
-        auto val = queue.pop();
-        REQUIRE(val.has_value());
-        REQUIRE(*val == 10);
+        int val = 0;
+        REQUIRE(queue.try_dequeue(ctok, val));
+        REQUIRE(val == 10);
     }
 }
 ```

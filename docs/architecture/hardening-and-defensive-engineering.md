@@ -48,7 +48,7 @@ The following matrix contrasts the failure modes and threat profiles of the prim
 
 #### What Hardening Entails
 - Strict type boundaries using `Common::Memory::ObserverPtr`, `Common::Memory::Borrow`, and `Common::Compat::span`.
-- Bounds checking in internal circular buffers (`SpscQueue`, `MpmcQueue`).
+- Lock-free pooled `IngressFrame` handoff over `Common::Queue::ConcurrentQueue` (`InProcRing`), with `BufferPool` ownership guarantees and clean overflow fallback via `IngressFrame::assignOwned()`.
 
 #### Why We Do NOT Use Checksums or Hashes
 - **Architectural Rationale**: Threads in the same process share an address space. If memory corruption occurs (e.g., wild pointer, stack corruption), the checking logic and the data structures are equally corrupted. Computing a CRC32 or SHA-256 for a pointer passed via an SPSC ring adds several hundred nanoseconds of latency and cache thrashing without offering any meaningful protection.

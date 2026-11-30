@@ -372,15 +372,9 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
     const std::size_t explicitProducers = std::max<std::size_t>(1, channelCount);
 
     auto& metrics = Core::Telemetry::MetricsRegistry::instance();
-    auto* enqueueBlockingFallbackCounter = &metrics.counter(
-        "queue_enqueue_blocking_fallbacks_total",
-        "Queue enqueue attempts that required the blocking path because capacity was unavailable or a producer was contending");
-    auto* ingressPauseCounter = &metrics.counter(
-        "ingress_backpressure_pause_events_total",
-        "Total number of times channel ingress was paused due to downstream queue saturation exceeding high watermark");
-    auto* ingressResumeCounter = &metrics.counter(
-        "ingress_backpressure_resume_events_total",
-        "Total number of times channel ingress was resumed after downstream queues cleared below low watermark");
+    auto* enqueueBlockingFallbackCounter = &metrics.enqueueBlockingFallbacksCounter();
+    auto* ingressPauseCounter = &metrics.ingressPauseEventsCounter();
+    auto* ingressResumeCounter = &metrics.ingressResumeEventsCounter();
     PROXY_LOG_INFO("Starting thread pool", Proxy::Log::LogField("workerCount", m_numWorkerThreads), channelCount);
 
     if (m_strictFifo) {

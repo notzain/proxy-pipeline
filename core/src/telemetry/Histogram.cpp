@@ -86,6 +86,15 @@ void Histogram::observe(double value) noexcept
     }
 }
 
+void Histogram::reset() noexcept
+{
+    m_count.store(0, std::memory_order_relaxed);
+    m_sumRawBits.store(0, std::memory_order_relaxed);
+    for (auto& bucket : m_buckets) {
+        bucket.count.store(0, std::memory_order_relaxed);
+    }
+}
+
 double Histogram::sum() const noexcept
 {
     uint64_t bits = m_sumRawBits.load(std::memory_order_relaxed);

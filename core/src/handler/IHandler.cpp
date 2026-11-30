@@ -17,13 +17,20 @@ namespace {
 
     void observeMessageLatencies(Common::Compat::span<const Backend::MessageView> messages)
     {
-        auto& latencyHist = Telemetry::MetricsRegistry::instance().latencyHistogram(
-            "message_processing_duration_us", "Message transit and processing duration in microseconds");
-        const uint64_t nowNs = Common::Compat::toEpochNs(Common::Compat::nowUtc());
+        uint64_t nowNs = 0;
+        Telemetry::Histogram* latencyHist = nullptr;
         for (const auto& message : messages) {
-            if (message.timestampNs() > 0 && nowNs >= message.timestampNs()) {
-                const double durationUs = static_cast<double>(nowNs - message.timestampNs()) / 1000.0;
-                latencyHist.observe(durationUs);
+            const uint64_t tsNs = message.timestampNs();
+            if (tsNs == 0) {
+                continue;
+            }
+            if (latencyHist == nullptr) {
+                latencyHist = &Telemetry::MetricsRegistry::instance().messageProcessingLatencyHistogram();
+                nowNs = Common::Compat::toEpochNs(Common::Compat::nowUtc());
+            }
+            if (nowNs >= tsNs) {
+                const double durationUs = static_cast<double>(nowNs - tsNs) / 1000.0;
+                latencyHist->observe(durationUs);
             }
         }
     }
@@ -50,8 +57,7 @@ namespace {
         if (!rejectChannel) {
             return;
         }
-        auto& dlqOverflowCounter = Telemetry::MetricsRegistry::instance().counter(
-            "dlq_overflow_dropped_total", "Total dropped messages lost due to full reject channel");
+        auto& dlqOverflowCounter = Telemetry::MetricsRegistry::instance().dlqOverflowDroppedCounter();
         for (std::size_t i = 0; i < messages.size(); ++i) {
             if (!results[i].is<::Backend::Dropped>()) {
                 continue;
