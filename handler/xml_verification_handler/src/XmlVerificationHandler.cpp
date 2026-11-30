@@ -86,13 +86,13 @@ struct XmlVerificationHandler::BatchPool {
         const std::size_t participants = m_workers.size() + 1;
         const std::size_t grain = std::max<std::size_t>(1, totalItems / (participants * 2));
 
-        const std::uint64_t nextEpoch = m_epoch.load(std::memory_order_relaxed) + 1;
+        const std::uint32_t nextEpoch = m_epoch.load(std::memory_order_relaxed) + 1;
         m_taskCtx = &fn;
         m_taskFn = trampoline;
         m_grain.store(grain, std::memory_order_relaxed);
         m_totalItems.store(totalItems, std::memory_order_relaxed);
         m_completed.store(0, std::memory_order_relaxed);
-        m_nextIndex.store(nextEpoch << 32, std::memory_order_release);
+        m_nextIndex.store(static_cast<std::uint64_t>(nextEpoch) << 32, std::memory_order_release);
 
         m_epoch.store(nextEpoch, std::memory_order_release);
         Common::Compat::atomic_notify_all(m_epoch);
@@ -106,13 +106,13 @@ struct XmlVerificationHandler::BatchPool {
     }
 
 private:
-    void executeChunks(std::uint64_t expectedEpoch)
+    void executeChunks(std::uint32_t expectedEpoch)
     {
         const std::size_t totalItems = m_totalItems.load(std::memory_order_acquire);
         const std::size_t grain = m_grain.load(std::memory_order_relaxed);
         std::uint64_t raw = m_nextIndex.load(std::memory_order_acquire);
         while (true) {
-            if ((raw >> 32) != expectedEpoch) {
+            if (static_cast<std::uint32_t>(raw >> 32) != expectedEpoch) {
                 return;
             }
             const std::size_t begin = static_cast<std::size_t>(raw & 0xFFFFFFFFULL);
@@ -131,9 +131,9 @@ private:
 
     void runWorker()
     {
-        std::uint64_t seenEpoch = 0;
+        std::uint32_t seenEpoch = 0;
         while (true) {
-            std::uint64_t curEpoch = m_epoch.load(std::memory_order_acquire);
+            std::uint32_t curEpoch = m_epoch.load(std::memory_order_acquire);
             if (curEpoch == seenEpoch) {
                 // Adaptive spin-wait before parking so bursty batches wake in nanoseconds.
                 for (int spin = 0; spin < 2048; ++spin) {
@@ -163,7 +163,7 @@ private:
 
     std::mutex m_dispatchMutex;
     std::vector<std::thread> m_workers;
-    alignas(64) std::atomic<std::uint64_t> m_epoch { 0 };
+    alignas(64) std::atomic<std::uint32_t> m_epoch { 0 };
     std::atomic<bool> m_stop { false };
     alignas(64) std::atomic<std::uint64_t> m_nextIndex { 0 };
     alignas(64) std::atomic<std::size_t> m_completed { 0 };
