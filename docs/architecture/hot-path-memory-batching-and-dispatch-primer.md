@@ -130,7 +130,7 @@ If you paused ingress at `depth >= 80%` and resumed immediately at `depth < 80%`
 ### Adaptive Spinning vs. Kernel Blocking (`ShmInputChannel` & `runWorkerLoop`)
 Pure busy-spinning (`while (true) {}`) burns 100% CPU when idle, whereas immediately sleeping or blocking in the kernel (`futex` / `pthread_cond_wait`) adds microsecond wake-up latency on every burst. Proxy bridges both:
 
-- **`ShmInputChannel`** (`backend/shm/src/ShmInputChannel.cpp`): Spins with `cpuPause()` for **64 iterations** to catch immediate bursts with zero syscalls, then falls back to `ShmSignaler::wait()`. On the producer/consumer side, `ShmRingBuffer` only triggers `ShmSignaler::notifyOne` on `wasEmpty` / `wasFull` state transitions.
+- **`ShmInputChannel`** (`backend/shm/src/ShmInputChannel.cpp`): Spins with `Common::Compat::SpinBackoff` (`cpuPause()` for **64 iterations**) to catch immediate bursts with zero syscalls, then falls back to `ShmRingBuffer::waitForReadable()` (`ShmSignaler::waitUntil()`). On the producer/consumer side, `ShmRingBuffer` only triggers `ShmSignaler::notifyOneIfWaiting()` when `waiters > 0`.
 - **`runWorkerLoop`** (`core/src/threading/ThreadPoolStrategy.cpp`): Drains up to **64 frames** into a persistent per-worker `std::array<Backend::IngressFrame, 64>` via `BlockingConcurrentQueue::try_dequeue_bulk()`, and falls back to `wait_dequeue_bulk_timed(..., 1 ms)` (backed by moodycamel's spin-before-sleep lightweight semaphore) when idle.
 
 ### Two Queue Topologies in `ThreadPoolStrategy`

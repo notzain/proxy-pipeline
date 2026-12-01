@@ -87,11 +87,11 @@ graph TD
 
 ### 1. `backend-shm` (POSIX Shared Memory)
 - **Use Case**: Inter-process communication on a single host requiring sub-microsecond latency.
-- **Implementation**: Circular ring buffer (`ShmRingBuffer`, header v4) mapped in a single `mmap` file (`/dev/shm` or configured path) with three-tier payload storage:
+- **Implementation**: Circular ring buffer (`ShmRingBuffer`, header v6) mapped via `ShmMapping` in a single `mmap` file (`/dev/shm` or configured path), anchored by `std::shared_ptr<ShmRingState>` so in-flight `ShmSlotLease` frames outlive ring moves/destruction, with three-tier payload storage:
   - **Inline fast path (`<= 1976` bytes)**: Stored directly inside the cache-aligned 2,048-byte `ShmSlot`.
   - **Out-of-band slab (`1977 .. 65664` bytes)**: Stored in `ShmSlabAllocator` (a lock-free, index-based Treiber free-list embedded in the same `mmap` region) and referenced by `slabIndex` in `ShmSlot`, with zero-copy reclamation via `ShmSlotLease`.
-  - **Out-of-band staged files (`> 65664` bytes, `FlagStagedFile`)**: Written with a 64-byte refcounted `StagedFileHeader` (`StagedFilePool` for `<= 4 MB` pooled reuse, or hybrid `writev` / `mmap` one-off files above `4 MB`) so multi-MB payloads pass through fixed-size slots without pinning the ring.
-- **Synchronization**: Lock-free atomic indices (`writeIndex`, `readIndex`, `slabHead`) separated across 64-byte hardware cache lines, coupled with `ShmSignaler` for adaptive spinning and futex/condvar sleeping.
+  - **Out-of-band staged files (`> 65664` bytes, `FlagStagedFile`)**: Handled by `ShmStagedStore`, writing a 64-byte refcounted `StagedFileHeader` (`StagedFilePool` for `<= 4 MB` pooled reuse, or hybrid `writev` / `mmap` one-off files above `4 MB`) so multi-MB payloads pass through fixed-size slots without pinning the ring.
+- **Synchronization**: Lock-free atomic indices (`writeIndex`, `readIndex`, `slabHead`) separated across 64-byte hardware cache lines, coupled with `ShmSignaler` (lock-free `sequence` + `waiters` counters using `SYS_futex` on Linux and adaptive backoff on macOS/POSIX, woken only when `waiters > 0`).
 
 ### 2. `backend-socket` (Network UDP)
 - **Use Case**: Cross-host distributed messaging and external gateway ingress/egress.
@@ -104,7 +104,7 @@ graph TD
 
 ### 4. `backend-inproc` (In-Process Queues)
 - **Use Case**: High-speed monolithic benchmarking or single-process deployment where multi-process isolation is not required.
-- **Implementation**: Direct in-memory `IngressFrame` handoff over `InProcRing` (`Common::Queue::ConcurrentQueue<Backend::IngressFrame>`) backed by the backend's shared `Common::Memory::BufferPool`. Producers copy once into a pooled block and consumers dequeue directly into `receiveBatch()` frames with zero steady-state heap allocations; oversized (> 64 KB) or burst-overflow payloads fall back seamlessly to `IngressFrame::assignOwned()`.
+- **Implementation**: Direct in-memory `IngressFrame` handoff over `InProcRing` (`Common::Queue::BlockingConcurrentQueue<Backend::IngressFrame>`) backed by the backend's shared `Common::Memory::BufferPool`. Producers copy once into a pooled block and consumers dequeue directly into `receiveBatch()` frames (honoring the receive timeout via `wait_dequeue_bulk_timed()`) with zero steady-state heap allocations; oversized (> 64 KB) or burst-overflow payloads fall back seamlessly to `IngressFrame::assignOwned()`.
 
 ### 5. `backend-sim` (Interactive Simulation)
 - **Use Case**: Step-by-step interactive visual simulation and deterministic trace testing.
