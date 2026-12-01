@@ -89,8 +89,7 @@ BatchResult ShmInputChannel::receiveBatch(
             break;
         }
         auto waitDuration = std::min(remaining, Timeout(10));
-        if (ShmSignaler::waitUntil(
-                m_ring->notEmptySync(),
+        if (m_ring->waitForReadable(
                 [&]() {
                     count = tryDequeueBatch();
                     return count > 0;

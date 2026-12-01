@@ -464,7 +464,7 @@ TEST_CASE("StagedFilePool handles growSlot failure without null dereference", "[
 
         // 1. Warm pool slot 0 at 256 KB
         const std::string smallPayload(256 * 1024, 'A');
-        REQUIRE(ring.push(Common::Memory::ByteView(smallPayload), nullptr, Backend::PayloadFormat::Raw));
+        REQUIRE(ring.push(Common::Memory::ByteView(smallPayload), Backend::PayloadFormat::Raw));
         Backend::IngressFrame f1;
         REQUIRE(ring.popFrame(f1) == smallPayload.size());
         f1.ack();
@@ -493,14 +493,14 @@ TEST_CASE("StagedFilePool handles growSlot failure without null dereference", "[
         guard.active = true;
 
         const std::string largePayload(3 * 1024 * 1024, 'B');
-        CHECK_FALSE(ring.push(Common::Memory::ByteView(largePayload), nullptr, Backend::PayloadFormat::Raw));
+        CHECK_FALSE(ring.push(Common::Memory::ByteView(largePayload), Backend::PayloadFormat::Raw));
 
         ::setrlimit(RLIMIT_FSIZE, &guard.prevLimit);
         std::signal(SIGXFSZ, guard.prevSig);
         guard.active = false;
 
         // 3. Subsequent send still works cleanly
-        REQUIRE(ring.push(Common::Memory::ByteView(smallPayload), nullptr, Backend::PayloadFormat::Raw));
+        REQUIRE(ring.push(Common::Memory::ByteView(smallPayload), Backend::PayloadFormat::Raw));
         Backend::IngressFrame f2;
         REQUIRE(ring.popFrame(f2) == smallPayload.size());
         f2.ack();

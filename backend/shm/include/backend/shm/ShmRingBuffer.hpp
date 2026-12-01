@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace Proxy::Backend::Shm {
@@ -135,13 +136,11 @@ public:
      * and referenced via `ShmSlot::FlagStagedFile`.
      *
      * @param message Raw payload span to write.
-     * @param wasEmpty Optional out-parameter set to true if the ring buffer was empty prior to this push.
      * @param format Payload format (`Enveloped` or `Raw`) preserved when popping into `IngressFrame`.
      * @return true if written successfully; false if queue is full or staging fails.
      */
     bool push(
         Common::Compat::span<const std::byte> message,
-        bool* wasEmpty = nullptr,
         ::Backend::PayloadFormat format = ::Backend::PayloadFormat::Enveloped,
         std::uint64_t timestampNs = 0);
 
@@ -154,8 +153,7 @@ public:
         ::Backend::ProtocolId protocol,
         std::uint64_t timestampNs,
         Common::Compat::span<const std::byte> metadata,
-        Common::Compat::span<const std::byte> payload,
-        bool* wasEmpty = nullptr);
+        Common::Compat::span<const std::byte> payload);
 
     /**
      * @brief Pushes a `FlagStagedFile` slot referencing an existing staged file (zero copy / zero file write).
@@ -163,17 +161,15 @@ public:
     bool pushStagedRef(
         std::string_view stagedPath,
         std::size_t payloadSize,
-        bool* wasEmpty = nullptr,
         ::Backend::PayloadFormat format = ::Backend::PayloadFormat::Raw);
 
     /**
      * @brief Lock-free transmission writing a batch of messages into reserved ring slots.
      *
      * @param messages Slices of messages to write.
-     * @param wasEmpty Optional out-parameter set to true if the ring buffer was empty prior to this push.
      * @return Number of messages successfully written.
      */
-    std::size_t pushBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages, bool* wasEmpty = nullptr);
+    std::size_t pushBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages);
 
     /**
      * @brief Vectorized zero-copy reception draining up to frames.size() messages from the ring buffer.
@@ -235,10 +231,26 @@ public:
     [[nodiscard]] const std::string& getPath() const noexcept;
 
     /**
-     * @brief Accessors for cross-process signaling sync blocks.
+     * @brief Waits until @p ready returns true (typically after a pop succeeds) or @p timeout expires.
      */
-    [[nodiscard]] ShmSyncBlock* notEmptySync() noexcept { return m_header ? &m_header->notEmptySync : nullptr; }
-    [[nodiscard]] ShmSyncBlock* notFullSync() noexcept { return m_header ? &m_header->notFullSync : nullptr; }
+    template <typename Pred>
+    bool waitForReadable(Pred&& ready, ShmSignaler::Timeout timeout) noexcept
+    {
+        return m_header
+            ? ShmSignaler::waitUntil(&m_header->notEmptySync, std::forward<Pred>(ready), timeout)
+            : ready();
+    }
+
+    /**
+     * @brief Waits until @p ready returns true (typically after a push succeeds) or @p timeout expires.
+     */
+    template <typename Pred>
+    bool waitForWritable(Pred&& ready, ShmSignaler::Timeout timeout) noexcept
+    {
+        return m_header
+            ? ShmSignaler::waitUntil(&m_header->notFullSync, std::forward<Pred>(ready), timeout)
+            : ready();
+    }
 
 private:
     std::string m_path;
@@ -269,7 +281,6 @@ private:
     bool pushSegments(
         Common::Compat::span<const Common::Compat::span<const std::byte>> segments,
         std::size_t totalBytes,
-        bool* wasEmpty,
         ::Backend::PayloadFormat format,
         std::uint64_t timestampNs);
 };

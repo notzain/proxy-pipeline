@@ -54,8 +54,7 @@ template <typename NotifyFn, typename PushFn>
     NotifyFn&& notifyFn,
     PushFn&& pushFn)
 {
-    auto finish = [&](bool wasEmpty) -> ::Backend::ChannelSendStatus {
-        ShmSignaler::notifyOneIfWaiting(ring.notEmptySync(), wasEmpty);
+    auto finish = [&]() -> ::Backend::ChannelSendStatus {
         if (flowController) {
             bool throttled = flowController->update(ring.size());
             notifyFn(throttled);
@@ -66,9 +65,8 @@ template <typename NotifyFn, typename PushFn>
         return ::Backend::ChannelSendStatus::Success;
     };
 
-    bool wasEmpty = false;
-    if (pushFn(&wasEmpty)) {
-        return finish(wasEmpty);
+    if (pushFn()) {
+        return finish();
     }
 
     auto start = std::chrono::steady_clock::now();
@@ -79,15 +77,12 @@ template <typename NotifyFn, typename PushFn>
             cpuPause();
         } else if (retry < 80) {
             std::this_thread::yield();
-        } else if (ShmSignaler::waitUntil(
-                       ring.notFullSync(),
-                       [&]() { return pushFn(&wasEmpty); },
-                       std::chrono::milliseconds(2))) {
-            return finish(wasEmpty);
+        } else if (ring.waitForWritable(pushFn, std::chrono::milliseconds(2))) {
+            return finish();
         }
 
-        if (retry < 80 && pushFn(&wasEmpty)) {
-            return finish(wasEmpty);
+        if (retry < 80 && pushFn()) {
+            return finish();
         }
     }
 
@@ -114,7 +109,7 @@ template <typename NotifyFn, typename PushFn>
         name(),
         m_backpressureTimeoutCount,
         [this](bool throttled) { notifyBackpressure(throttled); },
-        [&](bool* wasEmpty) { return m_ring->push(message, wasEmpty, format, timestampNs); });
+        [&]() { return m_ring->push(message, format, timestampNs); });
 }
 
 ::Backend::ChannelSendStatus ShmOutputChannel::sendEnvelopedWithStatus(
@@ -130,14 +125,13 @@ template <typename NotifyFn, typename PushFn>
         name(),
         m_backpressureTimeoutCount,
         [this](bool throttled) { notifyBackpressure(throttled); },
-        [&](bool* wasEmpty) {
+        [&]() {
             return m_ring->pushEnveloped(
                 message.version(),
                 message.protocol(),
                 message.timestampNs(),
                 message.metadata(),
-                message.payload(),
-                wasEmpty);
+                message.payload());
         });
 }
 
@@ -156,7 +150,7 @@ template <typename NotifyFn, typename PushFn>
         name(),
         m_backpressureTimeoutCount,
         [this](bool throttled) { notifyBackpressure(throttled); },
-        [&](bool* wasEmpty) { return m_ring->pushStagedRef(stagedPath, payloadSize, wasEmpty, format); });
+        [&]() { return m_ring->pushStagedRef(stagedPath, payloadSize, format); });
 }
 
 ::Backend::ChannelSendStatus ShmOutputChannel::sendWithStatus(Common::Compat::span<const std::byte> message)
@@ -210,11 +204,7 @@ std::size_t ShmOutputChannel::sendBatch(Common::Compat::span<const Common::Compa
         return 0;
     }
 
-    bool wasEmpty = false;
-    std::size_t total = m_ring->pushBatch(messages, &wasEmpty);
-    if (total > 0) {
-        ShmSignaler::notifyOneIfWaiting(m_ring->notEmptySync(), wasEmpty);
-    }
+    std::size_t total = m_ring->pushBatch(messages);
     if (total == messages.size()) {
         return total;
     }
@@ -223,12 +213,7 @@ std::size_t ShmOutputChannel::sendBatch(Common::Compat::span<const Common::Compa
     constexpr auto timeout = std::chrono::seconds(2);
 
     auto pushNextChunk = [&]() -> bool {
-        bool chunkWasEmpty = false;
-        const std::size_t chunk = m_ring->pushBatch(messages.subspan(total), &chunkWasEmpty);
-        if (chunk > 0) {
-            ShmSignaler::notifyOneIfWaiting(m_ring->notEmptySync(), chunkWasEmpty);
-            total += chunk;
-        }
+        total += m_ring->pushBatch(messages.subspan(total));
         return total == messages.size();
     };
 
@@ -238,7 +223,7 @@ std::size_t ShmOutputChannel::sendBatch(Common::Compat::span<const Common::Compa
             cpuPause();
         } else if (retry < 256) {
             std::this_thread::yield();
-        } else if (ShmSignaler::waitUntil(m_ring->notFullSync(), pushNextChunk, std::chrono::milliseconds(2))) {
+        } else if (m_ring->waitForWritable(pushNextChunk, std::chrono::milliseconds(2))) {
             break;
         }
         if (retry < 256 && pushNextChunk()) {

@@ -762,12 +762,11 @@ void ShmRingBuffer::unmapMemory()
 
 bool ShmRingBuffer::push(
     Common::Compat::span<const std::byte> message,
-    bool* wasEmpty,
     ::Backend::PayloadFormat format,
     std::uint64_t timestampNs)
 {
     const std::array<Common::Compat::span<const std::byte>, 1> segments { message };
-    return pushSegments(segments, message.size(), wasEmpty, format, timestampNs);
+    return pushSegments(segments, message.size(), format, timestampNs);
 }
 
 bool ShmRingBuffer::pushEnveloped(
@@ -775,8 +774,7 @@ bool ShmRingBuffer::pushEnveloped(
     ::Backend::ProtocolId protocol,
     std::uint64_t timestampNs,
     Common::Compat::span<const std::byte> metadata,
-    Common::Compat::span<const std::byte> payload,
-    bool* wasEmpty)
+    Common::Compat::span<const std::byte> payload)
 {
     if (metadata.size() > std::numeric_limits<std::uint16_t>::max()) {
         return false;
@@ -796,13 +794,12 @@ bool ShmRingBuffer::pushEnveloped(
 
     const std::array<Common::Compat::span<const std::byte>, 3> segments { hdrBytes, metadata, payload };
     const std::size_t totalBytes = hdrBytes.size() + metadata.size() + payload.size();
-    return pushSegments(segments, totalBytes, wasEmpty, ::Backend::PayloadFormat::Enveloped, timestampNs);
+    return pushSegments(segments, totalBytes, ::Backend::PayloadFormat::Enveloped, timestampNs);
 }
 
 bool ShmRingBuffer::pushSegments(
     Common::Compat::span<const Common::Compat::span<const std::byte>> segments,
     std::size_t totalBytes,
-    bool* wasEmpty,
     ::Backend::PayloadFormat format,
     std::uint64_t timestampNs)
 {
@@ -848,10 +845,8 @@ bool ShmRingBuffer::pushSegments(
 
         if (diff == 0) {
             if (m_header->writeIndex.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed)) {
-                if (wasEmpty) {
-                    const uint64_t r = m_header->readIndex.load(std::memory_order_relaxed);
-                    *wasEmpty = (pos == r);
-                }
+                const uint64_t r = m_header->readIndex.load(std::memory_order_relaxed);
+                const bool wasEmpty = (pos == r);
                 if (isStaged) {
                     slot.flags = ShmSlot::FlagStagedFile;
                     StagedSlotHeader hdr { };
@@ -878,6 +873,7 @@ bool ShmRingBuffer::pushSegments(
                     }
                 }
                 slot.sequence.store(pos + 1, std::memory_order_release);
+                ShmSignaler::notifyOneIfWaiting(&m_header->notEmptySync, wasEmpty);
                 return true;
             }
         } else if (diff < 0) {
@@ -901,7 +897,6 @@ bool ShmRingBuffer::pushSegments(
 bool ShmRingBuffer::pushStagedRef(
     std::string_view stagedPath,
     std::size_t payloadSize,
-    bool* wasEmpty,
     ::Backend::PayloadFormat format)
 {
     if (!isValid() || stagedPath.empty()
@@ -919,10 +914,8 @@ bool ShmRingBuffer::pushStagedRef(
 
         if (diff == 0) {
             if (m_header->writeIndex.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed)) {
-                if (wasEmpty) {
-                    const uint64_t r = m_header->readIndex.load(std::memory_order_relaxed);
-                    *wasEmpty = (pos == r);
-                }
+                const uint64_t r = m_header->readIndex.load(std::memory_order_relaxed);
+                const bool wasEmpty = (pos == r);
                 slot.flags = ShmSlot::FlagStagedFile;
                 StagedSlotHeader hdr { };
                 hdr.fileSize = payloadSize;
@@ -933,6 +926,7 @@ bool ShmRingBuffer::pushStagedRef(
                 std::memcpy(slot.payload + sizeof(hdr), stagedPath.data(), stagedPath.size());
                 slot.payload[sizeof(hdr) + stagedPath.size()] = '\0';
                 slot.sequence.store(pos + 1, std::memory_order_release);
+                ShmSignaler::notifyOneIfWaiting(&m_header->notEmptySync, wasEmpty);
                 return true;
             }
         } else if (diff < 0) {
@@ -943,7 +937,7 @@ bool ShmRingBuffer::pushStagedRef(
     }
 }
 
-std::size_t ShmRingBuffer::pushBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages, bool* wasEmpty)
+std::size_t ShmRingBuffer::pushBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages)
 {
     if (!isValid() || messages.empty()) {
         return 0;
@@ -955,12 +949,8 @@ std::size_t ShmRingBuffer::pushBatch(Common::Compat::span<const Common::Compat::
     while (total < messages.size()) {
         // Oversized (> MaxPayloadBytes) messages need indirect slab or staged file setup; handle via push().
         if (messages[total].size() > MaxPayloadBytes) {
-            bool slotWasEmpty = false;
-            if (!push(messages[total], &slotWasEmpty)) {
+            if (!push(messages[total])) {
                 break;
-            }
-            if (total == 0 && wasEmpty) {
-                *wasEmpty = slotWasEmpty;
             }
             ++total;
             continue;
@@ -1008,10 +998,8 @@ std::size_t ShmRingBuffer::pushBatch(Common::Compat::span<const Common::Compat::
             break;
         }
 
-        if (total == 0 && wasEmpty) {
-            const uint64_t r = m_header->readIndex.load(std::memory_order_relaxed);
-            *wasEmpty = (pos == r);
-        }
+        const uint64_t r = m_header->readIndex.load(std::memory_order_relaxed);
+        const bool wasEmpty = (pos == r);
 
         for (std::size_t k = 0; k < claimed; ++k) {
             ShmSlot& slot = m_slots[(pos + k) & mask];
@@ -1023,6 +1011,7 @@ std::size_t ShmRingBuffer::pushBatch(Common::Compat::span<const Common::Compat::
             }
             slot.sequence.store(pos + k + 1, std::memory_order_release);
         }
+        ShmSignaler::notifyOneIfWaiting(&m_header->notEmptySync, wasEmpty);
         total += claimed;
     }
     return total;
@@ -1032,7 +1021,7 @@ void ShmRingBuffer::releaseSlot(ShmSlot& slot, std::uint64_t releaseSequence, bo
 {
     slot.sequence.store(releaseSequence, std::memory_order_release);
     if (isValid()) {
-        ShmSignaler::notifyOneIfWaiting(notFullSync(), notifyNotFull);
+        ShmSignaler::notifyOneIfWaiting(&m_header->notFullSync, notifyNotFull);
     }
 }
 
