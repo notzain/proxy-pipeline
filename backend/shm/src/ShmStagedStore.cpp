@@ -329,7 +329,8 @@ namespace {
         std::size_t payloadSize,
         std::size_t mappedSize,
         ::Backend::PayloadFormat format,
-        std::shared_ptr<Common::Io::MappedFile> cachedMapping = { }) noexcept
+        std::shared_ptr<Common::Io::MappedFile> cachedMapping = { },
+        ::Backend::Lease ringSlotLease = { }) noexcept
     {
         auto* ctx = new (std::nothrow) ShmStagedFileLease {
             std::move(stagedPath),
@@ -339,6 +340,7 @@ namespace {
             mappedSize,
             format,
             std::move(cachedMapping),
+            std::move(ringSlotLease),
             false
         };
         if (!ctx) {
@@ -517,7 +519,8 @@ std::size_t ShmStagedStore::openFrame(
     std::string stagedPath,
     std::size_t mappedSize,
     ::Backend::PayloadFormat format,
-    ::Backend::IngressFrame& frame)
+    ::Backend::IngressFrame& frame,
+    ::Backend::Lease ringSlotLease)
 {
     // Fast path for pooled staged files: reuse process-local cached MAP_SHARED mapping
     if (stagedPath.find("shm_pool_") != std::string::npos) {
@@ -535,7 +538,8 @@ std::size_t ShmStagedStore::openFrame(
                     actualPayloadSize,
                     mappedSize,
                     format,
-                    std::move(cached));
+                    std::move(cached),
+                    std::move(ringSlotLease));
                 frame.assign(Common::Compat::span<const std::byte>(mappedPtr, mappedSize), std::move(lease), format);
                 return mappedSize;
             }
@@ -564,7 +568,15 @@ std::size_t ShmStagedStore::openFrame(
     }
     frame.assign(
         std::move(*mapped),
-        makeStagedFileLease(std::move(stagedPath), fileHdr, actualPayloadPtr, actualPayloadSize, mappedSize, format),
+        makeStagedFileLease(
+            std::move(stagedPath),
+            fileHdr,
+            actualPayloadPtr,
+            actualPayloadSize,
+            mappedSize,
+            format,
+            { },
+            std::move(ringSlotLease)),
         format);
     return mappedSize;
 }

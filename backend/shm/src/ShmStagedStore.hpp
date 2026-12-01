@@ -110,13 +110,16 @@ public:
     /**
      * @brief Maps a staged file referenced by a ring slot and populates @p frame with a refcounted lease.
      *
+     * @param ringSlotLease Optional SHM ring slot lease whose settlement is deferred until @p frame
+     *        is settled, preserving the descriptor in SHM for crash recovery.
      * @return Number of mapped payload bytes on success, or 0 on validation/mapping failure.
      */
     static std::size_t openFrame(
         std::string stagedPath,
         std::size_t mappedSize,
         ::Backend::PayloadFormat format,
-        ::Backend::IngressFrame& frame);
+        ::Backend::IngressFrame& frame,
+        ::Backend::Lease ringSlotLease = { });
 
     /**
      * @brief Returns true if @p message carries a `ShmStagedFileLease` token.

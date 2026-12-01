@@ -456,20 +456,21 @@ void ThreadPoolStrategy::stop()
         t.request_stop();
     }
     m_stepThread.request_stop();
-
-    for (auto& t : m_workerThreads) {
-        t.request_stop();
-    }
 }
 
 void ThreadPoolStrategy::wait()
 {
+    // Join all ingress pollers first so no new frames can be enqueued after
+    // worker threads receive their stop signal and run their final drain loop.
     joinThreads(m_channelThreads);
 
     if (m_stepThread.joinable()) {
         m_stepThread.join();
     }
 
+    for (auto& t : m_workerThreads) {
+        t.request_stop();
+    }
     joinThreads(m_workerThreads);
 }
 

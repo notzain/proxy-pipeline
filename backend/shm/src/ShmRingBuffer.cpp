@@ -110,7 +110,7 @@ namespace {
 
 } // namespace
 
-ShmRingBuffer::ShmRingBuffer(std::string path, std::size_t capacity)
+ShmRingBuffer::ShmRingBuffer(std::string path, std::size_t capacity, ShmRingRole role)
     : m_path(std::move(path))
 {
     if (capacity == 0 || (capacity & (capacity - 1)) != 0
@@ -154,6 +154,51 @@ ShmRingBuffer::ShmRingBuffer(std::string path, std::size_t capacity)
         state->slotLeases[i].slot = &state->slots[i];
         state->slotLeases[i].slabIndex = ShmSlotLease::InvalidSlabIndex;
     }
+
+    state->peerLock.acquire(m_path, role, [&]() {
+        const std::uint64_t mask = state->capacity - 1;
+        if (role == ShmRingRole::Consumer) {
+            // Sole live consumer: any slot before readIndex whose sequence is still `pos + 1`
+            // was popped by a crashed consumer and never settled. Queue them in FIFO order so
+            // they are replayed intact before advancing from readIndex.
+            const std::uint64_t r = state->header->readIndex.load(std::memory_order_acquire);
+            const std::uint64_t start = (r > state->capacity) ? (r - state->capacity) : 0;
+            for (std::uint64_t pos = start; pos < r; ++pos) {
+                const ShmSlot& slot = state->slots[pos & mask];
+                if (slot.sequence.load(std::memory_order_acquire) == pos + 1) {
+                    state->recoveryPositions.push_back(pos);
+                }
+            }
+            if (!state->recoveryPositions.empty()) {
+                state->hasPendingRecovery.store(true, std::memory_order_release);
+                PROXY_LOG_INFO("Recovered unsettled in-flight SHM slots for replay on '{filePath}'",
+                    m_path, state->recoveryPositions.size());
+            }
+        } else if (role == ShmRingRole::Producer) {
+            // Sole live producer: any slot in [readIndex, writeIndex) whose sequence is still `pos`
+            // was claimed by a producer that crashed mid-write. Mark only those slots abandoned so
+            // consumers skip them without losing any subsequent committed messages.
+            const std::uint64_t r = state->header->readIndex.load(std::memory_order_acquire);
+            const std::uint64_t w = state->header->writeIndex.load(std::memory_order_acquire);
+            if (w > r && (w - r) <= state->capacity) {
+                std::size_t abandoned = 0;
+                for (std::uint64_t pos = r; pos < w; ++pos) {
+                    ShmSlot& slot = state->slots[pos & mask];
+                    if (slot.sequence.load(std::memory_order_acquire) == pos) {
+                        slot.length = 0;
+                        slot.flags = ShmSlot::FlagAbandoned;
+                        slot.sequence.store(pos + 1, std::memory_order_release);
+                        ++abandoned;
+                    }
+                }
+                if (abandoned > 0) {
+                    ShmSignaler::notifyAll(&state->header->notEmptySync);
+                    PROXY_LOG_WARN("Marked abandoned uncommitted SHM write slots on '{filePath}'",
+                        m_path, abandoned);
+                }
+            }
+        }
+    });
 
     m_state = std::move(state);
 }
@@ -424,6 +469,15 @@ bool ShmRingBuffer::validateClaimedSlot(ShmSlot& slot, std::uint64_t pos)
             errorMsg = "shared-memory staged file descriptor is invalid";
             errorLimit = sizeof(slot.payload);
             break;
+        case ShmSlot::FlagAbandoned: {
+            state.releaseSlot(slot, pos + state.capacity);
+            const auto count = state.abandonedSlotCount.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (Common::Diagnostics::shouldLogEventCount(count)) {
+                PROXY_LOG_WARN("Skipped abandoned SHM slot from crashed producer on '{filePath}'",
+                    m_path, pos, count);
+            }
+            return false;
+        }
         default:
             errorMsg = "shared-memory slot has unknown flags";
             errorValue = slot.flags;
@@ -470,6 +524,11 @@ ShmSlot* ShmRingBuffer::claimNextReadSlot(std::uint64_t& outPos, std::size_t& ou
 
         if (diff == 0) {
             if (state.header->readIndex.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed)) {
+                if ((slot.flags & ShmSlot::FlagStorageMask) == ShmSlot::FlagAbandoned) {
+                    static_cast<void>(validateClaimedSlot(slot, pos));
+                    pos = state.header->readIndex.load(std::memory_order_relaxed);
+                    continue;
+                }
                 outPos = pos;
                 outSlotIdx = slotIdx;
                 return validateClaimedSlot(slot, pos) ? &slot : nullptr;
@@ -509,13 +568,18 @@ std::size_t ShmRingBuffer::populateFrameFromClaimedSlot(
         std::string stagedPath(
             reinterpret_cast<const char*>(shmSlot.payload + sizeof(StagedSlotHeader)),
             hdr.pathLength);
-        state.releaseSlot(shmSlot, pos + state.capacity);
+
+        auto& slotLease = state.slotLeases[slotIdx];
+        slotLease.owner = m_state;
+        slotLease.releaseSequence = pos + state.capacity;
+        slotLease.slabIndex = ShmSlotLease::InvalidSlabIndex;
 
         return ShmStagedStore::openFrame(
             std::move(stagedPath),
             static_cast<std::size_t>(hdr.fileSize),
             static_cast<::Backend::PayloadFormat>(hdr.format),
-            frame);
+            frame,
+            ::Backend::Lease(&slotLease, &ShmSlotLease::settle));
     }
     default:
         state.releaseSlot(shmSlot, pos + state.capacity);
@@ -523,9 +587,58 @@ std::size_t ShmRingBuffer::populateFrameFromClaimedSlot(
     }
 }
 
+std::size_t ShmRingBuffer::popRecoveredFrames(Common::Compat::span<::Backend::IngressFrame> frames)
+{
+    auto& state = *m_state;
+    const std::uint64_t mask = state.capacity - 1;
+    std::size_t outCount = 0;
+
+    while (outCount < frames.size()) {
+        std::uint64_t pos = 0;
+        {
+            std::lock_guard lock(state.recoveryMutex);
+            if (state.recoveryPositions.empty()) {
+                state.hasPendingRecovery.store(false, std::memory_order_release);
+                break;
+            }
+            pos = state.recoveryPositions.front();
+            state.recoveryPositions.pop_front();
+            if (state.recoveryPositions.empty()) {
+                state.hasPendingRecovery.store(false, std::memory_order_release);
+            }
+        }
+
+        const std::size_t slotIdx = static_cast<std::size_t>(pos & mask);
+        ShmSlot& shmSlot = state.slots[slotIdx];
+        if (shmSlot.sequence.load(std::memory_order_acquire) != pos + 1) {
+            continue;
+        }
+        if (!validateClaimedSlot(shmSlot, pos)) {
+            continue;
+        }
+        frames[outCount].reset();
+        if (populateFrameFromClaimedSlot(shmSlot, pos, slotIdx, frames[outCount]) > 0) {
+            ++outCount;
+        }
+    }
+
+    return outCount;
+}
+
 std::size_t ShmRingBuffer::popFrame(::Backend::IngressFrame& frame)
 {
     frame.reset();
+    if (!isValid()) {
+        return 0;
+    }
+
+    if (m_state->hasPendingRecovery.load(std::memory_order_relaxed)) [[unlikely]] {
+        Common::Compat::span<::Backend::IngressFrame> single(&frame, 1);
+        if (popRecoveredFrames(single) > 0) {
+            return frame.size();
+        }
+    }
+
     std::uint64_t pos = 0;
     std::size_t slotIdx = 0;
 
@@ -543,6 +656,12 @@ std::size_t ShmRingBuffer::popBatch(Common::Compat::span<::Backend::IngressFrame
     }
 
     auto& state = *m_state;
+    if (state.hasPendingRecovery.load(std::memory_order_relaxed)) [[unlikely]] {
+        const std::size_t recovered = popRecoveredFrames(frames);
+        if (recovered > 0) {
+            return recovered;
+        }
+    }
     const std::uint64_t mask = state.capacity - 1;
     const std::size_t maxCount = std::min(frames.size(), state.capacity);
 
@@ -604,7 +723,8 @@ std::size_t ShmRingBuffer::size() const noexcept
 
 bool ShmRingBuffer::empty() const noexcept
 {
-    return size() == 0;
+    return size() == 0
+        && (!m_state || !m_state->hasPendingRecovery.load(std::memory_order_relaxed));
 }
 
 bool ShmRingBuffer::full() const noexcept
@@ -621,6 +741,11 @@ void ShmRingBuffer::reset()
         return;
     }
     auto& state = *m_state;
+    {
+        std::lock_guard lock(state.recoveryMutex);
+        state.recoveryPositions.clear();
+        state.hasPendingRecovery.store(false, std::memory_order_release);
+    }
     state.header->writeIndex.store(0, std::memory_order_release);
     state.header->readIndex.store(0, std::memory_order_release);
     for (std::uint32_t i = 0; i < state.capacity; ++i) {
@@ -634,6 +759,67 @@ void ShmRingBuffer::reset()
 const std::string& ShmRingBuffer::getPath() const noexcept
 {
     return m_path;
+}
+
+bool ShmRingBuffer::recoverAbandonedWriteSlot()
+{
+    if (!isValid()) {
+        return false;
+    }
+
+    auto& state = *m_state;
+    const std::uint64_t r = state.header->readIndex.load(std::memory_order_acquire);
+    const std::uint64_t w = state.header->writeIndex.load(std::memory_order_acquire);
+    if (w <= r || (w - r) > state.capacity) {
+        return false;
+    }
+
+    const std::uint64_t mask = state.capacity - 1;
+    ShmSlot& slot = state.slots[r & mask];
+    const std::uint64_t seq = slot.sequence.load(std::memory_order_acquire);
+    if (seq == r + 1) {
+        return true;
+    }
+    if (seq != r) {
+        return false;
+    }
+
+    // Cold path: a slot is claimed (writeIndex > readIndex) but uncommitted.
+    // Only skip it if no live producer process holds the producer lock.
+    if (state.peerLock.hasLiveProducers()) {
+        return false;
+    }
+
+    // Re-check sequence after probing the lock in case the producer committed and exited cleanly.
+    const std::uint64_t recheckSeq = slot.sequence.load(std::memory_order_acquire);
+    if (recheckSeq == r + 1) {
+        return true;
+    }
+    if (recheckSeq != r) {
+        return false;
+    }
+
+    std::uint64_t expected = r;
+    if (state.header->readIndex.compare_exchange_strong(expected, r + 1, std::memory_order_acq_rel)) {
+        state.releaseSlot(slot, r + state.capacity);
+        const auto count = state.abandonedSlotCount.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (Common::Diagnostics::shouldLogEventCount(count)) {
+            PROXY_LOG_WARN("Skipped stuck uncommitted SHM write slot from dead producer on '{filePath}'",
+                m_path, r, count);
+        }
+        return true;
+    }
+
+    return false;
+}
+
+std::size_t ShmRingBuffer::pendingRecoveryCount() const noexcept
+{
+    if (!m_state || !m_state->hasPendingRecovery.load(std::memory_order_relaxed)) {
+        return 0;
+    }
+    std::lock_guard lock(m_state->recoveryMutex);
+    return m_state->recoveryPositions.size();
 }
 
 void ShmRingBuffer::logInvalidSlot(std::string_view message, std::size_t length, std::size_t capacity)

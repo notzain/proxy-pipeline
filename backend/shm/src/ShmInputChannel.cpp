@@ -9,7 +9,7 @@ namespace Proxy::Backend::Shm {
 ShmInputChannel::ShmInputChannel(std::string name, std::string path, std::size_t capacity)
     : ::Backend::IInputChannel(std::move(name))
     , m_path(std::move(path))
-    , m_ring(std::make_unique<ShmRingBuffer>(m_path, capacity))
+    , m_ring(std::make_unique<ShmRingBuffer>(m_path, capacity, ShmRingRole::Consumer))
 {
 }
 
@@ -76,6 +76,15 @@ BatchResult ShmInputChannel::receiveBatch(
                     return count > 0;
                 },
                 remaining)) {
+            return BatchResult::ok(count);
+        }
+    }
+
+    // Cold path: if the wait timed out while writeIndex > readIndex because a producer
+    // crashed mid-write, skip only the abandoned uncommitted slot(s) and drain valid messages.
+    while (m_ring->recoverAbandonedWriteSlot()) {
+        count = tryDequeueBatch();
+        if (count > 0) {
             return BatchResult::ok(count);
         }
     }

@@ -1,12 +1,15 @@
 #pragma once
 
 #include "ShmMapping.hpp"
+#include "ShmPeerLock.hpp"
 #include "backend/shm/ShmRingBuffer.hpp"
 #include "backend/shm/ShmSlabAllocator.hpp"
 #include "backend/shm/ShmSlotLease.hpp"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <mutex>
 #include <vector>
 
 namespace Proxy::Backend::Shm {
@@ -20,13 +23,18 @@ namespace Proxy::Backend::Shm {
  */
 struct ShmRingState {
     ShmMapping mapping;
+    ShmPeerLock peerLock;
     ShmHeader* header { nullptr };
     ShmSlot* slots { nullptr };
     ShmSlabAllocator slab;
     std::size_t capacity { 0 };
     std::vector<ShmSlotLease> slotLeases;
+    std::deque<std::uint64_t> recoveryPositions;
+    mutable std::mutex recoveryMutex;
+    std::atomic<bool> hasPendingRecovery { false };
     std::atomic<bool> corrupted { false };
     std::atomic<std::uint64_t> invalidSlotCount { 0 };
+    std::atomic<std::uint64_t> abandonedSlotCount { 0 };
 
     [[nodiscard]] bool isValid() const noexcept
     {

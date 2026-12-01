@@ -17,6 +17,21 @@ namespace Proxy::Backend::Shm {
 struct ShmRingState;
 
 /**
+ * @brief Role of a `ShmRingBuffer` attachment for cold-path crash recovery.
+ *
+ * - `Consumer`: Acquires a shared lock on `<path>.cons.lock` (probing exclusive first to replay
+ *   any unsettled in-flight slots left behind by a crashed consumer).
+ * - `Producer`: Acquires a shared lock on `<path>.prod.lock` (probing exclusive first to mark
+ *   any uncommitted write slots left behind by a crashed producer as `FlagAbandoned`).
+ * - `Unspecified`: No role lock acquired; behaves as a raw ring attachment.
+ */
+enum class ShmRingRole {
+    Unspecified,
+    Producer,
+    Consumer
+};
+
+/**
  * @brief Fixed-size 2048-byte slot in the shared-memory ring buffer.
  *
  * Three-tier storage model so small packets stay cache-local without capping payload size:
@@ -25,12 +40,16 @@ struct ShmRingState;
  *   `payload[0..4)` stores the `uint32_t` slab block index.
  * - Tier 3 (`FlagStagedFile`): Larger payloads are staged to a refcounted shared file referenced from `payload`.
  *
+ * `FlagAbandoned` marks a slot whose producer crashed mid-write so consumers skip only that slot
+ * without dropping subsequent committed messages.
+ *
  * `FlagFormatRaw` (bit 8) records `PayloadFormat::Raw` vs `PayloadFormat::Enveloped` for inline/indirect slots.
  */
 struct alignas(64) ShmSlot {
     static constexpr std::uint32_t FlagInline = 0;
     static constexpr std::uint32_t FlagIndirect = 1;
     static constexpr std::uint32_t FlagStagedFile = 2;
+    static constexpr std::uint32_t FlagAbandoned = 3;
     static constexpr std::uint32_t FlagStorageMask = 0xFFU;
     static constexpr std::uint32_t FlagFormatRaw = 1U << 8;
 
@@ -100,7 +119,10 @@ public:
         return scaled > MaxAutoSlabCapacity ? MaxAutoSlabCapacity : scaled;
     }
 
-    explicit ShmRingBuffer(std::string path, std::size_t capacity = DefaultCapacity);
+    explicit ShmRingBuffer(
+        std::string path,
+        std::size_t capacity = DefaultCapacity,
+        ShmRingRole role = ShmRingRole::Unspecified);
     ~ShmRingBuffer();
 
     ShmRingBuffer(const ShmRingBuffer&) = delete;
@@ -156,6 +178,22 @@ public:
     void reset();
     [[nodiscard]] const std::string& getPath() const noexcept;
 
+    /**
+     * @brief Cold-path recovery for a ring stalled by a producer that crashed mid-write.
+     *
+     * Checks whether `readIndex < writeIndex` with an uncommitted slot (`sequence == readIndex`)
+     * while no live producer holds `<path>.prod.lock`. If so, skips only that single stuck slot
+     * so consumption resumes on all subsequent committed messages.
+     *
+     * @return `true` if a stuck slot was skipped or the head slot became readable, `false` otherwise.
+     */
+    bool recoverAbandonedWriteSlot();
+
+    /**
+     * @brief Returns the number of unsettled in-flight slots queued for replay on this consumer.
+     */
+    [[nodiscard]] std::size_t pendingRecoveryCount() const noexcept;
+
     template <typename Pred>
     bool waitForReadable(Pred&& ready, ShmSignaler::Timeout timeout) noexcept
     {
@@ -180,6 +218,7 @@ private:
     [[nodiscard]] bool validateClaimedSlot(ShmSlot& slot, std::uint64_t pos);
     [[nodiscard]] const std::byte* resolveSlotPayload(const ShmSlot& slot, std::uint32_t& outSlabIdx) const noexcept;
     [[nodiscard]] ShmSlot* claimNextReadSlot(std::uint64_t& outPos, std::size_t& outSlotIdx) noexcept;
+    std::size_t popRecoveredFrames(Common::Compat::span<::Backend::IngressFrame> frames);
     std::size_t populateFrameFromClaimedSlot(
         ShmSlot& shmSlot,
         std::uint64_t pos,

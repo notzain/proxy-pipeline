@@ -1,5 +1,6 @@
 #pragma once
 
+#include "backend/memory/Lease.hpp"
 #include "backend/memory/Settlement.hpp"
 #include "backend/message/PayloadFormat.hpp"
 #include "common/io/MappedFile.hpp"
@@ -44,9 +45,10 @@ struct ShmStagedFileLease {
     std::size_t mappedSize { 0 };
     ::Backend::PayloadFormat format { ::Backend::PayloadFormat::Raw };
     std::shared_ptr<Common::Io::MappedFile> cachedMapping { };
+    ::Backend::Lease ringSlotLease { };
     bool settled { false };
 
-    static void settle(void* raw, ::Backend::Settlement /*outcome*/) noexcept
+    static void settle(void* raw, ::Backend::Settlement outcome) noexcept
     {
         auto* ctx = static_cast<ShmStagedFileLease*>(raw);
         if (!ctx || ctx->settled) {
@@ -60,6 +62,9 @@ struct ShmStagedFileLease {
                 std::filesystem::remove(ctx->path, ec);
             }
         }
+        // Release the SHM ring slot only after the staged file frame has been settled,
+        // keeping the descriptor recoverable in SHM if the consumer crashes mid-flight.
+        ctx->ringSlotLease.settle(outcome);
     }
 
     static void destroy(void* raw) noexcept
