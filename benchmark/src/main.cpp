@@ -3,10 +3,12 @@
 #include "backend/IBackend.hpp"
 #include "backend/inproc/InProcBackend.hpp"
 #include "backend/message/EnvelopeEncoder.hpp"
+#include "backend/message/EnvelopeHeader.hpp"
 #include "backend/message/MessageView.hpp"
 #include "backend/shm/ShmBackend.hpp"
 #include "backend/socket/SocketBackend.hpp"
 #include "backend/uds/UdsBackend.hpp"
+#include "common/compat/Time.hpp"
 #include "common/memory/ByteView.hpp"
 #include "core/config/Configuration.hpp"
 #include "core/handler/HandlerRunner.hpp"
@@ -96,6 +98,60 @@ void printResultTable(const std::vector<Proxy::Benchmark::BenchmarkResult>& resu
     fmt::print("============================================================================================================================\n\n");
 }
 
+void stampEnvelopeNow(std::vector<std::byte>& envelope, std::size_t payloadSize) noexcept
+{
+    const auto nowNs = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+    Backend::writeEnvelopeHeader(
+        envelope,
+        Backend::RawProtocol,
+        0,
+        static_cast<std::uint64_t>(payloadSize),
+        Common::Compat::fromEpochNs(nowNs));
+}
+
+Proxy::Benchmark::BenchmarkResult buildBenchmarkResult(
+    std::string_view strategyName,
+    std::size_t totalMessages,
+    std::size_t payloadSize,
+    std::chrono::steady_clock::time_point startAll,
+    std::chrono::steady_clock::time_point endAll,
+    const Proxy::Benchmark::BenchmarkReceiver& receiver)
+{
+    const std::size_t count = receiver.getReceivedCount();
+    const auto lastRecv = receiver.getLastReceiveTime();
+    auto totalDuration = (count > 0 && lastRecv > startAll)
+        ? (lastRecv - startAll)
+        : (endAll - startAll);
+    if (totalDuration.count() <= 0) {
+        totalDuration = endAll - startAll;
+    }
+    const double sec = std::chrono::duration<double>(totalDuration).count();
+
+    std::vector<double> latenciesUs = receiver.getLatenciesUs();
+    std::sort(latenciesUs.begin(), latenciesUs.end());
+
+    double totalLat = 0.0;
+    for (double l : latenciesUs) {
+        totalLat += l;
+    }
+
+    Proxy::Benchmark::BenchmarkResult res;
+    res.backendName = std::string(strategyName);
+    res.totalMessages = totalMessages;
+    res.verifiedMessages = count;
+    res.totalDuration = std::chrono::duration_cast<std::chrono::nanoseconds>(totalDuration);
+    res.messagesPerSecond = count / sec;
+    res.averageLatencyUs = latenciesUs.empty() ? 0.0 : totalLat / latenciesUs.size();
+    res.medianLatencyUs = latenciesUs.empty() ? 0.0 : latenciesUs[latenciesUs.size() / 2];
+    res.p95LatencyUs = latenciesUs.empty() ? 0.0 : latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.95)];
+    res.p99LatencyUs = latenciesUs.empty() ? 0.0 : latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.99)];
+    res.throughputMBps = (count * payloadSize) / (sec * 1024.0 * 1024.0);
+    return res;
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -173,7 +229,7 @@ int main(int argc, char* argv[])
         directConfig.set("output_channels", std::vector<std::string> { "direct_out" });
         verifier.configure(directConfig);
 
-        Common::Memory::ByteView rawXmlSpan(validXmlMsg);
+        Common::Memory::ByteView rawXmlSpan(benchXmlMsg);
         auto envelope = Backend::EnvelopeEncoder::packRaw(rawXmlSpan).value();
         Common::Compat::span<const std::byte> msgSpan(envelope.data(), envelope.size());
 
@@ -212,7 +268,7 @@ int main(int argc, char* argv[])
         res.medianLatencyUs = latenciesUs[latenciesUs.size() / 2];
         res.p95LatencyUs = latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.95)];
         res.p99LatencyUs = latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.99)];
-        res.throughputMBps = (verified * validXmlMsg.size()) / (sec * 1024.0 * 1024.0);
+        res.throughputMBps = (verified * benchXmlMsg.size()) / (sec * 1024.0 * 1024.0);
 
         results.push_back(res);
     };
@@ -278,11 +334,9 @@ int main(int argc, char* argv[])
         Common::Compat::span<const std::byte> msgSpan(envelope.data(), envelope.size());
 
         auto startAll = std::chrono::steady_clock::now();
-        std::vector<std::chrono::steady_clock::time_point> sendTimestamps;
-        sendTimestamps.reserve(socketMessages);
 
         for (std::size_t i = 0; i < socketMessages; ++i) {
-            sendTimestamps.push_back(std::chrono::steady_clock::now());
+            stampEnvelopeNow(envelope, benchXmlMsg.size());
             senderOut->send(msgSpan);
             if ((i & 0x7F) == 0) { // Slight yield every 128 packets to prevent OS socket buffer overrun
                 std::this_thread::yield();
@@ -298,40 +352,8 @@ int main(int argc, char* argv[])
         verifierRunner.stop();
         verifierRunner.wait();
 
-        const auto& recvTimestamps = receiver.getReceiveTimestamps();
-        auto totalDuration = !recvTimestamps.empty()
-            ? (recvTimestamps.back() - startAll)
-            : (endAll - startAll);
-        if (totalDuration.count() <= 0) {
-            totalDuration = endAll - startAll;
-        }
-        double sec = std::chrono::duration<double>(totalDuration).count();
-
-        std::vector<double> latenciesUs;
-        std::size_t count = std::min(sendTimestamps.size(), recvTimestamps.size());
-        for (std::size_t i = 0; i < count; ++i) {
-            latenciesUs.push_back(std::chrono::duration<double, std::micro>(recvTimestamps[i] - sendTimestamps[i]).count());
-        }
-        std::sort(latenciesUs.begin(), latenciesUs.end());
-
-        double totalLat = 0;
-        for (double l : latenciesUs) {
-            totalLat += l;
-        }
-
-        Proxy::Benchmark::BenchmarkResult res;
-        res.backendName = std::string(strategyName);
-        res.totalMessages = socketMessages;
-        res.verifiedMessages = count;
-        res.totalDuration = std::chrono::duration_cast<std::chrono::nanoseconds>(totalDuration);
-        res.messagesPerSecond = count / sec;
-        res.averageLatencyUs = latenciesUs.empty() ? 0 : totalLat / latenciesUs.size();
-        res.medianLatencyUs = latenciesUs.empty() ? 0 : latenciesUs[latenciesUs.size() / 2];
-        res.p95LatencyUs = latenciesUs.empty() ? 0 : latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.95)];
-        res.p99LatencyUs = latenciesUs.empty() ? 0 : latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.99)];
-        res.throughputMBps = (count * benchXmlMsg.size()) / (sec * 1024.0 * 1024.0);
-
-        results.push_back(res);
+        results.push_back(buildBenchmarkResult(
+            strategyName, socketMessages, benchXmlMsg.size(), startAll, endAll, receiver));
 
         // Small pause between benchmark runs so OS releases sockets
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -390,11 +412,9 @@ int main(int argc, char* argv[])
         Common::Compat::span<const std::byte> msgSpan(envelope.data(), envelope.size());
 
         auto startAll = std::chrono::steady_clock::now();
-        std::vector<std::chrono::steady_clock::time_point> sendTimestamps;
-        sendTimestamps.reserve(udsMessages);
 
         for (std::size_t i = 0; i < udsMessages; ++i) {
-            sendTimestamps.push_back(std::chrono::steady_clock::now());
+            stampEnvelopeNow(envelope, benchXmlMsg.size());
             senderOut->send(msgSpan);
             if ((i & 0x7F) == 0) {
                 std::this_thread::yield();
@@ -410,40 +430,8 @@ int main(int argc, char* argv[])
         verifierRunner.stop();
         verifierRunner.wait();
 
-        const auto& recvTimestamps = receiver.getReceiveTimestamps();
-        auto totalDuration = !recvTimestamps.empty()
-            ? (recvTimestamps.back() - startAll)
-            : (endAll - startAll);
-        if (totalDuration.count() <= 0) {
-            totalDuration = endAll - startAll;
-        }
-        double sec = std::chrono::duration<double>(totalDuration).count();
-
-        std::vector<double> latenciesUs;
-        std::size_t count = std::min(sendTimestamps.size(), recvTimestamps.size());
-        for (std::size_t i = 0; i < count; ++i) {
-            latenciesUs.push_back(std::chrono::duration<double, std::micro>(recvTimestamps[i] - sendTimestamps[i]).count());
-        }
-        std::sort(latenciesUs.begin(), latenciesUs.end());
-
-        double totalLat = 0;
-        for (double l : latenciesUs) {
-            totalLat += l;
-        }
-
-        Proxy::Benchmark::BenchmarkResult res;
-        res.backendName = std::string(strategyName);
-        res.totalMessages = udsMessages;
-        res.verifiedMessages = count;
-        res.totalDuration = std::chrono::duration_cast<std::chrono::nanoseconds>(totalDuration);
-        res.messagesPerSecond = count / sec;
-        res.averageLatencyUs = latenciesUs.empty() ? 0 : totalLat / latenciesUs.size();
-        res.medianLatencyUs = latenciesUs.empty() ? 0 : latenciesUs[latenciesUs.size() / 2];
-        res.p95LatencyUs = latenciesUs.empty() ? 0 : latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.95)];
-        res.p99LatencyUs = latenciesUs.empty() ? 0 : latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.99)];
-        res.throughputMBps = (count * benchXmlMsg.size()) / (sec * 1024.0 * 1024.0);
-
-        results.push_back(res);
+        results.push_back(buildBenchmarkResult(
+            strategyName, udsMessages, benchXmlMsg.size(), startAll, endAll, receiver));
 
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     };
@@ -504,12 +492,10 @@ int main(int argc, char* argv[])
         Common::Compat::span<const std::byte> msgSpan(envelope.data(), envelope.size());
 
         auto startAll = std::chrono::steady_clock::now();
-        std::vector<std::chrono::steady_clock::time_point> sendTimestamps;
-        sendTimestamps.reserve(shmMessages);
 
         std::size_t sentCount = 0;
         for (std::size_t i = 0; i < shmMessages; ++i) {
-            sendTimestamps.push_back(std::chrono::steady_clock::now());
+            stampEnvelopeNow(envelope, benchXmlMsg.size());
             if (senderOut->send(msgSpan)) {
                 ++sentCount;
             }
@@ -531,40 +517,8 @@ int main(int argc, char* argv[])
         verifierRunner.stop();
         verifierRunner.wait();
 
-        const auto& recvTimestamps = receiver.getReceiveTimestamps();
-        auto totalDuration = !recvTimestamps.empty()
-            ? (recvTimestamps.back() - startAll)
-            : (endAll - startAll);
-        if (totalDuration.count() <= 0) {
-            totalDuration = endAll - startAll;
-        }
-        double sec = std::chrono::duration<double>(totalDuration).count();
-
-        std::vector<double> latenciesUs;
-        std::size_t count = std::min(sendTimestamps.size(), recvTimestamps.size());
-        for (std::size_t i = 0; i < count; ++i) {
-            latenciesUs.push_back(std::chrono::duration<double, std::micro>(recvTimestamps[i] - sendTimestamps[i]).count());
-        }
-        std::sort(latenciesUs.begin(), latenciesUs.end());
-
-        double totalLat = 0;
-        for (double l : latenciesUs) {
-            totalLat += l;
-        }
-
-        Proxy::Benchmark::BenchmarkResult res;
-        res.backendName = std::string(strategyName);
-        res.totalMessages = shmMessages;
-        res.verifiedMessages = count;
-        res.totalDuration = std::chrono::duration_cast<std::chrono::nanoseconds>(totalDuration);
-        res.messagesPerSecond = count / sec;
-        res.averageLatencyUs = latenciesUs.empty() ? 0 : totalLat / latenciesUs.size();
-        res.medianLatencyUs = latenciesUs.empty() ? 0 : latenciesUs[latenciesUs.size() / 2];
-        res.p95LatencyUs = latenciesUs.empty() ? 0 : latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.95)];
-        res.p99LatencyUs = latenciesUs.empty() ? 0 : latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.99)];
-        res.throughputMBps = (count * benchXmlMsg.size()) / (sec * 1024.0 * 1024.0);
-
-        results.push_back(res);
+        results.push_back(buildBenchmarkResult(
+            strategyName, shmMessages, benchXmlMsg.size(), startAll, endAll, receiver));
 
         std::filesystem::remove("/tmp/bench_shm_raw.dat");
         std::filesystem::remove("/tmp/bench_shm_verified.dat");
@@ -607,12 +561,10 @@ int main(int argc, char* argv[])
         Common::Compat::span<const std::byte> msgSpan(envelope.data(), envelope.size());
 
         auto startAll = std::chrono::steady_clock::now();
-        std::vector<std::chrono::steady_clock::time_point> sendTimestamps;
-        sendTimestamps.reserve(inprocMessages);
 
         std::size_t sentCount = 0;
         for (std::size_t i = 0; i < inprocMessages; ++i) {
-            sendTimestamps.push_back(std::chrono::steady_clock::now());
+            stampEnvelopeNow(envelope, benchXmlMsg.size());
             if (senderOut->send(msgSpan)) {
                 ++sentCount;
             }
@@ -634,40 +586,8 @@ int main(int argc, char* argv[])
         verifierRunner.stop();
         verifierRunner.wait();
 
-        const auto& recvTimestamps = receiver.getReceiveTimestamps();
-        auto totalDuration = !recvTimestamps.empty()
-            ? (recvTimestamps.back() - startAll)
-            : (endAll - startAll);
-        if (totalDuration.count() <= 0) {
-            totalDuration = endAll - startAll;
-        }
-        double sec = std::chrono::duration<double>(totalDuration).count();
-
-        std::vector<double> latenciesUs;
-        std::size_t count = std::min(sendTimestamps.size(), recvTimestamps.size());
-        for (std::size_t i = 0; i < count; ++i) {
-            latenciesUs.push_back(std::chrono::duration<double, std::micro>(recvTimestamps[i] - sendTimestamps[i]).count());
-        }
-        std::sort(latenciesUs.begin(), latenciesUs.end());
-
-        double totalLat = 0;
-        for (double l : latenciesUs) {
-            totalLat += l;
-        }
-
-        Proxy::Benchmark::BenchmarkResult res;
-        res.backendName = std::string(strategyName);
-        res.totalMessages = inprocMessages;
-        res.verifiedMessages = count;
-        res.totalDuration = std::chrono::duration_cast<std::chrono::nanoseconds>(totalDuration);
-        res.messagesPerSecond = count / sec;
-        res.averageLatencyUs = latenciesUs.empty() ? 0 : totalLat / latenciesUs.size();
-        res.medianLatencyUs = latenciesUs.empty() ? 0 : latenciesUs[latenciesUs.size() / 2];
-        res.p95LatencyUs = latenciesUs.empty() ? 0 : latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.95)];
-        res.p99LatencyUs = latenciesUs.empty() ? 0 : latenciesUs[static_cast<std::size_t>(latenciesUs.size() * 0.99)];
-        res.throughputMBps = (count * benchXmlMsg.size()) / (sec * 1024.0 * 1024.0);
-
-        results.push_back(res);
+        results.push_back(buildBenchmarkResult(
+            strategyName, inprocMessages, benchXmlMsg.size(), startAll, endAll, receiver));
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     };
 

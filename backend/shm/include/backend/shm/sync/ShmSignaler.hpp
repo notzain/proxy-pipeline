@@ -59,6 +59,16 @@ public:
     static void notifyAll(ShmSyncBlock* sync) noexcept;
 
     /**
+     * @brief Captures the current signal sequence before re-checking a wait condition.
+     */
+    static uint32_t prepareWait(const ShmSyncBlock* sync) noexcept;
+
+    /**
+     * @brief Waits for a notification signal starting from a previously captured sequence.
+     */
+    static bool waitFrom(ShmSyncBlock* sync, uint32_t expectedSeq, Timeout timeout) noexcept;
+
+    /**
      * @brief Waits for a notification signal or until timeout expires.
      *
      * @param sync Pointer to the shared memory sync block.

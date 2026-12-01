@@ -53,7 +53,7 @@ static_assert(sizeof(ShmSlot) == 2048, "ShmSlot must be exactly 2048 bytes");
  */
 struct alignas(64) ShmHeader {
     static constexpr uint32_t Magic = 0x50525859; // 'PRXY'
-    static constexpr uint32_t Version = 4; // Version 4: out-of-band large-payload slab
+    static constexpr uint32_t Version = 5; // Version 5: scaled slab capacity + notFullWaiters
 
     uint32_t magic { Magic };
     uint32_t version { Version };
@@ -72,6 +72,10 @@ struct alignas(64) ShmHeader {
 
     alignas(64) std::atomic<uint64_t> slabHead { 0 }; ///< Shared free-list head for the embedded `ShmSlabAllocator`.
     uint8_t reserved4[56] { 0 };
+
+    alignas(64) std::atomic<uint32_t> notFullWaiters { 0 }; ///< Active producers waiting on `notFullSync` (for slot or slab).
+    std::atomic<uint32_t> notEmptyWaiters { 0 }; ///< Active consumers waiting on `notEmptySync`.
+    uint8_t reserved5[56] { 0 };
 
     alignas(64) ShmSyncBlock notEmptySync;
     alignas(64) ShmSyncBlock notFullSync;
@@ -94,7 +98,20 @@ public:
     static constexpr std::size_t DefaultCapacity = 1024;
     static constexpr std::size_t MaxPayloadBytes = 1976;
     static constexpr std::size_t DefaultSlabCapacity = 64;
+    static constexpr std::size_t MaxAutoSlabCapacity = 1024;
     static constexpr std::size_t DefaultSlabBlockSize = 65664;
+
+    /**
+     * @brief Computes the slab block count scaled to the ring buffer capacity.
+     */
+    static constexpr std::size_t computeSlabCapacity(std::size_t ringCapacity) noexcept
+    {
+        const std::size_t scaled = ringCapacity / 16;
+        if (scaled < DefaultSlabCapacity) {
+            return DefaultSlabCapacity;
+        }
+        return scaled > MaxAutoSlabCapacity ? MaxAutoSlabCapacity : scaled;
+    }
 
     /**
      * @brief Constructs and maps the shared memory ring buffer.
@@ -226,6 +243,49 @@ public:
      */
     [[nodiscard]] ShmSyncBlock* notEmptySync() noexcept { return m_header ? &m_header->notEmptySync : nullptr; }
     [[nodiscard]] ShmSyncBlock* notFullSync() noexcept { return m_header ? &m_header->notFullSync : nullptr; }
+
+    /**
+     * @brief Tracks active producers sleeping on `notFullSync` so slab/slot releases wake them immediately.
+     */
+    void beginNotFullWait() noexcept
+    {
+        if (m_header) {
+            m_header->notFullWaiters.fetch_add(1, std::memory_order_seq_cst);
+        }
+    }
+
+    void endNotFullWait() noexcept
+    {
+        if (m_header) {
+            m_header->notFullWaiters.fetch_sub(1, std::memory_order_release);
+        }
+    }
+
+    /**
+     * @brief Tracks active consumers sleeping on `notEmptySync` so producers wake them even if `wasEmpty` was false.
+     */
+    void beginNotEmptyWait() noexcept
+    {
+        if (m_header) {
+            m_header->notEmptyWaiters.fetch_add(1, std::memory_order_seq_cst);
+        }
+    }
+
+    void endNotEmptyWait() noexcept
+    {
+        if (m_header) {
+            m_header->notEmptyWaiters.fetch_sub(1, std::memory_order_release);
+        }
+    }
+
+    [[nodiscard]] bool hasNotEmptyWaiters() const noexcept
+    {
+        if (!m_header) {
+            return false;
+        }
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        return m_header->notEmptyWaiters.load(std::memory_order_relaxed) > 0;
+    }
 
 private:
     std::string m_path;

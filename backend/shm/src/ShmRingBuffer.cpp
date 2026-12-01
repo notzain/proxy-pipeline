@@ -638,7 +638,8 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
         return;
     }
 
-    const auto layout = ShmRegionLayout::compute(capacity, DefaultSlabCapacity, DefaultSlabBlockSize);
+    const std::size_t slabCapacity = computeSlabCapacity(capacity);
+    const auto layout = ShmRegionLayout::compute(capacity, slabCapacity, DefaultSlabBlockSize);
     if (layout.totalBytes > static_cast<std::size_t>(std::numeric_limits<off_t>::max())) {
         PROXY_LOG_ERROR("Shared memory mapping size unsupported for '{filePath}'", m_path, layout.totalBytes);
         return;
@@ -687,7 +688,7 @@ void ShmRingBuffer::mapMemory(std::size_t capacity)
         &m_header->slabHead,
         reinterpret_cast<std::atomic<std::uint32_t>*>(baseBytes + layout.slabNextOffset),
         baseBytes + layout.slabStorageOffset,
-        DefaultSlabCapacity,
+        slabCapacity,
         DefaultSlabBlockSize);
 
     if (!initializeOrValidateHeader(capacity, isNewlyCreated)) {
@@ -710,10 +711,12 @@ bool ShmRingBuffer::initializeOrValidateHeader(std::size_t capacity, bool isNewl
         m_header->version = ShmHeader::Version;
         m_header->capacity = static_cast<uint32_t>(capacity);
         m_header->slotPayloadSize = static_cast<uint32_t>(MaxPayloadBytes);
-        m_header->slabCapacity = static_cast<uint32_t>(DefaultSlabCapacity);
+        m_header->slabCapacity = static_cast<uint32_t>(computeSlabCapacity(capacity));
         m_header->slabBlockSize = static_cast<uint32_t>(DefaultSlabBlockSize);
         m_header->writeIndex.store(0, std::memory_order_release);
         m_header->readIndex.store(0, std::memory_order_release);
+        m_header->notFullWaiters.store(0, std::memory_order_release);
+        m_header->notEmptyWaiters.store(0, std::memory_order_release);
 
         for (uint32_t i = 0; i < capacity; ++i) {
             m_slots[i].sequence.store(i, std::memory_order_release);
@@ -735,7 +738,7 @@ bool ShmRingBuffer::initializeOrValidateHeader(std::size_t capacity, bool isNewl
         || m_header->capacity == 0
         || (m_header->capacity & (m_header->capacity - 1)) != 0
         || m_header->slotPayloadSize != MaxPayloadBytes
-        || m_header->slabCapacity != DefaultSlabCapacity
+        || m_header->slabCapacity != computeSlabCapacity(capacity)
         || m_header->slabBlockSize != DefaultSlabBlockSize) {
         PROXY_LOG_ERROR("Shared memory file '{filePath}' has an incompatible header", m_path);
         return false;
@@ -1030,7 +1033,8 @@ std::size_t ShmRingBuffer::pushBatch(Common::Compat::span<const Common::Compat::
 void ShmRingBuffer::releaseSlot(ShmSlot& slot, std::uint64_t releaseSequence, bool notifyNotFull) noexcept
 {
     slot.sequence.store(releaseSequence, std::memory_order_release);
-    if (notifyNotFull && isValid()) {
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (isValid() && (notifyNotFull || m_header->notFullWaiters.load(std::memory_order_relaxed) > 0)) {
         ShmSignaler::notifyOne(notFullSync());
     }
 }

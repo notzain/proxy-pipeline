@@ -38,7 +38,7 @@ void ShmSignaler::notifyOne(ShmSyncBlock* sync) noexcept
     syscall(SYS_futex, &sync->futexVal, FUTEX_WAKE, 1, nullptr, nullptr, 0);
 #else
     pthread_mutex_lock(&sync->mutex);
-    sync->signalSeq++;
+    __atomic_add_fetch(&sync->signalSeq, 1, __ATOMIC_RELEASE);
     pthread_cond_signal(&sync->cond);
     pthread_mutex_unlock(&sync->mutex);
 #endif
@@ -54,29 +54,39 @@ void ShmSignaler::notifyAll(ShmSyncBlock* sync) noexcept
     syscall(SYS_futex, &sync->futexVal, FUTEX_WAKE, INT32_MAX, nullptr, nullptr, 0);
 #else
     pthread_mutex_lock(&sync->mutex);
-    sync->signalSeq++;
+    __atomic_add_fetch(&sync->signalSeq, 1, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&sync->cond);
     pthread_mutex_unlock(&sync->mutex);
 #endif
 }
 
-bool ShmSignaler::wait(ShmSyncBlock* sync, Timeout timeout) noexcept
+uint32_t ShmSignaler::prepareWait(const ShmSyncBlock* sync) noexcept
+{
+    if (!sync) {
+        return 0;
+    }
+#if defined(__linux__)
+    return __atomic_load_n(&sync->futexVal, __ATOMIC_ACQUIRE);
+#else
+    return __atomic_load_n(&sync->signalSeq, __ATOMIC_ACQUIRE);
+#endif
+}
+
+bool ShmSignaler::waitFrom(ShmSyncBlock* sync, uint32_t expectedSeq, Timeout timeout) noexcept
 {
     if (!sync) {
         return false;
     }
 
 #if defined(__linux__)
-    uint32_t current = __atomic_load_n(&sync->futexVal, __ATOMIC_ACQUIRE);
     struct timespec ts;
     ts.tv_sec = timeout.count() / 1000;
     ts.tv_nsec = (timeout.count() % 1000) * 1000000;
 
-    int res = syscall(SYS_futex, &sync->futexVal, FUTEX_WAIT, current, &ts, nullptr, 0);
+    int res = syscall(SYS_futex, &sync->futexVal, FUTEX_WAIT, expectedSeq, &ts, nullptr, 0);
     return res == 0;
 #else
     pthread_mutex_lock(&sync->mutex);
-    uint32_t expected = sync->signalSeq;
 
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
@@ -87,19 +97,24 @@ bool ShmSignaler::wait(ShmSyncBlock* sync, Timeout timeout) noexcept
     abstime.tv_nsec = ns % 1000000000ULL;
 
     bool signaled = false;
-    while (sync->signalSeq == expected) {
+    while (__atomic_load_n(&sync->signalSeq, __ATOMIC_RELAXED) == expectedSeq) {
         int r = pthread_cond_timedwait(&sync->cond, &sync->mutex, &abstime);
         if (r != 0) {
             break;
         }
     }
-    if (sync->signalSeq != expected) {
+    if (__atomic_load_n(&sync->signalSeq, __ATOMIC_RELAXED) != expectedSeq) {
         signaled = true;
     }
 
     pthread_mutex_unlock(&sync->mutex);
     return signaled;
 #endif
+}
+
+bool ShmSignaler::wait(ShmSyncBlock* sync, Timeout timeout) noexcept
+{
+    return waitFrom(sync, prepareWait(sync), timeout);
 }
 
 } // namespace Proxy::Backend::Shm
