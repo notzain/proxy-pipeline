@@ -13,7 +13,7 @@ InProcInputChannel::~InProcInputChannel() = default;
 
 Common::Net::BatchResult InProcInputChannel::receiveBatch(
     Common::Compat::span<::Backend::IngressFrame> frames,
-    Timeout)
+    Timeout timeout)
 {
     if (!m_ring) {
         return Common::Net::BatchResult::err({ 0, Common::Net::ReceiveClosed { } });
@@ -23,7 +23,7 @@ Common::Net::BatchResult InProcInputChannel::receiveBatch(
         return Common::Net::BatchResult::ok(0);
     }
 
-    const std::size_t count = m_ring->drain(frames);
+    const std::size_t count = m_ring->drain(frames, timeout);
     if (count > 0) {
         return Common::Net::BatchResult::ok(count);
     }

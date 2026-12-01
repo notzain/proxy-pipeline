@@ -542,6 +542,23 @@ TEST_CASE("InProcBackend transfers oversized (>64 KB) raw payloads cleanly", "[i
     frames[0].ack();
 }
 
+TEST_CASE("InProcInputChannel honors receive timeout when idle instead of busy-spinning", "[inproc][timeout]")
+{
+    Proxy::Backend::InProc::InProcBackend backend;
+    Core::Config::Configuration cfg;
+    auto in = backend.createInputChannel("idle_inproc", cfg);
+    REQUIRE(in);
+
+    std::array<Backend::IngressFrame, 4> frames { };
+    const auto start = std::chrono::steady_clock::now();
+    const auto result = in->receiveBatch(frames, std::chrono::milliseconds(25));
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+
+    CHECK(result.isErr());
+    CHECK(elapsed.count() >= 15);
+}
+
 TEST_CASE("TcpIngressConfig exposes ingress.max_frame_size", "[tcp]")
 {
     Proxy::Handler::TcpIngressConfig cfg;

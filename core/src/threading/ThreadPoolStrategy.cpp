@@ -2,6 +2,7 @@
 #include "MessageDispatcher.hpp"
 #include "backend/IBackend.hpp"
 #include "backend/message/MessageView.hpp"
+#include "common/compat/CpuPause.hpp"
 #include "common/compat/Span.hpp"
 #include "core/handler/IHandler.hpp"
 #include "core/telemetry/MetricsRegistry.hpp"
@@ -154,17 +155,13 @@ namespace {
         }
 
         fallbackCounter.increment();
-        std::uint32_t spins = 0;
+        Common::Compat::SpinBackoff backoff(0, 64, std::chrono::microseconds(50));
         while (!stoken.stop_requested()) {
             if (queue.size_approx() < softCapacity
                 && queue.try_enqueue_bulk(producerToken, std::make_move_iterator(frames.begin()), frames.size())) {
                 return;
             }
-            if (++spins < 64) {
-                std::this_thread::yield();
-            } else {
-                std::this_thread::sleep_for(std::chrono::microseconds(50));
-            }
+            backoff.waitOnce();
         }
     }
 

@@ -5,13 +5,14 @@
 #include "common/memory/BufferPool.hpp"
 #include "common/queue/ConcurrentQueue.hpp"
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <memory>
 
 namespace Proxy::Backend::InProc {
 
 /**
- * @brief Lock-free in-memory message ring backed by `Common::Queue::ConcurrentQueue<IngressFrame>`
+ * @brief Lock-free in-memory message ring backed by `Common::Queue::BlockingConcurrentQueue<IngressFrame>`
  *        and a shared `Common::Memory::BufferPool`.
  *
  * Producers copy each message once into a pre-allocated `BufferPool` block and hand the resulting
@@ -23,7 +24,7 @@ class InProcRing {
 public:
     static constexpr std::size_t DefaultCapacity = 16384;
 
-    using QueueType = Common::Queue::ConcurrentQueue<::Backend::IngressFrame>;
+    using QueueType = Common::Queue::BlockingConcurrentQueue<::Backend::IngressFrame>;
 
     explicit InProcRing(std::shared_ptr<Common::Memory::BufferPool> pool = nullptr);
     ~InProcRing();
@@ -32,9 +33,12 @@ public:
     std::size_t pushBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages);
 
     /**
-     * @brief Dequeues up to `outFrames.size()` ready frames directly into caller-owned slots.
+     * @brief Dequeues up to `outFrames.size()` ready frames directly into caller-owned slots,
+     *        blocking up to @p timeout via the queue's lightweight semaphore when empty.
      */
-    std::size_t drain(Common::Compat::span<::Backend::IngressFrame> outFrames);
+    std::size_t drain(
+        Common::Compat::span<::Backend::IngressFrame> outFrames,
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(0));
 
     void stop() noexcept;
 

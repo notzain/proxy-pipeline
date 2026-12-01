@@ -127,12 +127,18 @@ std::size_t InProcRing::pushBatch(Common::Compat::span<const Common::Compat::spa
     return pushed;
 }
 
-std::size_t InProcRing::drain(Common::Compat::span<::Backend::IngressFrame> outFrames)
+std::size_t InProcRing::drain(
+    Common::Compat::span<::Backend::IngressFrame> outFrames,
+    std::chrono::milliseconds timeout)
 {
     if (outFrames.empty()) {
         return 0;
     }
-    return m_queue.try_dequeue_bulk(m_consumerToken, outFrames.data(), outFrames.size());
+    const std::size_t immediate = m_queue.try_dequeue_bulk(m_consumerToken, outFrames.data(), outFrames.size());
+    if (immediate > 0 || timeout.count() <= 0 || m_stopped.load(std::memory_order_acquire)) {
+        return immediate;
+    }
+    return m_queue.wait_dequeue_bulk_timed(m_consumerToken, outFrames.data(), outFrames.size(), timeout);
 }
 
 void InProcRing::stop() noexcept

@@ -1,20 +1,29 @@
 #include "backend/shm/ShmSlotLease.hpp"
-#include "backend/shm/ShmRingBuffer.hpp"
-#include "backend/shm/ShmSlabAllocator.hpp"
+#include "ShmRingState.hpp"
 
 namespace Proxy::Backend::Shm {
 
 void ShmSlotLease::settle(void* context, ::Backend::Settlement /*outcome*/) noexcept
 {
     auto* lease = static_cast<ShmSlotLease*>(context);
-    if (!lease || !lease->ring || !lease->slot) {
+    if (!lease || !lease->slot) {
         return;
     }
-    if (lease->slab && lease->slabIndex != InvalidSlabIndex) {
-        lease->slab->release(lease->slabIndex);
-        lease->slabIndex = InvalidSlabIndex;
+    // Move owner onto the stack first: releasing the slot may allow ShmRingState
+    // (which owns this ShmSlotLease array) to be destroyed once we return.
+    auto keepAlive = std::move(lease->owner);
+    if (!keepAlive) {
+        return;
     }
-    lease->ring->releaseSlot(*lease->slot, lease->releaseSequence, lease->notifyNotFull);
+    const std::uint32_t slabIdx = lease->slabIndex;
+    const std::uint64_t releaseSeq = lease->releaseSequence;
+    ShmSlot* slot = lease->slot;
+    lease->slabIndex = InvalidSlabIndex;
+
+    if (slabIdx != InvalidSlabIndex) {
+        keepAlive->slab.release(slabIdx);
+    }
+    keepAlive->releaseSlot(*slot, releaseSeq);
 }
 
 } // namespace Proxy::Backend::Shm

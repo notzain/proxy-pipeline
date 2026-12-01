@@ -1,45 +1,43 @@
 #pragma once
 
-#include "backend/message/EnvelopeHeader.hpp"
 #include "backend/message/IngressFrame.hpp"
-#include "backend/shm/ShmSlabAllocator.hpp"
-#include "backend/shm/ShmSlotLease.hpp"
+#include "backend/message/PayloadFormat.hpp"
 #include "backend/shm/sync/ShmSignaler.hpp"
 #include "common/compat/Span.hpp"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 namespace Proxy::Backend::Shm {
+
+struct ShmRingState;
 
 /**
  * @brief Fixed-size 2048-byte slot in the shared-memory ring buffer.
  *
- * Designed as a two-tier storage slot so small packets stay fast without limiting
- * message size:
- * - Inline (`flags == FlagInline`): Payloads up to `MaxPayloadBytes` (1976 B) are
- *   copied straight into `payload`, keeping common network packets compact and cache-local.
- * - Indirect (`flags == FlagIndirect`): Larger payloads (up to `DefaultSlabBlockSize`)
- *   are stored in an out-of-band `ShmSlabAllocator` block instead of inflating every ring
- *   slot. The first 4 bytes of `payload` hold the `uint32_t` slab block index.
+ * Three-tier storage model so small packets stay cache-local without capping payload size:
+ * - Tier 1 (`FlagInline`): Payloads up to `MaxPayloadBytes` (1976 B) are copied inline in `payload`.
+ * - Tier 2 (`FlagIndirect`): Payloads up to `DefaultSlabBlockSize` (~64 KB) live in `ShmSlabAllocator`;
+ *   `payload[0..4)` stores the `uint32_t` slab block index.
+ * - Tier 3 (`FlagStagedFile`): Larger payloads are staged to a refcounted shared file referenced from `payload`.
  *
- * The atomic `sequence` counter acts as a per-slot ticket for lock-free coordination
- * across processes: a producer claims a slot when `sequence == writePos`, and a consumer
- * reads it when `sequence == readPos + 1`.
+ * `FlagFormatRaw` (bit 8) records `PayloadFormat::Raw` vs `PayloadFormat::Enveloped` for inline/indirect slots.
  */
 struct alignas(64) ShmSlot {
-    static constexpr uint32_t FlagInline = 0; ///< Payload bytes are stored inline in `payload[0..length)`.
-    static constexpr uint32_t FlagIndirect = 1; ///< Payload resides in `ShmSlabAllocator`; `payload[0..4)` holds `uint32_t slabIndex`.
-    static constexpr uint32_t FlagStagedFile = 2; ///< Oversized payload resides in a staged file; `payload` holds `StagedSlotHeader` + path.
+    static constexpr std::uint32_t FlagInline = 0;
+    static constexpr std::uint32_t FlagIndirect = 1;
+    static constexpr std::uint32_t FlagStagedFile = 2;
+    static constexpr std::uint32_t FlagStorageMask = 0xFFU;
+    static constexpr std::uint32_t FlagFormatRaw = 1U << 8;
 
-    alignas(64) std::atomic<uint64_t> sequence { 0 };
-    uint32_t length { 0 };
-    uint8_t payload[1976];
-    uint32_t flags { FlagInline };
+    alignas(64) std::atomic<std::uint64_t> sequence { 0 };
+    std::uint32_t length { 0 };
+    std::uint8_t payload[1976];
+    std::uint32_t flags { FlagInline };
 };
 
 static_assert(sizeof(ShmSlot) == 2048, "ShmSlot must be exactly 2048 bytes");
@@ -47,32 +45,30 @@ static_assert(sizeof(ShmSlot) == 2048, "ShmSlot must be exactly 2048 bytes");
 /**
  * @brief Shared control block at offset 0 of the memory-mapped region.
  *
- * Producer and consumer processes map the same backing file into their address spaces,
- * allowing them to coordinate via atomic indices in shared RAM without kernel syscalls.
- * Hot atomics (`writeIndex`, `readIndex`, `slabHead`) are padded onto separate 64-byte
- * cache lines so concurrent CPU cores do not invalidate each other's caches (false sharing).
+ * Hot atomics (`writeIndex`, `readIndex`, `slabHead`) and sync blocks sit on separate
+ * 64-byte cache lines to eliminate false sharing across producer and consumer cores.
  */
 struct alignas(64) ShmHeader {
-    static constexpr uint32_t Magic = 0x50525859; // 'PRXY'
-    static constexpr uint32_t Version = 5; // Version 5: scaled slab capacity + notFullWaiters
+    static constexpr std::uint32_t Magic = 0x50525859; // 'PRXY'
+    static constexpr std::uint32_t Version = 6; // Version 6: lock-free ShmSyncBlock + inline PayloadFormat flag
 
-    uint32_t magic { Magic };
-    uint32_t version { Version };
-    uint32_t capacity { 1024 };
-    uint32_t slotPayloadSize { 1976 };
-    uint32_t slabCapacity { 64 };
-    uint32_t slabBlockSize { 65664 };
+    std::uint32_t magic { Magic };
+    std::uint32_t version { Version };
+    std::uint32_t capacity { 1024 };
+    std::uint32_t slotPayloadSize { 1976 };
+    std::uint32_t slabCapacity { 64 };
+    std::uint32_t slabBlockSize { 65664 };
 
-    uint8_t reserved1[40] { 0 };
+    std::uint8_t reserved1[40] { 0 };
 
-    alignas(64) std::atomic<uint64_t> writeIndex { 0 };
-    uint8_t reserved2[56] { 0 };
+    alignas(64) std::atomic<std::uint64_t> writeIndex { 0 };
+    std::uint8_t reserved2[56] { 0 };
 
-    alignas(64) std::atomic<uint64_t> readIndex { 0 };
-    uint8_t reserved3[56] { 0 };
+    alignas(64) std::atomic<std::uint64_t> readIndex { 0 };
+    std::uint8_t reserved3[56] { 0 };
 
-    alignas(64) std::atomic<uint64_t> slabHead { 0 }; ///< Shared free-list head for the embedded `ShmSlabAllocator`.
-    uint8_t reserved4[56] { 0 };
+    alignas(64) std::atomic<std::uint64_t> slabHead { 0 };
+    std::uint8_t reserved4[56] { 0 };
 
     alignas(64) ShmSyncBlock notEmptySync;
     alignas(64) ShmSyncBlock notFullSync;
@@ -81,14 +77,11 @@ struct alignas(64) ShmHeader {
 /**
  * @brief Lock-free multi-producer multi-consumer (MPMC) shared-memory ring buffer.
  *
- * Because `mmap` shares the same physical RAM pages across processes, steady-state sends
- * and receives are just `memcpy` + atomic operations—zero mutexes and zero syscalls.
- *
  * Backing file layout:
  * `[ ShmHeader ] -> [ ShmSlot x capacity ] -> [ slab next-free links ] -> [ slab blocks ]`
  *
- * Small messages (<= 1976 B) travel inline in `ShmSlot`; larger messages (up to ~64 KB)
- * are placed in `ShmSlabAllocator` and referenced by index from `ShmSlot`.
+ * Transport-pure: operates on opaque byte spans (or scatter-gather segments) without
+ * knowing about higher-level message envelope encoding.
  */
 class ShmRingBuffer {
 public:
@@ -98,9 +91,6 @@ public:
     static constexpr std::size_t MaxAutoSlabCapacity = 1024;
     static constexpr std::size_t DefaultSlabBlockSize = 65664;
 
-    /**
-     * @brief Computes the slab block count scaled to the ring buffer capacity.
-     */
     static constexpr std::size_t computeSlabCapacity(std::size_t ringCapacity) noexcept
     {
         const std::size_t scaled = ringCapacity / 16;
@@ -110,12 +100,6 @@ public:
         return scaled > MaxAutoSlabCapacity ? MaxAutoSlabCapacity : scaled;
     }
 
-    /**
-     * @brief Constructs and maps the shared memory ring buffer.
-     *
-     * @param path File system or shared memory path.
-     * @param capacity Number of ring buffer slots (must be a power of two).
-     */
     explicit ShmRingBuffer(std::string path, std::size_t capacity = DefaultCapacity);
     ~ShmRingBuffer();
 
@@ -124,20 +108,10 @@ public:
     ShmRingBuffer(ShmRingBuffer&& other) noexcept;
     ShmRingBuffer& operator=(ShmRingBuffer&& other) noexcept;
 
-    /**
-     * @brief Checks if the shared memory region was mapped and initialized successfully.
-     */
     [[nodiscard]] bool isValid() const noexcept;
 
     /**
-     * @brief Writes a message into the next available ring buffer slot without holding locks.
-     *
-     * Messages exceeding `maxMessageBytes()` are transparently staged to a temporary file
-     * and referenced via `ShmSlot::FlagStagedFile`.
-     *
-     * @param message Raw payload span to write.
-     * @param format Payload format (`Enveloped` or `Raw`) preserved when popping into `IngressFrame`.
-     * @return true if written successfully; false if queue is full or staging fails.
+     * @brief Writes a single byte span into the ring buffer (or Tier-2 slab / Tier-3 staged file).
      */
     bool push(
         Common::Compat::span<const std::byte> message,
@@ -145,15 +119,12 @@ public:
         std::uint64_t timestampNs = 0);
 
     /**
-     * @brief Writes an enveloped message (22-byte `EnvelopeHeader` + metadata + payload)
-     *        into the ring buffer or staged file without intermediate heap allocation.
+     * @brief Writes scatter-gather @p segments contiguously into the ring buffer without intermediate heap allocation.
      */
-    bool pushEnveloped(
-        std::uint8_t version,
-        ::Backend::ProtocolId protocol,
-        std::uint64_t timestampNs,
-        Common::Compat::span<const std::byte> metadata,
-        Common::Compat::span<const std::byte> payload);
+    bool pushSegments(
+        Common::Compat::span<const Common::Compat::span<const std::byte>> segments,
+        ::Backend::PayloadFormat format = ::Backend::PayloadFormat::Enveloped,
+        std::uint64_t timestampNs = 0);
 
     /**
      * @brief Pushes a `FlagStagedFile` slot referencing an existing staged file (zero copy / zero file write).
@@ -164,125 +135,60 @@ public:
         ::Backend::PayloadFormat format = ::Backend::PayloadFormat::Raw);
 
     /**
-     * @brief Lock-free transmission writing a batch of messages into reserved ring slots.
-     *
-     * @param messages Slices of messages to write.
-     * @return Number of messages successfully written.
+     * @brief Lock-free vectorized push writing a batch of messages into reserved ring slots.
      */
     std::size_t pushBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages);
 
     /**
-     * @brief Vectorized zero-copy reception draining up to frames.size() messages from the ring buffer.
-     *
-     * Populates each `IngressFrame` with a zero-copy view pointing directly to `ShmSlot::payload`
-     * and an attached `Lease` (`ShmSlotLease`) that releases the ring slot's sequence counter upon
-     * handler settlement (or destruction).
-     *
-     * @param frames Target frame descriptors to populate with zero-copy views and settlement leases.
-     * @param wasFull Optional out-parameter set to true if the ring buffer was completely full prior to this pop.
-     * @return Number of messages successfully received.
+     * @brief Vectorized zero-copy reception draining up to `frames.size()` messages from the ring buffer.
      */
-    std::size_t popBatch(
-        Common::Compat::span<::Backend::IngressFrame> frames,
-        bool* wasFull = nullptr);
+    std::size_t popBatch(Common::Compat::span<::Backend::IngressFrame> frames);
 
     /**
      * @brief Populates @p frame with a zero-copy view and settlement lease for the next available ring slot.
-     *
-     * @param frame Target frame descriptor receiving the zero-copy view and settlement lease.
-     * @param wasFull Optional out-parameter set to true if the ring buffer was completely full prior to this pop.
-     * @return Number of bytes in the message, or 0 if queue is empty.
      */
-    std::size_t popFrame(::Backend::IngressFrame& frame, bool* wasFull = nullptr);
+    std::size_t popFrame(::Backend::IngressFrame& frame);
 
-    /**
-     * @brief Releases a claimed ring slot back to producers and signals `notFullSync` if the ring was full.
-     */
-    void releaseSlot(ShmSlot& slot, std::uint64_t releaseSequence, bool notifyNotFull) noexcept;
-
-    /**
-     * @brief Returns the maximum payload size supported by this ring (inline or out-of-band slab).
-     */
-    [[nodiscard]] std::size_t maxMessageBytes() const noexcept { return m_slab.blockSize(); }
-
-    /**
-     * @brief Returns current number of unread messages in the ring buffer.
-     */
+    [[nodiscard]] std::size_t maxMessageBytes() const noexcept;
     [[nodiscard]] std::size_t size() const noexcept;
-
-    /**
-     * @brief Checks if the ring buffer contains no unread messages.
-     */
     [[nodiscard]] bool empty() const noexcept;
-
-    /**
-     * @brief Checks if the ring buffer has no free slots available.
-     */
     [[nodiscard]] bool full() const noexcept;
-
-    /**
-     * @brief Resets read, write, and slot sequence indices to initial state.
-     */
     void reset();
-
-    /**
-     * @brief Returns the path of the shared memory file.
-     */
     [[nodiscard]] const std::string& getPath() const noexcept;
 
-    /**
-     * @brief Waits until @p ready returns true (typically after a pop succeeds) or @p timeout expires.
-     */
     template <typename Pred>
     bool waitForReadable(Pred&& ready, ShmSignaler::Timeout timeout) noexcept
     {
-        return m_header
-            ? ShmSignaler::waitUntil(&m_header->notEmptySync, std::forward<Pred>(ready), timeout)
+        auto* sync = notEmptySync();
+        return sync
+            ? ShmSignaler::waitUntil(sync, std::forward<Pred>(ready), timeout)
             : ready();
     }
 
-    /**
-     * @brief Waits until @p ready returns true (typically after a push succeeds) or @p timeout expires.
-     */
     template <typename Pred>
     bool waitForWritable(Pred&& ready, ShmSignaler::Timeout timeout) noexcept
     {
-        return m_header
-            ? ShmSignaler::waitUntil(&m_header->notFullSync, std::forward<Pred>(ready), timeout)
+        auto* sync = notFullSync();
+        return sync
+            ? ShmSignaler::waitUntil(sync, std::forward<Pred>(ready), timeout)
             : ready();
     }
 
 private:
-    std::string m_path;
-    int m_fd { -1 };
-    void* m_mappedMemory { nullptr };
-    std::size_t m_mappedSize { 0 };
-    ShmHeader* m_header { nullptr };
-    ShmSlot* m_slots { nullptr };
-    ShmSlabAllocator m_slab;
-    std::size_t m_capacity { 0 };
-    std::vector<ShmSlotLease> m_slotLeases;
-    std::atomic<bool> m_corrupted { false };
-    std::atomic<uint64_t> m_invalidSlotCount { 0 };
-
-    void mapMemory(std::size_t capacity);
-    void unmapMemory();
-    bool initializeOrValidateHeader(std::size_t capacity, bool isNewlyCreated);
-    void logInvalidSlot(std::string_view message, std::size_t length, std::size_t capacity);
-    [[nodiscard]] bool validateClaimedSlot(ShmSlot& slot, std::uint64_t pos, bool wasFull);
+    [[nodiscard]] ShmSyncBlock* notEmptySync() noexcept;
+    [[nodiscard]] ShmSyncBlock* notFullSync() noexcept;
+    [[nodiscard]] bool validateClaimedSlot(ShmSlot& slot, std::uint64_t pos);
     [[nodiscard]] const std::byte* resolveSlotPayload(const ShmSlot& slot, std::uint32_t& outSlabIdx) const noexcept;
-    [[nodiscard]] ShmSlot* claimNextReadSlot(std::uint64_t& outPos, std::size_t& outSlotIdx, bool& outWasFull) noexcept;
+    [[nodiscard]] ShmSlot* claimNextReadSlot(std::uint64_t& outPos, std::size_t& outSlotIdx) noexcept;
     std::size_t populateFrameFromClaimedSlot(
         ShmSlot& shmSlot,
         std::uint64_t pos,
         std::size_t slotIdx,
-        bool slotWasFull,
         ::Backend::IngressFrame& frame);
-    bool pushSegments(
-        Common::Compat::span<const Common::Compat::span<const std::byte>> segments,
-        std::size_t totalBytes,
-        ::Backend::PayloadFormat format,
-        std::uint64_t timestampNs);
+    void logInvalidSlot(std::string_view message, std::size_t length, std::size_t capacity);
+
+    std::string m_path;
+    std::shared_ptr<ShmRingState> m_state;
 };
 
 } // namespace Proxy::Backend::Shm
