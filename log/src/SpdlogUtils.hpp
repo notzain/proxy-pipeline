@@ -1,7 +1,13 @@
 #pragma once
 
 #include "log/ILogSink.hpp"
+#include "log/Structured.hpp"
+#include <fmt/format.h>
+#include <iterator>
 #include <spdlog/spdlog.h>
+#include <string_view>
+#include <type_traits>
+#include <variant>
 
 namespace Proxy::Log::Detail {
 
@@ -45,6 +51,85 @@ inline Proxy::Log::Level fromSpdlogLevel(spdlog::level::level_enum level) noexce
         return Proxy::Log::Level::Off;
     default:
         return Proxy::Log::Level::Info;
+    }
+}
+
+inline void applyDefaultSpdlogPattern(spdlog::logger& logger)
+{
+    logger.set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] %v");
+}
+
+[[nodiscard]] inline std::string_view extractFilename(std::string_view path) noexcept
+{
+    const auto pos = path.find_last_of("/\\");
+    return (pos == std::string_view::npos) ? path : path.substr(pos + 1);
+}
+
+inline void formatStructuredText(
+    fmt::memory_buffer& buf,
+    const StructuredLogRecord& record,
+    const LogFormatOptions& opts)
+{
+    if (!record.component.empty()) {
+        fmt::format_to(std::back_inserter(buf), "[{}] ", record.component);
+    }
+
+    const bool hasFile = opts.includeFilename && !record.file.empty();
+    const bool hasLine = opts.includeLine && record.line > 0;
+    const bool hasCol = opts.includeColumn && record.column > 0;
+    const bool hasFunc = opts.includeFunction && !record.function.empty();
+
+    if (hasFile || hasLine || hasCol || hasFunc) {
+        buf.push_back('[');
+        bool needSpace = false;
+        if (hasFile) {
+            buf.append(extractFilename(record.file));
+            needSpace = true;
+        }
+        if (hasLine) {
+            fmt::format_to(std::back_inserter(buf), "{}{}", hasFile ? ":" : "L", record.line);
+            needSpace = true;
+        }
+        if (hasCol) {
+            fmt::format_to(std::back_inserter(buf), "{}{}", (hasFile || hasLine) ? ":" : "C", record.column);
+            needSpace = true;
+        }
+        if (hasFunc) {
+            if (needSpace) {
+                buf.push_back(' ');
+            }
+            buf.append(record.function);
+        }
+        buf.push_back(']');
+        buf.push_back(' ');
+    }
+
+    buf.append(record.message);
+
+    if (record.fields && record.fieldCount > record.trailingFieldStart) {
+        buf.push_back(' ');
+        buf.push_back('[');
+        for (size_t i = record.trailingFieldStart; i < record.fieldCount; ++i) {
+            const auto& field = record.fields[i];
+            if (i > record.trailingFieldStart) {
+                buf.push_back(' ');
+            }
+            fmt::format_to(std::back_inserter(buf), "{}=", field.key());
+            std::visit([&buf](const auto& val) {
+                using T = std::decay_t<decltype(val)>;
+                if constexpr (std::is_same_v<T, std::monostate>) {
+                    buf.append(std::string_view("null"));
+                } else if constexpr (std::is_same_v<T, bool>) {
+                    buf.append(val ? std::string_view("true") : std::string_view("false"));
+                } else if constexpr (std::is_arithmetic_v<T>) {
+                    fmt::format_to(std::back_inserter(buf), "{}", val);
+                } else if constexpr (std::is_same_v<T, std::string_view> || std::is_same_v<T, std::string>) {
+                    buf.append(val);
+                }
+            },
+                field.value());
+        }
+        buf.push_back(']');
     }
 }
 

@@ -1,7 +1,6 @@
 #include "backend/shm/ShmRingBuffer.hpp"
 #include "ShmRingState.hpp"
 #include "ShmStagedStore.hpp"
-#include "common/diagnostics/RateLimitedLogging.hpp"
 #include "log/Log.hpp"
 #include <algorithm>
 #include <array>
@@ -471,11 +470,8 @@ bool ShmRingBuffer::validateClaimedSlot(ShmSlot& slot, std::uint64_t pos)
             break;
         case ShmSlot::FlagAbandoned: {
             state.releaseSlot(slot, pos + state.capacity);
-            const auto count = state.abandonedSlotCount.fetch_add(1, std::memory_order_relaxed) + 1;
-            if (Common::Diagnostics::shouldLogEventCount(count)) {
-                PROXY_LOG_WARN("Skipped abandoned SHM slot from crashed producer on '{filePath}'",
-                    m_path, pos, count);
-            }
+            PROXY_LOG_WARN_EVERY(std::chrono::seconds(5), "Skipped abandoned SHM slot from crashed producer on '{filePath}'",
+                m_path, pos);
             return false;
         }
         default:
@@ -802,11 +798,8 @@ bool ShmRingBuffer::recoverAbandonedWriteSlot()
     std::uint64_t expected = r;
     if (state.header->readIndex.compare_exchange_strong(expected, r + 1, std::memory_order_acq_rel)) {
         state.releaseSlot(slot, r + state.capacity);
-        const auto count = state.abandonedSlotCount.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (Common::Diagnostics::shouldLogEventCount(count)) {
-            PROXY_LOG_WARN("Skipped stuck uncommitted SHM write slot from dead producer on '{filePath}'",
-                m_path, r, count);
-        }
+        PROXY_LOG_WARN_EVERY(std::chrono::seconds(5), "Skipped stuck uncommitted SHM write slot from dead producer on '{filePath}'",
+            m_path, r);
         return true;
     }
 
@@ -824,11 +817,8 @@ std::size_t ShmRingBuffer::pendingRecoveryCount() const noexcept
 
 void ShmRingBuffer::logInvalidSlot(std::string_view message, std::size_t length, std::size_t capacity)
 {
-    const std::uint64_t count = m_state->invalidSlotCount.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (Common::Diagnostics::shouldLogEventCount(count)) {
-        PROXY_LOG_WARN("Corrupted or invalid slot in shared memory ring buffer",
-            message, length, capacity, count);
-    }
+    PROXY_LOG_WARN_EVERY(std::chrono::seconds(5), "Corrupted or invalid slot in shared memory ring buffer",
+        message, length, capacity);
 }
 
 } // namespace Proxy::Backend::Shm

@@ -1,5 +1,4 @@
 #include "backend/uds/UdsOutputChannel.hpp"
-#include "common/diagnostics/RateLimitedLogging.hpp"
 #include "common/net/DatagramSender.hpp"
 #include "log/Log.hpp"
 
@@ -83,11 +82,8 @@ bool UdsOutputChannel::send(Common::Compat::span<const std::byte> message)
         false);
 
     if (sent < 0) {
-        const auto count = m_sendFailureCount.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (Common::Diagnostics::shouldLogEventCount(count)) {
-            PROXY_LOG_ERROR("Failed to send to '{destinationPath}': {errorMessage}",
-                m_destPath, std::strerror(errno), message.size(), count);
-        }
+        PROXY_LOG_ERROR_EVERY(std::chrono::seconds(5), "Failed to send to '{destinationPath}': {errorMessage}",
+            m_destPath, std::strerror(errno), message.size());
         return false;
     }
 

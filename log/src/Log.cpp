@@ -37,10 +37,12 @@ void init(std::unique_ptr<ILogSink> sink)
 {
     std::lock_guard<std::mutex> lock(g_loggerMutex);
     Level preservedLevel = g_currentSink ? g_currentSink->getLevel() : Level::Info;
+    LogFormatOptions preservedOptions = g_currentSink ? g_currentSink->getFormatOptions() : LogFormatOptions { };
     if (!sink) {
         sink = std::make_unique<ConsoleLogSink>();
     }
     sink->setLevel(preservedLevel);
+    sink->setFormatOptions(preservedOptions);
     g_currentSink = std::move(sink);
     refreshCachedLevel();
 }
@@ -56,6 +58,18 @@ Level getLevel()
 {
     std::lock_guard<std::mutex> lock(g_loggerMutex);
     return getActiveSink().getLevel();
+}
+
+void setFormatOptions(const LogFormatOptions& options)
+{
+    std::lock_guard<std::mutex> lock(g_loggerMutex);
+    getActiveSink().setFormatOptions(options);
+}
+
+LogFormatOptions getFormatOptions()
+{
+    std::lock_guard<std::mutex> lock(g_loggerMutex);
+    return getActiveSink().getFormatOptions();
 }
 
 bool shouldLog(Level level) noexcept

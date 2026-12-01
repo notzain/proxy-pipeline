@@ -1,17 +1,9 @@
 #include "backend/vendor/VendorRelayNode.hpp"
-#include "common/diagnostics/RateLimitedLogging.hpp"
 #include "log/Log.hpp"
-#include <atomic>
 #include <filesystem>
 #include <system_error>
 
 namespace Backend::Vendor {
-
-namespace {
-
-    std::atomic<std::uint64_t> s_payloadPreparationFailureCount { 0 };
-
-} // namespace
 
 Common::Compat::span<const std::byte> VendorRelayNode::payloadView() const noexcept
 {
@@ -35,22 +27,16 @@ bool VendorRelayNode::preparePayload() noexcept
     std::error_code ec;
     const auto fileSize = static_cast<std::size_t>(std::filesystem::file_size(filePath, ec));
     if (ec) {
-        const auto count = s_payloadPreparationFailureCount.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (Common::Diagnostics::shouldLogEventCount(count)) {
-            PROXY_LOG_ERROR("Failed to read payload file '{filePath}'",
-                filePath, message.getId(), count);
-        }
+        PROXY_LOG_ERROR_EVERY(std::chrono::seconds(5), "Failed to read payload file '{filePath}'",
+            filePath, message.getId());
         return false;
     }
 
     if (fileSize > 0) {
         mapping = Common::Io::MappedFile::open(filePath);
         if (!mapping) {
-            const auto count = s_payloadPreparationFailureCount.fetch_add(1, std::memory_order_relaxed) + 1;
-            if (Common::Diagnostics::shouldLogEventCount(count)) {
-                PROXY_LOG_ERROR("Failed to map payload file '{filePath}'",
-                    filePath, message.getId(), count);
-            }
+            PROXY_LOG_ERROR_EVERY(std::chrono::seconds(5), "Failed to map payload file '{filePath}'",
+                filePath, message.getId());
             return false;
         }
     }

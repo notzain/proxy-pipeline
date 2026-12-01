@@ -253,7 +253,15 @@ def validate_handler_instance(
     # 3. Check for unknown/unrecognized configuration parameters
     # Allow framework-level properties: execution.model, telemetry.*
     framework_prefixes = ("telemetry.", "execution.", "log.")
-    framework_exact = {"execution.model", "log.console", "log.level"}
+    framework_exact = {
+        "execution.model",
+        "log.console",
+        "log.level",
+        "log.filename",
+        "log.function",
+        "log.line",
+        "log.column",
+    }
 
     for key in instance_config.keys():
         if key in known_keys or key in framework_exact or any(key.startswith(p) for p in framework_prefixes):

@@ -1,5 +1,4 @@
 #include "backend/socket/SocketOutputChannel.hpp"
-#include "common/diagnostics/RateLimitedLogging.hpp"
 #include "common/net/DatagramSender.hpp"
 #include "common/net/SocketOps.hpp"
 #include "log/Log.hpp"
@@ -80,11 +79,8 @@ bool SocketOutputChannel::send(Common::Compat::span<const std::byte> message)
         true);
 
     if (sent < 0) {
-        const auto count = m_sendFailureCount.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (Common::Diagnostics::shouldLogEventCount(count)) {
-            PROXY_LOG_ERROR("Failed to send to {destinationHost}:{destinationPort}: {errorMessage}",
-                m_destHost, m_destPort, std::strerror(errno), message.size(), count);
-        }
+        PROXY_LOG_ERROR_EVERY(std::chrono::seconds(5), "Failed to send to {destinationHost}:{destinationPort}: {errorMessage}",
+            m_destHost, m_destPort, std::strerror(errno), message.size());
         return false;
     }
 

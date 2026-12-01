@@ -1,3 +1,7 @@
+#include "backend/inproc/InProcBackend.hpp"
+#include "core/config/Configuration.hpp"
+#include "core/handler/HandlerRunner.hpp"
+#include "core/handler/IHandler.hpp"
 #include "log/ConsoleLogSink.hpp"
 #include "log/FileLogSink.hpp"
 #include "log/JsonLogSink.hpp"
@@ -257,5 +261,128 @@ TEST_CASE("Proxy::Log JsonLogSink serialization to file", "[log]")
     CHECK(content.find("\"level\":\"INFO\"") != std::string::npos);
 
     std::filesystem::remove_all(testDir, ec);
+    Proxy::Log::init(std::make_unique<Proxy::Log::ConsoleLogSink>());
+}
+
+TEST_CASE("Proxy::Log format options emit filename, function, line, and column", "[log]")
+{
+    auto sink = std::make_unique<MemoryLogSink>();
+    auto* rawSink = sink.get();
+    Proxy::Log::init(std::move(sink));
+    Proxy::Log::setLevel(Proxy::Log::Level::Info);
+
+    Proxy::Log::LogFormatOptions opts;
+    opts.includeFilename = true;
+    opts.includeFunction = true;
+    opts.includeLine = true;
+    opts.includeColumn = true;
+    Proxy::Log::setFormatOptions(opts);
+
+    PROXY_LOG_INFO("Hello formatted world");
+
+    REQUIRE(rawSink->messages.size() == 1);
+    const auto& line = rawSink->messages[0];
+    CHECK(line.find("[TestLog] ") != std::string::npos);
+    CHECK(line.find("TestLog.cpp:") != std::string::npos);
+    CHECK(line.find("Hello formatted world") != std::string::npos);
+
+    // Reset global state for subsequent tests
+    Proxy::Log::setFormatOptions(Proxy::Log::LogFormatOptions { });
+    Proxy::Log::init(std::make_unique<Proxy::Log::ConsoleLogSink>());
+}
+
+TEST_CASE("HandlerRunner::configure applies global log.* options for all handlers", "[log][handler]")
+{
+    class DummyLogHandler : public Core::Handler::IHandler {
+    public:
+        explicit DummyLogHandler(::Backend::IBackend& backend)
+            : IHandler(backend)
+        {
+        }
+        bool onConfigure(const Core::Config::Configuration&) override { return true; }
+        void step() override { }
+    };
+
+    Proxy::Backend::InProc::InProcBackend backend;
+    DummyLogHandler handler(backend);
+    Core::Handler::HandlerRunner runner(handler);
+
+    auto cfg = Core::Config::Configuration::fromJson(R"({
+        "log": {
+            "level": "debug",
+            "filename": true,
+            "function": true,
+            "line": true,
+            "column": true
+        }
+    })");
+    REQUIRE(cfg.has_value());
+
+    REQUIRE(runner.configure(*cfg));
+    CHECK(Proxy::Log::getLevel() == Proxy::Log::Level::Debug);
+
+    const auto opts = Proxy::Log::getFormatOptions();
+    CHECK(opts.includeFilename);
+    CHECK(opts.includeFunction);
+    CHECK(opts.includeLine);
+    CHECK(opts.includeColumn);
+
+    // Reset global state
+    Proxy::Log::setFormatOptions(Proxy::Log::LogFormatOptions { });
+    Proxy::Log::setLevel(Proxy::Log::Level::Info);
+}
+
+TEST_CASE("Proxy::Log sensible defaults omit logger name", "[log]")
+{
+    const Proxy::Log::LogFormatOptions defaults;
+    CHECK(defaults.includeFilename);
+    CHECK(defaults.includeLine);
+    CHECK_FALSE(defaults.includeFunction);
+    CHECK_FALSE(defaults.includeColumn);
+
+    const auto testDir = std::filesystem::temp_directory_path() / "proxy_test_logger_name";
+    std::error_code ec;
+    std::filesystem::remove_all(testDir, ec);
+    const auto logFile = testDir / "test.log";
+
+    Proxy::Log::init(std::make_unique<Proxy::Log::FileLogSink>(logFile, false));
+    Proxy::Log::setLevel(Proxy::Log::Level::Info);
+    Proxy::Log::setFormatOptions(defaults);
+
+    PROXY_LOG_INFO("Default line without logger name");
+    Proxy::Log::flush();
+
+    std::ifstream stream(logFile);
+    REQUIRE(stream.is_open());
+    const std::string content((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    stream.close();
+
+    CHECK(content.find("[file]") == std::string::npos);
+    CHECK(content.find("TestLog.cpp:") != std::string::npos);
+
+    // Verify JsonLogSink emits configured source-location fields
+    const auto jsonFile = testDir / "test.jsonl";
+    Proxy::Log::init(std::make_unique<Proxy::Log::JsonLogSink>(jsonFile.string(), false));
+    Proxy::Log::LogFormatOptions jsonOpts;
+    jsonOpts.includeFilename = true;
+    jsonOpts.includeFunction = true;
+    jsonOpts.includeLine = true;
+    jsonOpts.includeColumn = true;
+    Proxy::Log::setFormatOptions(jsonOpts);
+
+    PROXY_LOG_INFO("JSON location test");
+    Proxy::Log::flush();
+
+    std::ifstream jsonStream(jsonFile);
+    REQUIRE(jsonStream.is_open());
+    const std::string jsonContent((std::istreambuf_iterator<char>(jsonStream)), std::istreambuf_iterator<char>());
+    jsonStream.close();
+
+    CHECK(jsonContent.find("\"file\":\"TestLog.cpp\"") != std::string::npos);
+    CHECK(jsonContent.find("\"function\":") != std::string::npos);
+    CHECK(jsonContent.find("\"line\":") != std::string::npos);
+
+    std::filesystem::remove_all(testDir, ec);
+    Proxy::Log::setFormatOptions(Proxy::Log::LogFormatOptions { });
     Proxy::Log::init(std::make_unique<Proxy::Log::ConsoleLogSink>());
 }

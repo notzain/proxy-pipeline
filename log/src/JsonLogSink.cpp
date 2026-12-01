@@ -135,6 +135,24 @@ void JsonLogSink::logStructured(const StructuredLogRecord& record)
         buf.push_back('"');
     }
 
+    const auto opts = getFormatOptions();
+    if (opts.includeFilename && !record.file.empty()) {
+        buf.append(std::string_view(",\"file\":\""));
+        escapeJsonStringTo(buf, Detail::extractFilename(record.file));
+        buf.push_back('"');
+    }
+    if (opts.includeFunction && !record.function.empty()) {
+        buf.append(std::string_view(",\"function\":\""));
+        escapeJsonStringTo(buf, record.function);
+        buf.push_back('"');
+    }
+    if (opts.includeLine && record.line > 0) {
+        fmt::format_to(std::back_inserter(buf), ",\"line\":{}", record.line);
+    }
+    if (opts.includeColumn && record.column > 0) {
+        fmt::format_to(std::back_inserter(buf), ",\"column\":{}", record.column);
+    }
+
     buf.append(std::string_view(",\"message\":\""));
     escapeJsonStringTo(buf, record.message);
     buf.push_back('"');

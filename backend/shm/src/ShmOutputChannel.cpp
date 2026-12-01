@@ -5,7 +5,6 @@
 #include "backend/shm/ShmRingBuffer.hpp"
 #include "common/compat/CpuPause.hpp"
 #include "common/compat/Time.hpp"
-#include "common/diagnostics/RateLimitedLogging.hpp"
 #include "common/memory/SmallSpanBuffer.hpp"
 #include "log/Log.hpp"
 #include <array>
@@ -23,7 +22,6 @@ namespace {
         ShmRingBuffer& ring,
         Common::Net::FlowController* flowController,
         std::string_view channelName,
-        std::atomic<std::uint64_t>& timeoutCount,
         NotifyFn&& notifyFn,
         PushFn&& pushFn)
     {
@@ -65,11 +63,7 @@ namespace {
             }
         }
 
-        const auto count = timeoutCount.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (Common::Diagnostics::shouldLogEventCount(count)) {
-            PROXY_LOG_WARN("Backpressure timeout on channel '{channel}'",
-                channelName, count);
-        }
+        PROXY_LOG_WARN_EVERY(std::chrono::seconds(5), "Backpressure timeout on channel '{channel}'", channelName);
         return ::Backend::ChannelSendStatus::QueueFull;
     }
 
@@ -103,7 +97,6 @@ bool ShmOutputChannel::isValid() const noexcept
         *m_ring,
         m_flowController.get(),
         name(),
-        m_backpressureTimeoutCount,
         [this](bool throttled) { notifyBackpressure(throttled); },
         [&]() { return m_ring->push(message, format, timestampNs); });
 }
@@ -140,7 +133,6 @@ bool ShmOutputChannel::isValid() const noexcept
         *m_ring,
         m_flowController.get(),
         name(),
-        m_backpressureTimeoutCount,
         [this](bool throttled) { notifyBackpressure(throttled); },
         [&]() {
             return m_ring->pushSegments(segments, ::Backend::PayloadFormat::Enveloped, message.timestampNs());
@@ -160,7 +152,6 @@ bool ShmOutputChannel::isValid() const noexcept
         *m_ring,
         m_flowController.get(),
         name(),
-        m_backpressureTimeoutCount,
         [this](bool throttled) { notifyBackpressure(throttled); },
         [&]() { return m_ring->pushStagedRef(stagedPath, payloadSize, format); });
 }
@@ -245,11 +236,8 @@ std::size_t ShmOutputChannel::sendBatch(Common::Compat::span<const Common::Compa
     }
 
     if (total < messages.size()) {
-        const auto count = m_backpressureTimeoutCount.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (Common::Diagnostics::shouldLogEventCount(count)) {
-            PROXY_LOG_WARN("Backpressure timeout on channel '{channel}'",
-                name(), total, messages.size(), count);
-        }
+        PROXY_LOG_WARN_EVERY(std::chrono::seconds(5), "Backpressure timeout on channel '{channel}'",
+            name(), total, messages.size());
     }
     return total;
 }

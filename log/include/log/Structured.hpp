@@ -109,6 +109,10 @@ struct StructuredLogRecord {
     size_t fieldCount { 0 };
     size_t trailingFieldStart { 0 };
     bool isInterpolated { false };
+    std::string_view file { "" };
+    std::string_view function { "" };
+    std::uint32_t line { 0 };
+    std::uint32_t column { 0 };
 };
 
 } // namespace Proxy::Log

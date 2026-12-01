@@ -50,13 +50,23 @@ Application handlers and core libraries **never include `<spdlog/...>` directly*
 Logging destinations implement the abstract `ILogSink` interface:
 
 ```cpp
+struct LogFormatOptions {
+    bool includeFilename { true };
+    bool includeFunction { false };
+    bool includeLine { true };
+    bool includeColumn { false };
+};
+
 class ILogSink {
 public:
     virtual ~ILogSink() = default;
     virtual void log(Level level, std::string_view message) = 0;
+    virtual void logStructured(const StructuredLogRecord& record);
     virtual void flush() = 0;
     virtual void setLevel(Level level) = 0;
     [[nodiscard]] virtual Level getLevel() const = 0;
+    virtual void setFormatOptions(const LogFormatOptions& options);
+    [[nodiscard]] virtual LogFormatOptions getFormatOptions() const;
 };
 ```
 
@@ -64,6 +74,15 @@ Transport backends configure the active sink during their lifecycle:
 - **`backend-file`**: Initializes `FileLogSink` targeting a configured directory path with optional console mirroring.
 - **`backend-socket`**: Initializes `SocketLogSink` forwarding logs over UDP to an aggregation server.
 - **Standalone binaries / CLI tools**: Default to `ConsoleLogSink` with color-coded log levels.
+
+All built-in spdlog sinks (`ConsoleLogSink`, `FileLogSink`, `SocketLogSink`) omit the logger name (`[%n]`) by default (`[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] %v`).
+
+### Global Log Configuration & Rate-Limited Macros
+`HandlerRunner::configureLogging()` applies `log.*` keys from the shared configuration once for every handler:
+- `log.level`: `"trace"`, `"debug"`, `"info"`, `"warn"`, `"error"`, `"critical"`, or `"off"`.
+- `log.filename` (default `true`), `log.line` (default `true`), `log.function` (default `false`), `log.column` (default `false`): control which call-site location fields captured by `PROXY_LOG_*` are emitted by the active sink.
+
+For hot-path error and backpressure throttling, `PROXY_LOG_<LEVEL>_EVERY(interval, ...)` (e.g. `PROXY_LOG_WARN_EVERY(std::chrono::seconds(5), ...)`) uses a lock-free per-call-site `std::atomic<std::int64_t>` timestamp (evaluated only when `shouldLog(level)` is true) instead of maintaining per-instance atomic counters.
 
 ---
 
