@@ -195,6 +195,6 @@ sequenceDiagram
    - Restores previous signal actions upon release.
    - Installs a POSIX signal handler that exclusively sets an atomic stop flag or writes a single byte to an async-signal-safe self-pipe.
 2. **Cooperative Interruption (`Common::Compat::stop_token`)**: Polling loops monitor `stop_token::stop_requested()` and `PosixSignalManager::isShutdownRequested()`. When signaled, pollers terminate immediately without lingering in blocking system calls.
-3. **Queue Draining**: In-flight messages in lock-free queues are processed and output channels flushed before worker threads are joined.
-4. **Channel Unlinking**: Destructors run deterministically on process exit, ensuring shared memory files (`/dev/shm`) and Unix domain sockets (`/tmp/*.sock`) are unlinked cleanly.
+3. **Ordered Queue Draining (`ThreadPoolStrategy`)**: On shutdown, `ThreadPoolStrategy::wait()` joins all ingress poller threads (`m_channelThreads`) *before* calling `request_stop()` on `m_workerThreads`, ensuring no poller can enqueue a final batch after workers have exited their drain loop.
+4. **Channel Cleanup & SHM Persistence**: Destructors close sockets and unlink Unix domain sockets (`/tmp/*.sock`) cleanly, while shared memory ring files (`/dev/shm`) remain intact across restarts so restarted consumers can drain queued and unsettled in-flight messages.
 

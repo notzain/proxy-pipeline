@@ -78,7 +78,7 @@ namespace {
 ShmOutputChannel::ShmOutputChannel(std::string name, std::string destPath, std::size_t capacity)
     : ::Backend::IOutputChannel(std::move(name))
     , m_destPath(std::move(destPath))
-    , m_ring(std::make_unique<ShmRingBuffer>(m_destPath, capacity))
+    , m_ring(std::make_unique<ShmRingBuffer>(m_destPath, capacity, ShmRingRole::Producer))
     , m_flowController(std::make_unique<Common::Net::FlowController>(capacity))
 {
 }

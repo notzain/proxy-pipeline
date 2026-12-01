@@ -403,6 +403,8 @@ def generate_docker_bundle(
         volumes = [f"./configs/{svc}.json:/app/proxy.conf:ro"]
         if needs_ipc_volume:
             volumes.append(f"proxy_ipc:{CONTAINER_IPC_DIR}")
+        if backend == "shm":
+            volumes.append(f"proxy_shm:{CONTAINER_SHM_DIR}")
 
         svc_def: dict[str, Any] = {
             "image": f"{image_prefix}/{target}:latest",
@@ -418,21 +420,25 @@ def generate_docker_bundle(
         if uses_host_gateway:
             svc_def["extra_hosts"] = ["host.docker.internal:host-gateway"]
 
-        if backend == "shm":
-            if idx == 0:
-                svc_def["ipc"] = "shareable"
-            else:
-                svc_def["ipc"] = f"service:{first_service}"
-                svc_def["depends_on"] = [first_service]
-
         services[svc] = svc_def
 
     compose_dict: dict[str, Any] = {
         "services": services,
         "networks": {"proxy_net": {"driver": "bridge"}},
     }
+    compose_volumes: dict[str, Any] = {}
     if needs_ipc_volume:
-        compose_dict["volumes"] = {"proxy_ipc": {}}
+        compose_volumes["proxy_ipc"] = {}
+    if backend == "shm":
+        compose_volumes["proxy_shm"] = {
+            "driver": "local",
+            "driver_opts": {
+                "type": "tmpfs",
+                "device": "tmpfs",
+            },
+        }
+    if compose_volumes:
+        compose_dict["volumes"] = compose_volumes
 
     compose_file = resolved_out / "docker-compose.yml"
     compose_file.write_text(render_compose_yaml(compose_dict), encoding="utf-8")

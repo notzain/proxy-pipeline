@@ -14,7 +14,9 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
@@ -490,4 +492,178 @@ TEST_CASE("ShmInputChannel wakes promptly when producer pushes on another thread
     }
 
     std::filesystem::remove(testPath);
+}
+
+TEST_CASE("ShmRingBuffer recovers unsettled inline, slab, and staged frames after consumer crash", "[shm][recovery]")
+{
+    const std::string testPath = "/tmp/test_shm_consumer_crash_recovery.dat";
+    const auto cleanupFiles = [&]() {
+        std::filesystem::remove(testPath);
+        std::filesystem::remove(testPath + ".prod.lock");
+        std::filesystem::remove(testPath + ".cons.lock");
+    };
+    cleanupFiles();
+
+    const std::string inlineMsg = "in-flight-inline-payload";
+    const std::string slabMsg(8192, 'B');
+    const std::string stagedMsg(128 * 1024, 'C'); // Exceeds 64 KB slab -> Tier-3 staged file
+    const std::string queuedMsg = "still-queued-after-crash";
+
+    {
+        ShmOutputChannel producer("prod", testPath, 8);
+        REQUIRE(producer.isValid());
+        REQUIRE(producer.sendWithStatus(::Backend::MessageView(Common::Memory::ByteView(inlineMsg)))
+            == ::Backend::ChannelSendStatus::Success);
+        REQUIRE(producer.sendWithStatus(::Backend::MessageView(Common::Memory::ByteView(slabMsg)))
+            == ::Backend::ChannelSendStatus::Success);
+        REQUIRE(producer.sendWithStatus(::Backend::MessageView(Common::Memory::ByteView(stagedMsg)))
+            == ::Backend::ChannelSendStatus::Success);
+        REQUIRE(producer.sendWithStatus(::Backend::MessageView(Common::Memory::ByteView(queuedMsg)))
+            == ::Backend::ChannelSendStatus::Success);
+
+        // Simulate a consumer process that pops 3 frames (inline, slab, staged) and crashes
+        // before settling any of them (_exit bypasses destructors; OS kernel releases flock).
+        const pid_t pid = ::fork();
+        REQUIRE(pid >= 0);
+        if (pid == 0) {
+            ShmInputChannel crashingConsumer("cons_crash", testPath, 8);
+            std::array<::Backend::IngressFrame, 3> inFlight;
+            auto res = crashingConsumer.receiveBatch(
+                Common::Compat::span<::Backend::IngressFrame>(inFlight.data(), inFlight.size()),
+                std::chrono::milliseconds(200));
+            if (!res.isOk() || res.unwrap() != 3) {
+                ::_exit(2);
+            }
+            ::_exit(0); // Crash without settling frames or closing locks gracefully
+        }
+
+        int status = 0;
+        REQUIRE(::waitpid(pid, &status, 0) == pid);
+        REQUIRE(WIFEXITED(status));
+        REQUIRE(WEXITSTATUS(status) == 0);
+
+        // Restarted consumer must recover all 3 unsettled frames in FIFO order, then drain the 4th queued frame.
+        ShmInputChannel recoveredConsumer("cons_recovered", testPath, 8);
+        REQUIRE(recoveredConsumer.isValid());
+
+        std::vector<std::string> received;
+        std::array<::Backend::IngressFrame, 4> batch;
+        while (received.size() < 4) {
+            auto res = recoveredConsumer.receiveBatch(
+                Common::Compat::span<::Backend::IngressFrame>(batch.data(), batch.size()),
+                std::chrono::milliseconds(200));
+            REQUIRE(res.isOk());
+            const std::size_t count = res.unwrap();
+            for (std::size_t i = 0; i < count; ++i) {
+                auto view = batch[i].resolveMessageView();
+                REQUIRE(view.has_value());
+                received.emplace_back(
+                    reinterpret_cast<const char*>(view->payload().data()),
+                    view->payload().size());
+                batch[i].ack();
+            }
+        }
+
+        REQUIRE(received.size() == 4);
+        CHECK(received[0] == inlineMsg);
+        CHECK(received[1] == slabMsg);
+        CHECK(received[2] == stagedMsg);
+        CHECK(received[3] == queuedMsg);
+
+        // Verify all slots and slab blocks were reclaimed (ring can accept a full 8-message burst).
+        for (int i = 0; i < 8; ++i) {
+            const auto status = producer.sendWithStatus(::Backend::MessageView(Common::Memory::ByteView(inlineMsg)));
+            REQUIRE((status == ::Backend::ChannelSendStatus::Success
+                || status == ::Backend::ChannelSendStatus::HighWatermarkReached));
+        }
+    }
+
+    cleanupFiles();
+}
+
+TEST_CASE("ShmInputChannel skips single uncommitted slot from dead producer without dropping later messages", "[shm][recovery]")
+{
+    const std::string testPath = "/tmp/test_shm_producer_crash_recovery.dat";
+    const auto cleanupFiles = [&]() {
+        std::filesystem::remove(testPath);
+        std::filesystem::remove(testPath + ".prod.lock");
+        std::filesystem::remove(testPath + ".cons.lock");
+    };
+    cleanupFiles();
+
+    const std::string msg0 = "before-crash";
+    const std::string msg2 = "after-uncommitted-slot";
+
+    // Step 1: Create ring and push msg0, leave slot 1 claimed (writeIndex=2, seq=1), and commit slot 2 (msg2).
+    {
+        ShmRingBuffer ring(testPath, 8, ShmRingRole::Unspecified);
+        REQUIRE(ring.isValid());
+        REQUIRE(ring.push(Common::Memory::ByteView(msg0), ::Backend::PayloadFormat::Raw));
+
+        // Directly simulate a producer that claimed pos=1 (writeIndex 1 -> 2) and crashed before committing seq=2,
+        // while another write committed pos=2 (writeIndex 2 -> 3, seq=3).
+        Common::Io::UniqueFd fd(::open(testPath.c_str(), O_RDWR));
+        REQUIRE(fd.isValid());
+        struct stat st { };
+        REQUIRE(::fstat(fd.get(), &st) == 0);
+        void* mapped = ::mmap(nullptr, static_cast<std::size_t>(st.st_size), PROT_READ | PROT_WRITE, MAP_SHARED, fd.get(), 0);
+        REQUIRE(mapped != MAP_FAILED);
+
+        auto* header = reinterpret_cast<ShmHeader*>(mapped);
+        header->writeIndex.store(2, std::memory_order_release); // pos=1 is now claimed but uncommitted (seq == 1)
+        ::munmap(mapped, static_cast<std::size_t>(st.st_size));
+
+        // Push msg2 at pos=2 (writeIndex 2 -> 3, seq=3)
+        REQUIRE(ring.push(Common::Memory::ByteView(msg2), ::Backend::PayloadFormat::Raw));
+    }
+
+    // Case A: Consumer skips stuck slot 1 on timeout when no live producer exists, delivering msg0 and msg2.
+    {
+        ShmInputChannel consumer("cons", testPath, 8);
+        REQUIRE(consumer.isValid());
+
+        ::Backend::IngressFrame f0;
+        REQUIRE(consumer.receiveFrame(f0, std::chrono::milliseconds(100)).isOk());
+        CHECK(std::string(reinterpret_cast<const char*>(f0.payload().data()), f0.size()) == msg0);
+        f0.ack();
+
+        ::Backend::IngressFrame f2;
+        REQUIRE(consumer.receiveFrame(f2, std::chrono::milliseconds(50)).isOk());
+        CHECK(std::string(reinterpret_cast<const char*>(f2.payload().data()), f2.size()) == msg2);
+        f2.ack();
+    }
+
+    // Case B: Restarted producer marks uncommitted slot as FlagAbandoned on attach so consumer skips it immediately.
+    cleanupFiles();
+    {
+        ShmRingBuffer ring(testPath, 8, ShmRingRole::Unspecified);
+        REQUIRE(ring.isValid());
+
+        Common::Io::UniqueFd fd(::open(testPath.c_str(), O_RDWR));
+        REQUIRE(fd.isValid());
+        struct stat st { };
+        REQUIRE(::fstat(fd.get(), &st) == 0);
+        void* mapped = ::mmap(nullptr, static_cast<std::size_t>(st.st_size), PROT_READ | PROT_WRITE, MAP_SHARED, fd.get(), 0);
+        REQUIRE(mapped != MAP_FAILED);
+        auto* header = reinterpret_cast<ShmHeader*>(mapped);
+        header->writeIndex.store(1, std::memory_order_release); // pos=0 claimed, uncommitted (seq == 0)
+        ::munmap(mapped, static_cast<std::size_t>(st.st_size));
+
+        REQUIRE(ring.push(Common::Memory::ByteView(msg2), ::Backend::PayloadFormat::Raw));
+    }
+
+    {
+        // Restarted producer attaches (sole producer -> marks pos=0 as FlagAbandoned)
+        ShmOutputChannel restartedProducer("prod_restarted", testPath, 8);
+        ShmInputChannel consumer("cons2", testPath, 8);
+        REQUIRE(restartedProducer.isValid());
+        REQUIRE(consumer.isValid());
+
+        ::Backend::IngressFrame frame;
+        REQUIRE(consumer.receiveFrame(frame, std::chrono::milliseconds(100)).isOk());
+        CHECK(std::string(reinterpret_cast<const char*>(frame.payload().data()), frame.size()) == msg2);
+        frame.ack();
+    }
+
+    cleanupFiles();
 }

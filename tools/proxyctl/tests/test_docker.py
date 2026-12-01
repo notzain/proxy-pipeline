@@ -147,9 +147,10 @@ class DockerGenerateTests(unittest.TestCase):
             )
 
             compose_text = res.compose_file.read_text(encoding="utf-8")
-            self.assertIn("ipc: shareable", compose_text)
-            self.assertIn('ipc: "service:order_sender"', compose_text)
-            self.assertIn("depends_on:", compose_text)
+            self.assertIn(f"proxy_shm:{CONTAINER_SHM_DIR}", compose_text)
+            self.assertIn("type: tmpfs", compose_text)
+            self.assertIn("device: tmpfs", compose_text)
+            self.assertNotIn("ipc: shareable", compose_text)
             self.assertNotIn("proxy_ipc:", compose_text)
 
     def test_shm_full_proxy_chain_exposes_ingress_port_and_egress_gateway(self) -> None:
