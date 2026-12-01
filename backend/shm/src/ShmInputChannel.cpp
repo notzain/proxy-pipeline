@@ -89,18 +89,13 @@ BatchResult ShmInputChannel::receiveBatch(
             break;
         }
         auto waitDuration = std::min(remaining, Timeout(10));
-        const uint32_t waitSeq = ShmSignaler::prepareWait(m_ring->notEmptySync());
-        m_ring->beginNotEmptyWait();
-        count = tryDequeueBatch();
-        if (count > 0) {
-            m_ring->endNotEmptyWait();
-            return BatchResult::ok(count);
-        }
-        ShmSignaler::waitFrom(m_ring->notEmptySync(), waitSeq, waitDuration);
-        m_ring->endNotEmptyWait();
-
-        count = tryDequeueBatch();
-        if (count > 0) {
+        if (ShmSignaler::waitUntil(
+                m_ring->notEmptySync(),
+                [&]() {
+                    count = tryDequeueBatch();
+                    return count > 0;
+                },
+                waitDuration)) {
             return BatchResult::ok(count);
         }
     }

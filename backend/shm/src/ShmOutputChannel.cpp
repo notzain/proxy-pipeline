@@ -28,34 +28,6 @@ namespace {
 #endif
     }
 
-    struct NotFullWaitGuard {
-        ShmRingBuffer& ring;
-        bool active { false };
-
-        explicit NotFullWaitGuard(ShmRingBuffer& r) noexcept
-            : ring(r)
-        {
-        }
-
-        void enter() noexcept
-        {
-            if (!active) {
-                ring.beginNotFullWait();
-                active = true;
-            }
-        }
-
-        void leave() noexcept
-        {
-            if (active) {
-                ring.endNotFullWait();
-                active = false;
-            }
-        }
-
-        ~NotFullWaitGuard() { leave(); }
-    };
-
 } // namespace
 
 ShmOutputChannel::ShmOutputChannel(std::string name, std::string destPath, std::size_t capacity)
@@ -83,9 +55,7 @@ template <typename NotifyFn, typename PushFn>
     PushFn&& pushFn)
 {
     auto finish = [&](bool wasEmpty) -> ::Backend::ChannelSendStatus {
-        if (wasEmpty || ring.hasNotEmptyWaiters()) {
-            ShmSignaler::notifyOne(ring.notEmptySync());
-        }
+        ShmSignaler::notifyOneIfWaiting(ring.notEmptySync(), wasEmpty);
         if (flowController) {
             bool throttled = flowController->update(ring.size());
             notifyFn(throttled);
@@ -103,25 +73,20 @@ template <typename NotifyFn, typename PushFn>
 
     auto start = std::chrono::steady_clock::now();
     constexpr auto timeout = std::chrono::seconds(2);
-    NotFullWaitGuard waitGuard(ring);
 
     for (int retry = 0; (std::chrono::steady_clock::now() - start) < timeout; ++retry) {
         if (retry < 64) {
             cpuPause();
         } else if (retry < 80) {
             std::this_thread::yield();
-        } else {
-            const uint32_t waitSeq = ShmSignaler::prepareWait(ring.notFullSync());
-            waitGuard.enter();
-            if (pushFn(&wasEmpty)) {
-                waitGuard.leave();
-                return finish(wasEmpty);
-            }
-            ShmSignaler::waitFrom(ring.notFullSync(), waitSeq, std::chrono::milliseconds(2));
-            waitGuard.leave();
+        } else if (ShmSignaler::waitUntil(
+                       ring.notFullSync(),
+                       [&]() { return pushFn(&wasEmpty); },
+                       std::chrono::milliseconds(2))) {
+            return finish(wasEmpty);
         }
 
-        if (pushFn(&wasEmpty)) {
+        if (retry < 80 && pushFn(&wasEmpty)) {
             return finish(wasEmpty);
         }
     }
@@ -247,8 +212,8 @@ std::size_t ShmOutputChannel::sendBatch(Common::Compat::span<const Common::Compa
 
     bool wasEmpty = false;
     std::size_t total = m_ring->pushBatch(messages, &wasEmpty);
-    if (total > 0 && (wasEmpty || m_ring->hasNotEmptyWaiters())) {
-        ShmSignaler::notifyOne(m_ring->notEmptySync());
+    if (total > 0) {
+        ShmSignaler::notifyOneIfWaiting(m_ring->notEmptySync(), wasEmpty);
     }
     if (total == messages.size()) {
         return total;
@@ -256,7 +221,16 @@ std::size_t ShmOutputChannel::sendBatch(Common::Compat::span<const Common::Compa
 
     auto start = std::chrono::steady_clock::now();
     constexpr auto timeout = std::chrono::seconds(2);
-    NotFullWaitGuard waitGuard(*m_ring);
+
+    auto pushNextChunk = [&]() -> bool {
+        bool chunkWasEmpty = false;
+        const std::size_t chunk = m_ring->pushBatch(messages.subspan(total), &chunkWasEmpty);
+        if (chunk > 0) {
+            ShmSignaler::notifyOneIfWaiting(m_ring->notEmptySync(), chunkWasEmpty);
+            total += chunk;
+        }
+        return total == messages.size();
+    };
 
     // If partial write due to ring capacity, retry with adaptive backpressure until deadline
     for (int retry = 0; total < messages.size() && (std::chrono::steady_clock::now() - start) < timeout; ++retry) {
@@ -264,29 +238,12 @@ std::size_t ShmOutputChannel::sendBatch(Common::Compat::span<const Common::Compa
             cpuPause();
         } else if (retry < 256) {
             std::this_thread::yield();
-        } else {
-            const uint32_t waitSeq = ShmSignaler::prepareWait(m_ring->notFullSync());
-            waitGuard.enter();
-            bool recheckWasEmpty = false;
-            const std::size_t recheckChunk = m_ring->pushBatch(messages.subspan(total), &recheckWasEmpty);
-            if (recheckChunk > 0) {
-                if (recheckWasEmpty || m_ring->hasNotEmptyWaiters()) {
-                    ShmSignaler::notifyOne(m_ring->notEmptySync());
-                }
-                total += recheckChunk;
-                if (total == messages.size()) {
-                    break;
-                }
-            }
-            ShmSignaler::waitFrom(m_ring->notFullSync(), waitSeq, std::chrono::milliseconds(2));
-            waitGuard.leave();
+        } else if (ShmSignaler::waitUntil(m_ring->notFullSync(), pushNextChunk, std::chrono::milliseconds(2))) {
+            break;
         }
-        bool chunkWasEmpty = false;
-        std::size_t chunk = m_ring->pushBatch(messages.subspan(total), &chunkWasEmpty);
-        if (chunk > 0 && (chunkWasEmpty || m_ring->hasNotEmptyWaiters())) {
-            ShmSignaler::notifyOne(m_ring->notEmptySync());
+        if (retry < 256 && pushNextChunk()) {
+            break;
         }
-        total += chunk;
     }
 
     if (total > 0 && m_flowController) {

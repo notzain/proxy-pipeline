@@ -715,8 +715,6 @@ bool ShmRingBuffer::initializeOrValidateHeader(std::size_t capacity, bool isNewl
         m_header->slabBlockSize = static_cast<uint32_t>(DefaultSlabBlockSize);
         m_header->writeIndex.store(0, std::memory_order_release);
         m_header->readIndex.store(0, std::memory_order_release);
-        m_header->notFullWaiters.store(0, std::memory_order_release);
-        m_header->notEmptyWaiters.store(0, std::memory_order_release);
 
         for (uint32_t i = 0; i < capacity; ++i) {
             m_slots[i].sequence.store(i, std::memory_order_release);
@@ -1033,9 +1031,8 @@ std::size_t ShmRingBuffer::pushBatch(Common::Compat::span<const Common::Compat::
 void ShmRingBuffer::releaseSlot(ShmSlot& slot, std::uint64_t releaseSequence, bool notifyNotFull) noexcept
 {
     slot.sequence.store(releaseSequence, std::memory_order_release);
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-    if (isValid() && (notifyNotFull || m_header->notFullWaiters.load(std::memory_order_relaxed) > 0)) {
-        ShmSignaler::notifyOne(notFullSync());
+    if (isValid()) {
+        ShmSignaler::notifyOneIfWaiting(notFullSync(), notifyNotFull);
     }
 }
 

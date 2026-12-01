@@ -1,8 +1,10 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <pthread.h>
+#include <utility>
 
 #if defined(__linux__)
 #include <linux/futex.h>
@@ -28,6 +30,8 @@ struct alignas(64) ShmSyncBlock {
     alignas(64) uint32_t signalSeq { 0 };
     uint8_t padding[60] { 0 };
 #endif
+    alignas(64) std::atomic<uint32_t> waiters { 0 };
+    uint8_t waitersPadding[60] { 0 };
 };
 
 /**
@@ -57,6 +61,37 @@ public:
      * @param sync Pointer to the shared memory sync block.
      */
     static void notifyAll(ShmSyncBlock* sync) noexcept;
+
+    /**
+     * @brief Signals waiting consumers or producers only if `force` is true or waiters are registered.
+     */
+    static void notifyOneIfWaiting(ShmSyncBlock* sync, bool force = false) noexcept;
+
+    /**
+     * @brief Waits until @p ready returns true or @p timeout expires, managing waiter registration
+     *        and sequence-checked sleep to prevent lost wakeups.
+     */
+    template <typename Pred>
+    static bool waitUntil(ShmSyncBlock* sync, Pred&& ready, Timeout timeout) noexcept
+    {
+        if (ready()) {
+            return true;
+        }
+        if (!sync) {
+            return false;
+        }
+        const uint32_t seq = prepareWait(sync);
+        sync->waiters.fetch_add(1, std::memory_order_seq_cst);
+        const bool ok = [&]() {
+            if (ready()) {
+                return true;
+            }
+            waitFrom(sync, seq, timeout);
+            return ready();
+        }();
+        sync->waiters.fetch_sub(1, std::memory_order_release);
+        return ok;
+    }
 
     /**
      * @brief Captures the current signal sequence before re-checking a wait condition.

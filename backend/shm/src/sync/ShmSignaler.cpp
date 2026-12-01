@@ -9,6 +9,7 @@ void ShmSignaler::init(ShmSyncBlock* sync) noexcept
     if (!sync) {
         return;
     }
+    sync->waiters.store(0, std::memory_order_release);
 #if defined(__linux__)
     sync->futexVal = 0;
 #else
@@ -58,6 +59,17 @@ void ShmSignaler::notifyAll(ShmSyncBlock* sync) noexcept
     pthread_cond_broadcast(&sync->cond);
     pthread_mutex_unlock(&sync->mutex);
 #endif
+}
+
+void ShmSignaler::notifyOneIfWaiting(ShmSyncBlock* sync, bool force) noexcept
+{
+    if (!sync) {
+        return;
+    }
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (force || sync->waiters.load(std::memory_order_relaxed) > 0) {
+        notifyOne(sync);
+    }
 }
 
 uint32_t ShmSignaler::prepareWait(const ShmSyncBlock* sync) noexcept
