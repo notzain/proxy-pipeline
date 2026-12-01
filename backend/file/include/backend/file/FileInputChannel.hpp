@@ -11,6 +11,8 @@ namespace Proxy::Backend::File {
 using Common::Net::BatchResult;
 using Common::Net::BytesResult;
 
+struct FileInFlightRegistry;
+
 /**
  * @brief Input channel for file-based backend watching a directory.
  */
@@ -29,6 +31,7 @@ public:
 private:
     std::filesystem::path m_watchDir;
     ::Backend::StagedPoolWindow<8> m_poolWindow;
+    std::shared_ptr<FileInFlightRegistry> m_inFlight;
 };
 
 } // namespace Proxy::Backend::File

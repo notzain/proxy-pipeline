@@ -116,7 +116,7 @@ graph TD
 
 ### 6. `backend-file` (Directory / File Queue)
 - **Use Case**: Offline debugging, audit recording, and file-based batch ingestion.
-- **Implementation**: Output channels write sequentially numbered files to a directory; input channels poll directories for new incoming payloads.
+- **Implementation**: Output channels write sequentially numbered files to a directory; input channels poll directories for new incoming payloads. Files up to the `BufferPool` block size (`65664` bytes by default) are read into `BufferPool` blocks, while oversized files are zero-copy memory-mapped via `Common::Io::MappedFile` (`MappedFileFrameBacking`). All frames carry a `Backend::Lease` backed by an in-flight registry: `Ack` / `Reject` unlinks the file from disk, whereas `Release` (or an unhandled crash before settlement) preserves the file for redelivery.
 
 ### 7. `backend-vendor` (3rd-Party Transport SDK & Leased Views)
 - **Use Case**: Proprietary vendor SDK integration with mandatory settlement and opaque message lifecycles.
