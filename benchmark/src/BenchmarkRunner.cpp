@@ -12,11 +12,9 @@ BenchmarkReceiver::BenchmarkReceiver(::Backend::IBackend& backend, std::size_t e
 
 Backend::MessageResult BenchmarkReceiver::onMessageReceived(std::string_view, const Backend::MessageView& message)
 {
-    {
-        std::lock_guard lock(m_mutex);
-        m_receiveTimestamps.push_back(std::chrono::steady_clock::now());
-        m_bytesReceived += message.payload().size();
-    }
+    std::lock_guard lock(m_mutex);
+    m_receiveTimestamps.push_back(std::chrono::steady_clock::now());
+    m_bytesReceived += message.payload().size();
 
     if (m_receiveTimestamps.size() >= m_expectedCount) {
         m_cv.notify_all();

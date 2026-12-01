@@ -26,7 +26,7 @@ void DummySendHandler::step()
         m_lastSendTime = now;
 
         auto& outChan = outputChannel();
-        PROXY_LOG_INFO("Sending message to channel '{}': {}", outChan.name(), m_messageText);
+        // PROXY_LOG_INFO("Sending message to channel '{}': {}", outChan.name(), m_messageText);
         outChan.send(Backend::MessageView(Common::Memory::ByteView(m_messageText)));
     }
 }

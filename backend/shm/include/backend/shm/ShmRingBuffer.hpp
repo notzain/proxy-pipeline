@@ -247,6 +247,12 @@ private:
     [[nodiscard]] bool validateClaimedSlot(ShmSlot& slot, std::uint64_t pos, bool wasFull);
     [[nodiscard]] const std::byte* resolveSlotPayload(const ShmSlot& slot, std::uint32_t& outSlabIdx) const noexcept;
     [[nodiscard]] ShmSlot* claimNextReadSlot(std::uint64_t& outPos, std::size_t& outSlotIdx, bool& outWasFull) noexcept;
+    std::size_t populateFrameFromClaimedSlot(
+        ShmSlot& shmSlot,
+        std::uint64_t pos,
+        std::size_t slotIdx,
+        bool slotWasFull,
+        ::Backend::IngressFrame& frame);
     bool pushSegments(
         Common::Compat::span<const Common::Compat::span<const std::byte>> segments,
         std::size_t totalBytes,

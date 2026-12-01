@@ -79,7 +79,7 @@ void printResultTable(const std::vector<Proxy::Benchmark::BenchmarkResult>& resu
     fmt::print(fmt::emphasis::bold | fg(fmt::color::cyan), "                                    XML VERIFICATION CHAIN END-TO-END BENCHMARK RESULTS                                     \n");
     fmt::print(fmt::emphasis::bold | fg(fmt::color::cyan), "============================================================================================================================\n");
     fmt::print("{:<22} | {:<10} | {:<18} | {:<16} | {:<17} | {:<12} | {:<10}\n",
-        "Strategy", "Messages", "Exec Time", "Throughput (m/s)", "Throughput (MB/s)", "Avg Lat (µs)", "p99 (µs)");
+        "Strategy", "Messages", "Exec Time", "Messages/s", "Throughput (MB/s)", "Avg Lat (µs)", "p99 (µs)");
     fmt::print("----------------------------------------------------------------------------------------------------------------------------\n");
 
     for (const auto& res : results) {

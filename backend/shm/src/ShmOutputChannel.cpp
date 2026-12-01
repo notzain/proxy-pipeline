@@ -4,6 +4,7 @@
 #include "backend/message/MessageView.hpp"
 #include "backend/shm/ShmRingBuffer.hpp"
 #include "common/diagnostics/RateLimitedLogging.hpp"
+#include "common/memory/SmallSpanBuffer.hpp"
 #include "log/Log.hpp"
 #include <limits>
 #include <thread>
@@ -44,13 +45,13 @@ bool ShmOutputChannel::isValid() const noexcept
     return m_ring && m_ring->isValid();
 }
 
-template <typename PushFn>
+template <typename NotifyFn, typename PushFn>
 ::Backend::ChannelSendStatus pushWithBackpressure(
     ShmRingBuffer& ring,
     Common::Net::FlowController* flowController,
     std::string_view channelName,
     std::atomic<std::uint64_t>& timeoutCount,
-    const std::function<void(bool)>& notifyFn,
+    NotifyFn&& notifyFn,
     PushFn&& pushFn)
 {
     auto finish = [&](bool wasEmpty) -> ::Backend::ChannelSendStatus {
@@ -237,6 +238,11 @@ std::size_t ShmOutputChannel::sendBatch(Common::Compat::span<const Common::Compa
         total += chunk;
     }
 
+    if (total > 0 && m_flowController) {
+        const bool throttled = m_flowController->update(m_ring->size());
+        notifyBackpressure(throttled);
+    }
+
     if (total < messages.size()) {
         const auto count = m_backpressureTimeoutCount.fetch_add(1, std::memory_order_relaxed) + 1;
         if (Common::Diagnostics::shouldLogEventCount(count)) {
@@ -245,6 +251,45 @@ std::size_t ShmOutputChannel::sendBatch(Common::Compat::span<const Common::Compa
         }
     }
     return total;
+}
+
+std::size_t ShmOutputChannel::sendBatch(Common::Compat::span<const ::Backend::MessageView> messages)
+{
+    if (!isValid() || messages.empty()) {
+        return 0;
+    }
+
+    // Fast path: SHM inline/indirect frames carry a ShmSlotLease token, which causes
+    // IOutputChannel::sendBatch() to bail out to per-item sends. Check specifically for
+    // ShmStagedFileLease (which requires refcount passthrough) so normal SHM traffic hits
+    // the single-CAS batched ring push path.
+    bool canBatchRaw = true;
+    for (const auto& msg : messages) {
+        if (!msg.isEnveloped()) {
+            canBatchRaw = false;
+            break;
+        }
+        if (auto lease = msg.token(); lease && lease->settler() == &ShmStagedFileLease::settle) {
+            canBatchRaw = false;
+            break;
+        }
+    }
+
+    if (canBatchRaw) {
+        Common::Memory::SmallSpanBuffer<Common::Compat::span<const std::byte>, 128> spans(messages.size());
+        for (std::size_t i = 0; i < messages.size(); ++i) {
+            spans[i] = messages[i].rawBuffer();
+        }
+        return sendBatch(spans.span(messages.size()));
+    }
+
+    std::size_t count = 0;
+    for (const auto& msg : messages) {
+        if (send(msg)) {
+            ++count;
+        }
+    }
+    return count;
 }
 
 } // namespace Proxy::Backend::Shm

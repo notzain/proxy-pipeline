@@ -12,7 +12,7 @@ namespace Common::Net {
 /**
  * @brief Sends a datagram on a lazily-connected POSIX socket with transient-buffer retries.
  *
- * Handles lazy `::connect()`, `EISCONN` state synchronization, `ENOBUFS`/`EAGAIN` micro-backoff,
+ * Handles lazy `::connect()`, `EISCONN` state synchronization, bounded `ENOBUFS`/`EAGAIN` backoff,
  * `EDESTADDRREQ` reconnection, and optional reachability error (`ECONNREFUSED`/`ENETUNREACH`/`ENETDOWN`)
  * connection refresh.
  *

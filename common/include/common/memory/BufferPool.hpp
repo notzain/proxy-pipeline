@@ -45,9 +45,21 @@ public:
     [[nodiscard]] std::optional<ClaimedBlock> acquireBlock() noexcept;
 
     /**
+     * @brief Acquires up to `outBlocks.size()` blocks in a single atomic CAS on the free-list head.
+     *
+     * @return Number of blocks acquired (0 if the pool is empty).
+     */
+    [[nodiscard]] std::size_t acquireBlocks(Common::Compat::span<ClaimedBlock> outBlocks) noexcept;
+
+    /**
      * @brief Releases a block back to the pool. Called automatically by PooledFrameBacking.
      */
     void release(std::size_t blockIndex) noexcept;
+
+    /**
+     * @brief Releases a batch of blocks back to the pool in a single atomic CAS on the free-list head.
+     */
+    void releaseBatch(Common::Compat::span<const std::uint32_t> blockIndices) noexcept;
 
     [[nodiscard]] std::size_t blockSize() const noexcept;
     [[nodiscard]] std::size_t blockCount() const noexcept;

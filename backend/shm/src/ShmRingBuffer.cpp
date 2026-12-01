@@ -948,18 +948,83 @@ std::size_t ShmRingBuffer::pushBatch(Common::Compat::span<const Common::Compat::
         return 0;
     }
 
-    std::size_t count = 0;
-    for (const auto& msg : messages) {
-        bool slotWasEmpty = false;
-        if (!push(msg, &slotWasEmpty)) {
+    const uint64_t mask = m_capacity - 1;
+    std::size_t total = 0;
+
+    while (total < messages.size()) {
+        // Oversized (> MaxPayloadBytes) messages need indirect slab or staged file setup; handle via push().
+        if (messages[total].size() > MaxPayloadBytes) {
+            bool slotWasEmpty = false;
+            if (!push(messages[total], &slotWasEmpty)) {
+                break;
+            }
+            if (total == 0 && wasEmpty) {
+                *wasEmpty = slotWasEmpty;
+            }
+            ++total;
+            continue;
+        }
+
+        // Count how many consecutive messages fit inline (clamped to ring capacity).
+        std::size_t inlineRun = 0;
+        const std::size_t maxRun = std::min(messages.size() - total, m_capacity);
+        while (inlineRun < maxRun && messages[total + inlineRun].size() <= MaxPayloadBytes) {
+            ++inlineRun;
+        }
+
+        // Claim up to inlineRun contiguous free slots in a single atomic CAS on writeIndex.
+        uint64_t pos = m_header->writeIndex.load(std::memory_order_relaxed);
+        std::size_t claimed = 0;
+        while (true) {
+            std::size_t avail = 0;
+            bool raced = false;
+            while (avail < inlineRun) {
+                const uint64_t seq = m_slots[(pos + avail) & mask].sequence.load(std::memory_order_acquire);
+                const int64_t diff = static_cast<int64_t>(seq) - static_cast<int64_t>(pos + avail);
+                if (diff == 0) {
+                    ++avail;
+                } else if (diff < 0) {
+                    break;
+                } else {
+                    raced = true;
+                    break;
+                }
+            }
+            if (raced) {
+                pos = m_header->writeIndex.load(std::memory_order_relaxed);
+                continue;
+            }
+            if (avail == 0) {
+                break;
+            }
+            if (m_header->writeIndex.compare_exchange_weak(pos, pos + avail, std::memory_order_relaxed)) {
+                claimed = avail;
+                break;
+            }
+        }
+
+        if (claimed == 0) {
             break;
         }
-        if (count == 0 && wasEmpty) {
-            *wasEmpty = slotWasEmpty;
+
+        if (total == 0 && wasEmpty) {
+            const uint64_t r = m_header->readIndex.load(std::memory_order_relaxed);
+            *wasEmpty = (pos == r);
         }
-        ++count;
+
+        for (std::size_t k = 0; k < claimed; ++k) {
+            ShmSlot& slot = m_slots[(pos + k) & mask];
+            const auto& msg = messages[total + k];
+            slot.length = static_cast<uint32_t>(msg.size());
+            slot.flags = ShmSlot::FlagInline;
+            if (!msg.empty()) {
+                std::memcpy(slot.payload, msg.data(), msg.size());
+            }
+            slot.sequence.store(pos + k + 1, std::memory_order_release);
+        }
+        total += claimed;
     }
-    return count;
+    return total;
 }
 
 void ShmRingBuffer::releaseSlot(ShmSlot& slot, std::uint64_t releaseSequence, bool notifyNotFull) noexcept
@@ -1062,41 +1127,33 @@ ShmSlot* ShmRingBuffer::claimNextReadSlot(std::uint64_t& outPos, std::size_t& ou
     }
 }
 
-std::size_t ShmRingBuffer::popFrame(::Backend::IngressFrame& frame, bool* wasFull)
+std::size_t ShmRingBuffer::populateFrameFromClaimedSlot(
+    ShmSlot& shmSlot,
+    std::uint64_t pos,
+    std::size_t slotIdx,
+    bool slotWasFull,
+    ::Backend::IngressFrame& frame)
 {
-    frame.reset();
-    std::uint64_t pos = 0;
-    std::size_t slotIdx = 0;
-    bool slotWasFull = false;
-
-    ShmSlot* shmSlot = claimNextReadSlot(pos, slotIdx, slotWasFull);
-    if (!shmSlot) {
-        return 0;
-    }
-    if (wasFull) {
-        *wasFull = slotWasFull;
-    }
-
-    switch (shmSlot->flags) {
+    switch (shmSlot.flags) {
     case ShmSlot::FlagInline:
     case ShmSlot::FlagIndirect: {
-        const std::size_t length = shmSlot->length;
+        const std::size_t length = shmSlot.length;
         auto& slotLease = m_slotLeases[slotIdx];
         slotLease.releaseSequence = pos + m_capacity;
         slotLease.notifyNotFull = slotWasFull;
 
-        const std::byte* payloadPtr = resolveSlotPayload(*shmSlot, slotLease.slabIndex);
+        const std::byte* payloadPtr = resolveSlotPayload(shmSlot, slotLease.slabIndex);
         Common::Compat::span<const std::byte> payloadView(payloadPtr, length);
         frame.assign(payloadView, ::Backend::Lease(&slotLease, &ShmSlotLease::settle), ::Backend::PayloadFormat::Enveloped);
         return length;
     }
     case ShmSlot::FlagStagedFile: {
         StagedSlotHeader hdr { };
-        std::memcpy(&hdr, shmSlot->payload, sizeof(hdr));
+        std::memcpy(&hdr, shmSlot.payload, sizeof(hdr));
         std::string stagedPath(
-            reinterpret_cast<const char*>(shmSlot->payload + sizeof(StagedSlotHeader)),
+            reinterpret_cast<const char*>(shmSlot.payload + sizeof(StagedSlotHeader)),
             hdr.pathLength);
-        releaseSlot(*shmSlot, pos + m_capacity, slotWasFull);
+        releaseSlot(shmSlot, pos + m_capacity, slotWasFull);
 
         const std::size_t mappedSize = static_cast<std::size_t>(hdr.fileSize);
         const auto format = static_cast<::Backend::PayloadFormat>(hdr.format);
@@ -1151,9 +1208,27 @@ std::size_t ShmRingBuffer::popFrame(::Backend::IngressFrame& frame, bool* wasFul
         return mappedSize;
     }
     default:
-        releaseSlot(*shmSlot, pos + m_capacity, slotWasFull);
+        releaseSlot(shmSlot, pos + m_capacity, slotWasFull);
         return 0;
     }
+}
+
+std::size_t ShmRingBuffer::popFrame(::Backend::IngressFrame& frame, bool* wasFull)
+{
+    frame.reset();
+    std::uint64_t pos = 0;
+    std::size_t slotIdx = 0;
+    bool slotWasFull = false;
+
+    ShmSlot* shmSlot = claimNextReadSlot(pos, slotIdx, slotWasFull);
+    if (!shmSlot) {
+        return 0;
+    }
+    if (wasFull) {
+        *wasFull = slotWasFull;
+    }
+
+    return populateFrameFromClaimedSlot(*shmSlot, pos, slotIdx, slotWasFull, frame);
 }
 
 std::size_t ShmRingBuffer::popBatch(
@@ -1164,19 +1239,61 @@ std::size_t ShmRingBuffer::popBatch(
         return 0;
     }
 
-    std::size_t count = 0;
-    for (auto& frame : frames) {
-        bool slotWasFull = false;
-        const std::size_t n = popFrame(frame, &slotWasFull);
-        if (n == 0) {
+    const uint64_t mask = m_capacity - 1;
+    const std::size_t maxCount = std::min(frames.size(), m_capacity);
+
+    // Reserve up to maxCount contiguous ready slots in a single atomic CAS on readIndex.
+    uint64_t pos = m_header->readIndex.load(std::memory_order_relaxed);
+    std::size_t claimed = 0;
+    while (true) {
+        std::size_t avail = 0;
+        bool raced = false;
+        while (avail < maxCount) {
+            const uint64_t seq = m_slots[(pos + avail) & mask].sequence.load(std::memory_order_acquire);
+            const int64_t diff = static_cast<int64_t>(seq) - static_cast<int64_t>(pos + avail + 1);
+            if (diff == 0) {
+                ++avail;
+            } else if (diff < 0) {
+                break;
+            } else {
+                raced = true;
+                break;
+            }
+        }
+        if (raced) {
+            pos = m_header->readIndex.load(std::memory_order_relaxed);
+            continue;
+        }
+        if (avail == 0) {
+            return 0;
+        }
+        if (m_header->readIndex.compare_exchange_weak(pos, pos + avail, std::memory_order_relaxed)) {
+            claimed = avail;
             break;
         }
-        if (count == 0 && wasFull) {
-            *wasFull = slotWasFull;
-        }
-        ++count;
     }
-    return count;
+
+    const uint64_t w = m_header->writeIndex.load(std::memory_order_relaxed);
+    const bool firstWasFull = (w - pos >= m_capacity);
+    if (wasFull) {
+        *wasFull = firstWasFull;
+    }
+
+    std::size_t outCount = 0;
+    for (std::size_t k = 0; k < claimed; ++k) {
+        const uint64_t slotPos = pos + k;
+        const std::size_t slotIdx = static_cast<std::size_t>(slotPos & mask);
+        ShmSlot& shmSlot = m_slots[slotIdx];
+        const bool slotWasFull = (w - slotPos >= m_capacity);
+        if (!validateClaimedSlot(shmSlot, slotPos, slotWasFull)) {
+            continue;
+        }
+        frames[outCount].reset();
+        if (populateFrameFromClaimedSlot(shmSlot, slotPos, slotIdx, slotWasFull, frames[outCount]) > 0) {
+            ++outCount;
+        }
+    }
+    return outCount;
 }
 
 std::size_t ShmRingBuffer::size() const noexcept

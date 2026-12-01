@@ -133,24 +133,37 @@ bool XmlSchemaValidator::validate(Common::Compat::span<const std::byte> xmlData)
         return false;
     }
 
-    // Thread-local parser & validation contexts: eliminates per-document context allocation & mutex contention
+    // Thread-local push parser & validation contexts: streams SAX events directly into
+    // libxml2's XSD validator via xmlSchemaSAXPlug without constructing a DOM tree.
     static thread_local struct ThreadLocalContexts {
         xmlSchemaPtr cachedSchema { nullptr };
         xmlSchemaValidCtxtPtr validCtxt { nullptr };
         xmlParserCtxtPtr parserCtxt { nullptr };
+        xmlSAXHandlerPtr defaultSax { nullptr };
+        void* defaultUserData { nullptr };
 
         ThreadLocalContexts()
         {
-            parserCtxt = xmlNewParserCtxt();
+            parserCtxt = xmlCreatePushParserCtxt(nullptr, nullptr, nullptr, 0, nullptr);
+            if (parserCtxt) {
+                defaultSax = parserCtxt->sax;
+                defaultUserData = parserCtxt->userData;
+            }
         }
 
         ~ThreadLocalContexts()
         {
+            if (parserCtxt) {
+                parserCtxt->sax = defaultSax;
+                parserCtxt->userData = defaultUserData;
+                if (parserCtxt->myDoc) {
+                    xmlFreeDoc(parserCtxt->myDoc);
+                    parserCtxt->myDoc = nullptr;
+                }
+                xmlFreeParserCtxt(parserCtxt);
+            }
             if (validCtxt) {
                 xmlSchemaFreeValidCtxt(validCtxt);
-            }
-            if (parserCtxt) {
-                xmlFreeParserCtxt(parserCtxt);
             }
         }
     } tl;
@@ -166,40 +179,55 @@ bool XmlSchemaValidator::validate(Common::Compat::span<const std::byte> xmlData)
         }
     }
 
-    if (!tl.parserCtxt) {
-        tl.parserCtxt = xmlNewParserCtxt();
-    }
-
-    xmlDocPtr doc = nullptr;
-    if (tl.parserCtxt) {
-        xmlCtxtReset(tl.parserCtxt);
-        doc = xmlCtxtReadMemory(
-            tl.parserCtxt,
-            reinterpret_cast<const char*>(xmlData.data()),
-            static_cast<int>(xmlData.size()),
-            "noname.xml",
-            nullptr,
-            XML_PARSE_NONET | XML_PARSE_NOWARNING | XML_PARSE_NOERROR | XML_PARSE_COMPACT);
-    } else {
-        doc = xmlReadMemory(
-            reinterpret_cast<const char*>(xmlData.data()),
-            static_cast<int>(xmlData.size()),
-            "noname.xml",
-            nullptr,
-            XML_PARSE_NONET | XML_PARSE_NOWARNING | XML_PARSE_NOERROR);
-    }
-
-    if (!doc) {
+    if (!tl.validCtxt) {
         return false;
     }
 
-    int result = -1;
-    if (tl.validCtxt) {
-        result = xmlSchemaValidateDoc(tl.validCtxt, doc);
+    if (!tl.parserCtxt) {
+        tl.parserCtxt = xmlCreatePushParserCtxt(nullptr, nullptr, nullptr, 0, nullptr);
+        if (!tl.parserCtxt) {
+            return false;
+        }
+        tl.defaultSax = tl.parserCtxt->sax;
+        tl.defaultUserData = tl.parserCtxt->userData;
     }
-    xmlFreeDoc(doc);
 
-    return result == 0;
+    if (tl.parserCtxt->myDoc) {
+        xmlFreeDoc(tl.parserCtxt->myDoc);
+        tl.parserCtxt->myDoc = nullptr;
+    }
+
+    xmlSAXHandlerPtr sax = nullptr;
+    void* userData = nullptr;
+    xmlSchemaSAXPlugPtr plug = xmlSchemaSAXPlug(tl.validCtxt, &sax, &userData);
+    if (!plug) {
+        return false;
+    }
+
+    tl.parserCtxt->sax = tl.defaultSax;
+    tl.parserCtxt->userData = tl.defaultUserData;
+    xmlCtxtResetPush(tl.parserCtxt, nullptr, 0, "noname.xml", nullptr);
+    xmlCtxtUseOptions(tl.parserCtxt, XML_PARSE_NONET | XML_PARSE_NOWARNING | XML_PARSE_NOERROR);
+
+    tl.parserCtxt->sax = sax;
+    tl.parserCtxt->userData = userData;
+
+    const int parseErr = xmlParseChunk(
+        tl.parserCtxt,
+        reinterpret_cast<const char*>(xmlData.data()),
+        static_cast<int>(xmlData.size()),
+        1);
+    const bool wellFormed = (parseErr == 0 && tl.parserCtxt->wellFormed != 0);
+
+    tl.parserCtxt->sax = tl.defaultSax;
+    tl.parserCtxt->userData = tl.defaultUserData;
+    if (tl.parserCtxt->myDoc) {
+        xmlFreeDoc(tl.parserCtxt->myDoc);
+        tl.parserCtxt->myDoc = nullptr;
+    }
+    xmlSchemaSAXUnplug(plug);
+
+    return wellFormed && (xmlSchemaIsValid(tl.validCtxt) == 1);
 }
 
 } // namespace Proxy::Handler
