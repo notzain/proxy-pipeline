@@ -2,7 +2,6 @@
 #include "backend/memory/Lease.hpp"
 #include "backend/vendor/VendorBackend.hpp"
 #include "backend/vendor/VendorRelayNode.hpp"
-#include "common/diagnostics/RateLimitedLogging.hpp"
 #include "log/Log.hpp"
 #include <utility>
 
@@ -64,11 +63,8 @@ Common::Net::BatchResult VendorInputChannel::receiveBatch(
         // Backpressure invariant: acquire node lease BEFORE reading from receiver.
         auto node = m_relayPool.acquire();
         if (!node) {
-            const auto exhaustedCount = m_poolExhaustionCount.fetch_add(1, std::memory_order_relaxed) + 1;
-            if (Common::Diagnostics::shouldLogEventCount(exhaustedCount)) {
-                PROXY_LOG_WARN("Relay pool capacity reached on channel '{channel}'; applying ingress backpressure",
-                    name(), exhaustedCount);
-            }
+            PROXY_LOG_WARN_EVERY(std::chrono::seconds(5), "Relay pool capacity reached on channel '{channel}'; applying ingress backpressure",
+                name());
             break;
         }
         node->pool = &m_relayPool;

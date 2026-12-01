@@ -1,7 +1,6 @@
 #include "log/ConsoleLogSink.hpp"
 #include "SpdlogUtils.hpp"
 #include "log/Structured.hpp"
-#include <fmt/format.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
@@ -16,6 +15,7 @@ ConsoleLogSink::ConsoleLogSink()
 {
     auto sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
     m_impl->logger = std::make_shared<spdlog::logger>("console", sink);
+    Detail::applyDefaultSpdlogPattern(*m_impl->logger);
     m_impl->logger->set_level(spdlog::level::info);
     m_impl->logger->flush_on(spdlog::level::debug);
 }
@@ -32,37 +32,7 @@ void ConsoleLogSink::log(Level level, std::string_view message)
 void ConsoleLogSink::logStructured(const StructuredLogRecord& record)
 {
     fmt::memory_buffer buf;
-    if (!record.component.empty()) {
-        fmt::format_to(std::back_inserter(buf), "[{}] ", record.component);
-    }
-    buf.append(record.message);
-
-    if (record.fields && record.fieldCount > record.trailingFieldStart) {
-        buf.push_back(' ');
-        buf.push_back('[');
-        for (size_t i = record.trailingFieldStart; i < record.fieldCount; ++i) {
-            const auto& field = record.fields[i];
-            if (i > record.trailingFieldStart) {
-                buf.push_back(' ');
-            }
-            fmt::format_to(std::back_inserter(buf), "{}=", field.key());
-            std::visit([&buf](const auto& val) {
-                using T = std::decay_t<decltype(val)>;
-                if constexpr (std::is_same_v<T, std::monostate>) {
-                    buf.append(std::string_view("null"));
-                } else if constexpr (std::is_same_v<T, bool>) {
-                    buf.append(val ? std::string_view("true") : std::string_view("false"));
-                } else if constexpr (std::is_arithmetic_v<T>) {
-                    fmt::format_to(std::back_inserter(buf), "{}", val);
-                } else if constexpr (std::is_same_v<T, std::string_view> || std::is_same_v<T, std::string>) {
-                    buf.append(val);
-                }
-            },
-                field.value());
-        }
-        buf.push_back(']');
-    }
-
+    Detail::formatStructuredText(buf, record, getFormatOptions());
     m_impl->logger->log(Detail::toSpdlogLevel(record.level), "{}", std::string_view(buf.data(), buf.size()));
 }
 

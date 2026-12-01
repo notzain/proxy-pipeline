@@ -51,6 +51,13 @@ public:
     void configureTelemetry(const Config::Configuration& config);
 
     /**
+     * @brief Configures global logging level and source-location options from configuration.
+     *
+     * @param config Configuration store containing optional `log.*` keys.
+     */
+    void configureLogging(const Config::Configuration& config);
+
+    /**
      * @brief Sets the concurrency execution model using the ExecutionModel variant.
      *
      * @param model Variant representing SequentialModel, DedicatedThreadModel, or ThreadPoolModel.

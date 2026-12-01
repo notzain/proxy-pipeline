@@ -19,6 +19,16 @@ enum class Level : std::uint8_t {
 };
 
 /**
+ * @brief Controls optional source-location metadata fields emitted by a sink.
+ */
+struct LogFormatOptions {
+    bool includeFilename { true };
+    bool includeFunction { false };
+    bool includeLine { true };
+    bool includeColumn { false };
+};
+
+/**
  * @brief Abstract interface representing a logging sink destination.
  */
 class ILogSink {
@@ -60,6 +70,19 @@ public:
      * @return Level Current severity level.
      */
     [[nodiscard]] virtual Level getLevel() const = 0;
+
+    /**
+     * @brief Configures optional source-location metadata fields emitted by this sink.
+     */
+    virtual void setFormatOptions(const LogFormatOptions& options);
+
+    /**
+     * @brief Returns the active formatting options configured on this sink.
+     */
+    [[nodiscard]] virtual LogFormatOptions getFormatOptions() const;
+
+protected:
+    LogFormatOptions m_formatOptions { };
 };
 
 } // namespace Proxy::Log

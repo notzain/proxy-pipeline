@@ -1,7 +1,6 @@
 #include "backend/vendor/VendorOutputChannel.hpp"
 #include "backend/message/MessageView.hpp"
 #include "backend/vendor/VendorRelayNode.hpp"
-#include "common/diagnostics/RateLimitedLogging.hpp"
 #include "log/Log.hpp"
 #include <utility>
 
@@ -25,11 +24,8 @@ void VendorOutputChannel::setSender(std::shared_ptr<Sdk::VendorSender> sender)
 bool VendorOutputChannel::send(Common::Compat::span<const std::byte> message)
 {
     if (!m_sender) {
-        const auto count = m_unavailableSenderCount.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (Common::Diagnostics::shouldLogEventCount(count)) {
-            PROXY_LOG_WARN("send() called without initialized VendorSender on channel '{channel}'",
-                name(), count);
-        }
+        PROXY_LOG_WARN_EVERY(std::chrono::seconds(5), "send() called without initialized VendorSender on channel '{channel}'",
+            name());
         return false;
     }
 
@@ -49,11 +45,8 @@ bool VendorOutputChannel::send(Common::Compat::span<const std::byte> message)
 bool VendorOutputChannel::send(const ::Backend::MessageView& message)
 {
     if (!m_sender) {
-        const auto count = m_unavailableSenderCount.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (Common::Diagnostics::shouldLogEventCount(count)) {
-            PROXY_LOG_WARN("send() called without initialized VendorSender on channel '{channel}'",
-                name(), count);
-        }
+        PROXY_LOG_WARN_EVERY(std::chrono::seconds(5), "send() called without initialized VendorSender on channel '{channel}'",
+            name());
         return false;
     }
 

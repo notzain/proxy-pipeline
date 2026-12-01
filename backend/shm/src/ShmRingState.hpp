@@ -33,8 +33,6 @@ struct ShmRingState {
     mutable std::mutex recoveryMutex;
     std::atomic<bool> hasPendingRecovery { false };
     std::atomic<bool> corrupted { false };
-    std::atomic<std::uint64_t> invalidSlotCount { 0 };
-    std::atomic<std::uint64_t> abandonedSlotCount { 0 };
 
     [[nodiscard]] bool isValid() const noexcept
     {

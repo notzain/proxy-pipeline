@@ -23,6 +23,7 @@ SocketLogSink::SocketLogSink(std::string host, std::uint16_t port, bool alsoLogT
     sinks.push_back(std::make_shared<spdlog::sinks::udp_sink_mt>(udpConfig));
 
     m_impl->logger = std::make_shared<spdlog::logger>("socket", sinks.begin(), sinks.end());
+    Detail::applyDefaultSpdlogPattern(*m_impl->logger);
     m_impl->logger->set_level(spdlog::level::info);
     m_impl->logger->flush_on(spdlog::level::debug);
 }

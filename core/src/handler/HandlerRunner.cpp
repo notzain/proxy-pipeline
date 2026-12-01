@@ -6,11 +6,47 @@
 #include "core/threading/SequentialStrategy.hpp"
 #include "core/threading/ThreadPoolStrategy.hpp"
 #include "log/Log.hpp"
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <utility>
 
 namespace Core::Handler {
+
+namespace {
+
+    std::optional<Proxy::Log::Level> parseLogLevel(std::string_view levelStr)
+    {
+        std::string lower;
+        lower.reserve(levelStr.size());
+        for (char c : levelStr) {
+            lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        }
+        if (lower == "trace") {
+            return Proxy::Log::Level::Trace;
+        }
+        if (lower == "debug") {
+            return Proxy::Log::Level::Debug;
+        }
+        if (lower == "info") {
+            return Proxy::Log::Level::Info;
+        }
+        if (lower == "warn" || lower == "warning") {
+            return Proxy::Log::Level::Warn;
+        }
+        if (lower == "error") {
+            return Proxy::Log::Level::Error;
+        }
+        if (lower == "critical") {
+            return Proxy::Log::Level::Critical;
+        }
+        if (lower == "off") {
+            return Proxy::Log::Level::Off;
+        }
+        return std::nullopt;
+    }
+
+} // namespace
 
 HandlerRunner::HandlerRunner(IHandler& handler) noexcept
     : m_handler(handler)
@@ -38,8 +74,25 @@ bool HandlerRunner::configure(const Config::Configuration& config)
     }
 
     setExecutionModel(parseExecutionModel(config));
+    configureLogging(config);
     configureTelemetry(config);
     return m_handler.configure(config);
+}
+
+void HandlerRunner::configureLogging(const Config::Configuration& config)
+{
+    if (const auto levelStr = config.get<std::string>("log.level")) {
+        if (const auto level = parseLogLevel(*levelStr)) {
+            Proxy::Log::setLevel(*level);
+        }
+    }
+
+    Proxy::Log::LogFormatOptions options;
+    options.includeFilename = config.getOr<bool>("log.filename", options.includeFilename);
+    options.includeFunction = config.getOr<bool>("log.function", options.includeFunction);
+    options.includeLine = config.getOr<bool>("log.line", options.includeLine);
+    options.includeColumn = config.getOr<bool>("log.column", options.includeColumn);
+    Proxy::Log::setFormatOptions(options);
 }
 
 void HandlerRunner::configureTelemetry(const Config::Configuration& config)

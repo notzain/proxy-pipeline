@@ -4,7 +4,6 @@
 #include "backend/message/EnvelopeHeader.hpp"
 #include "backend/message/PayloadFormat.hpp"
 #include "common/net/FlowController.hpp"
-#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -61,7 +60,6 @@ private:
     std::string m_destPath;
     std::unique_ptr<ShmRingBuffer> m_ring;
     std::unique_ptr<Common::Net::FlowController> m_flowController;
-    std::atomic<std::uint64_t> m_backpressureTimeoutCount { 0 };
 };
 
 } // namespace Proxy::Backend::Shm

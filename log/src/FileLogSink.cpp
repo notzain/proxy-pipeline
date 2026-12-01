@@ -27,6 +27,7 @@ FileLogSink::FileLogSink(const std::filesystem::path& logPath, bool alsoLogToCon
     sinks.push_back(std::make_shared<spdlog::sinks::basic_file_sink_mt>(logPath.string(), false));
 
     m_impl->logger = std::make_shared<spdlog::logger>("file", sinks.begin(), sinks.end());
+    Detail::applyDefaultSpdlogPattern(*m_impl->logger);
     m_impl->logger->set_level(spdlog::level::info);
     m_impl->logger->flush_on(spdlog::level::debug);
 }

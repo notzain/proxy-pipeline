@@ -30,6 +30,16 @@ void setLevel(Level level);
 [[nodiscard]] Level getLevel();
 
 /**
+ * @brief Configures optional metadata fields (filename, function, line, column) on log output.
+ */
+void setFormatOptions(const LogFormatOptions& options);
+
+/**
+ * @brief Returns the active log format options.
+ */
+[[nodiscard]] LogFormatOptions getFormatOptions();
+
+/**
  * @brief Lock-free check for whether a message at @p level would be emitted.
  *
  * Used by the formatted logging templates to skip `fmt::format` entirely when

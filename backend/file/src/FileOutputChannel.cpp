@@ -1,5 +1,4 @@
 #include "backend/file/FileOutputChannel.hpp"
-#include "common/diagnostics/RateLimitedLogging.hpp"
 #include "log/Log.hpp"
 #include <chrono>
 #include <fmt/core.h>
@@ -36,10 +35,7 @@ bool FileOutputChannel::send(Common::Compat::span<const std::byte> message)
 
     std::ofstream out(tempPath, std::ios::binary);
     if (!out.is_open()) {
-        const auto count = m_writeFailureCount.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (Common::Diagnostics::shouldLogEventCount(count)) {
-            PROXY_LOG_ERROR("Failed to open temp message file '{filePath}'", tempPath.string(), count);
-        }
+        PROXY_LOG_ERROR_EVERY(std::chrono::seconds(5), "Failed to open temp message file '{filePath}'", tempPath.string());
         return false;
     }
 
@@ -50,10 +46,7 @@ bool FileOutputChannel::send(Common::Compat::span<const std::byte> message)
     if (!out) {
         std::error_code rmEc;
         std::filesystem::remove(tempPath, rmEc);
-        const auto count = m_writeFailureCount.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (Common::Diagnostics::shouldLogEventCount(count)) {
-            PROXY_LOG_ERROR("Failed to write temp message file '{filePath}'", tempPath.string(), count);
-        }
+        PROXY_LOG_ERROR_EVERY(std::chrono::seconds(5), "Failed to write temp message file '{filePath}'", tempPath.string());
         return false;
     }
 
@@ -61,11 +54,8 @@ bool FileOutputChannel::send(Common::Compat::span<const std::byte> message)
     if (ec) {
         std::error_code rmEc;
         std::filesystem::remove(tempPath, rmEc);
-        const auto count = m_writeFailureCount.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (Common::Diagnostics::shouldLogEventCount(count)) {
-            PROXY_LOG_ERROR("Failed to publish message file '{filePath}': {errorMessage}",
-                filePath.string(), ec.message(), count);
-        }
+        PROXY_LOG_ERROR_EVERY(std::chrono::seconds(5), "Failed to publish message file '{filePath}': {errorMessage}",
+            filePath.string(), ec.message());
         return false;
     }
 
