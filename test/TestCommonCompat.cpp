@@ -6,7 +6,10 @@
 #include <common/compat/StopToken.hpp>
 #include <common/compat/StringView.hpp>
 #include <common/compat/TypeTraits.hpp>
+#include <functional>
+#include <memory>
 #include <numeric>
+#include <optional>
 #include <vector>
 
 TEST_CASE("Common Compat: Span basic operations and subspan", "[common][compat][span]")
@@ -95,4 +98,56 @@ TEST_CASE("Common Compat: TypeTraits remove_cvref", "[common][compat][type_trait
     STATIC_REQUIRE(std::is_same_v<Common::Compat::remove_cvref_t<const int&>, int>);
     STATIC_REQUIRE(std::is_same_v<Common::Compat::remove_cvref_t<volatile int&&>, int>);
     STATIC_REQUIRE(std::is_same_v<Common::Compat::remove_cvref_t<const volatile int>, int>);
+}
+
+TEST_CASE("Common Compat: stop_callback destruction synchronizes with concurrent request_stop", "[common][compat][stop_token]")
+{
+    Common::Compat::stop_source src;
+    auto token = src.get_token();
+
+    std::atomic<bool> callbackStarted { false };
+    std::atomic<bool> callbackFinished { false };
+    auto sharedFlag = std::make_shared<std::atomic<int>>(0);
+
+    std::optional<Common::Compat::stop_callback<std::function<void()>>> cb;
+    cb.emplace(token, [&callbackStarted, &callbackFinished, sharedFlag]() {
+        callbackStarted.store(true, std::memory_order_release);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        sharedFlag->store(1, std::memory_order_release);
+        callbackFinished.store(true, std::memory_order_release);
+    });
+
+    Common::Compat::jthread stopper([&src]() {
+        (void)src.request_stop();
+    });
+
+    while (!callbackStarted.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+
+    // Destroying stop_callback on another thread while execute() is in flight must block until execute() completes.
+    cb.reset();
+    CHECK(callbackFinished.load(std::memory_order_acquire));
+    CHECK(sharedFlag->load(std::memory_order_acquire) == 1);
+
+    stopper.join();
+}
+
+TEST_CASE("Common Compat: stop_source and stop_token concurrent destruction is race-free", "[common][compat][stop_token]")
+{
+    for (int round = 0; round < 200; ++round) {
+        auto src = std::make_unique<Common::Compat::stop_source>();
+        auto token = src->get_token();
+        CHECK(token.stop_possible());
+
+        Common::Compat::jthread releaser([s = std::move(src)]() mutable {
+            s.reset();
+        });
+        {
+            auto copy = token;
+            (void)copy;
+        }
+        releaser.join();
+        CHECK_FALSE(token.stop_possible());
+    }
 }

@@ -1,30 +1,10 @@
 #include "backend/shm/ShmInputChannel.hpp"
 #include "backend/shm/ShmRingBuffer.hpp"
-#include <algorithm>
+#include "common/compat/CpuPause.hpp"
 #include <chrono>
 #include <system_error>
-#include <thread>
-
-#if defined(__x86_64__) || defined(_M_X64)
-#include <immintrin.h>
-#endif
 
 namespace Proxy::Backend::Shm {
-
-namespace {
-
-    inline void cpuPause() noexcept
-    {
-#if defined(__x86_64__) || defined(_M_X64)
-        _mm_pause();
-#elif defined(__aarch64__)
-        asm volatile("yield");
-#else
-        std::this_thread::yield();
-#endif
-    }
-
-} // namespace
 
 ShmInputChannel::ShmInputChannel(std::string name, std::string path, std::size_t capacity)
     : ::Backend::IInputChannel(std::move(name))
@@ -66,33 +46,36 @@ BatchResult ShmInputChannel::receiveBatch(
     if (count > 0) {
         return BatchResult::ok(count);
     }
-    if (timeout.count() == 0) {
+    if (timeout.count() <= 0) {
         return BatchResult::err({ 0, Common::Net::ReceiveTimeout { } });
     }
 
-    auto start = std::chrono::steady_clock::now();
-    auto deadline = start + timeout;
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
 
-    // Adaptive spin for high-speed burst transitions
-    for (int spin = 0; spin < 64; ++spin) {
-        cpuPause();
+    // Short adaptive spin for tight burst transitions before sleeping
+    Common::Compat::SpinBackoff backoff(64, 0);
+    while (backoff.spinOnce()) {
         count = tryDequeueBatch();
         if (count > 0) {
             return BatchResult::ok(count);
         }
     }
 
-    // Kernel bypass event signaling wait (futex / pshared cond)
-    while (std::chrono::steady_clock::now() < deadline) {
-        auto remaining = std::chrono::duration_cast<Timeout>(deadline - std::chrono::steady_clock::now());
+    while (true) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            break;
+        }
+        const auto remaining = std::chrono::duration_cast<Timeout>(deadline - now);
         if (remaining.count() <= 0) {
             break;
         }
-        auto waitDuration = std::min(remaining, Timeout(10));
-        ShmSignaler::wait(m_ring->notEmptySync(), waitDuration);
-
-        count = tryDequeueBatch();
-        if (count > 0) {
+        if (m_ring->waitForReadable(
+                [&]() {
+                    count = tryDequeueBatch();
+                    return count > 0;
+                },
+                remaining)) {
             return BatchResult::ok(count);
         }
     }

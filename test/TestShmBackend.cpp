@@ -398,3 +398,96 @@ TEST_CASE("ShmOutputChannel and ShmInputChannel transport 4KB, 10KB, and 64KB pa
 
     std::filesystem::remove(testPath);
 }
+
+TEST_CASE("ShmRingBuffer preserves PayloadFormat::Raw across inline and slab tiers", "[shm][format]")
+{
+    const std::string testPath = "/tmp/test_shm_payload_format.dat";
+    std::filesystem::remove(testPath);
+
+    {
+        ShmRingBuffer ring(testPath, 8);
+        REQUIRE(ring.isValid());
+
+        // Tier 1 (inline <= 1976 B)
+        const std::string smallRaw = "raw-inline-payload";
+        REQUIRE(ring.push(Common::Memory::ByteView(smallRaw), ::Backend::PayloadFormat::Raw));
+        ::Backend::IngressFrame smallFrame;
+        REQUIRE(ring.popFrame(smallFrame) == smallRaw.size());
+        CHECK(smallFrame.format() == ::Backend::PayloadFormat::Raw);
+        smallFrame.ack();
+
+        // Tier 2 (indirect slab > 1976 B, <= 64 KB)
+        const std::string slabRaw(8192, 'S');
+        REQUIRE(ring.push(Common::Memory::ByteView(slabRaw), ::Backend::PayloadFormat::Raw));
+        ::Backend::IngressFrame slabFrame;
+        REQUIRE(ring.popFrame(slabFrame) == slabRaw.size());
+        CHECK(slabFrame.format() == ::Backend::PayloadFormat::Raw);
+        slabFrame.ack();
+    }
+
+    std::filesystem::remove(testPath);
+}
+
+TEST_CASE("ShmSlotLease keeps mapping alive across ShmRingBuffer move and destruction", "[shm][lease][lifetime]")
+{
+    const std::string testPath = "/tmp/test_shm_lease_lifetime.dat";
+    std::filesystem::remove(testPath);
+
+    const std::string inlineMsg = "in-flight-inline-message";
+    const std::string slabMsg(4096, 'L');
+    ::Backend::IngressFrame inlineFrame;
+    ::Backend::IngressFrame slabFrame;
+
+    {
+        ShmRingBuffer ring(testPath, 8);
+        REQUIRE(ring.isValid());
+        REQUIRE(ring.push(Common::Memory::ByteView(inlineMsg), ::Backend::PayloadFormat::Raw));
+        REQUIRE(ring.push(Common::Memory::ByteView(slabMsg), ::Backend::PayloadFormat::Raw));
+
+        REQUIRE(ring.popFrame(inlineFrame) == inlineMsg.size());
+        REQUIRE(ring.popFrame(slabFrame) == slabMsg.size());
+
+        // Move the ring while both frames are still leased
+        ShmRingBuffer movedRing(std::move(ring));
+        REQUIRE(movedRing.isValid());
+    }
+    // Both ShmRingBuffer instances are now destroyed; frames must still read valid bytes and settle safely
+    REQUIRE(inlineFrame.isActive());
+    REQUIRE(slabFrame.isActive());
+    CHECK(std::string(reinterpret_cast<const char*>(inlineFrame.payload().data()), inlineFrame.size()) == inlineMsg);
+    CHECK(std::string(reinterpret_cast<const char*>(slabFrame.payload().data()), slabFrame.size()) == slabMsg);
+
+    inlineFrame.ack();
+    slabFrame.ack();
+    CHECK_FALSE(inlineFrame.isActive());
+    CHECK_FALSE(slabFrame.isActive());
+
+    std::filesystem::remove(testPath);
+}
+
+TEST_CASE("ShmInputChannel wakes promptly when producer pushes on another thread", "[shm][signaler]")
+{
+    const std::string testPath = "/tmp/test_shm_signaler_wakeup.dat";
+    std::filesystem::remove(testPath);
+
+    {
+        ShmInputChannel in("sig_in", testPath, 8);
+        ShmOutputChannel out("sig_out", testPath, 8);
+        REQUIRE(in.isValid());
+        REQUIRE(out.isValid());
+
+        const std::string payload = "wakeup-payload";
+        Common::Compat::jthread producer([&]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            (void)out.send(Common::Memory::ByteView(payload));
+        });
+
+        ::Backend::IngressFrame frame;
+        const auto res = in.receiveFrame(frame, std::chrono::milliseconds(500));
+        REQUIRE(res.isOk());
+        CHECK(std::string(reinterpret_cast<const char*>(frame.payload().data()), frame.size()) == payload);
+        frame.ack();
+    }
+
+    std::filesystem::remove(testPath);
+}

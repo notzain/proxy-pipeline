@@ -4,10 +4,12 @@
 #include "backend/message/MessageView.hpp"
 #include "common/compat/Time.hpp"
 #include "common/memory/Borrow.hpp"
+#include "common/memory/BufferPool.hpp"
 #include "common/memory/SmallSpanBuffer.hpp"
 #include "core/telemetry/MetricsRegistry.hpp"
 #include "log/Log.hpp"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <stdexcept>
 
@@ -17,13 +19,20 @@ namespace {
 
     void observeMessageLatencies(Common::Compat::span<const Backend::MessageView> messages)
     {
-        auto& latencyHist = Telemetry::MetricsRegistry::instance().latencyHistogram(
-            "message_processing_duration_us", "Message transit and processing duration in microseconds");
-        const uint64_t nowNs = Common::Compat::toEpochNs(Common::Compat::nowUtc());
+        uint64_t nowNs = 0;
+        Telemetry::Histogram* latencyHist = nullptr;
         for (const auto& message : messages) {
-            if (message.timestampNs() > 0 && nowNs >= message.timestampNs()) {
-                const double durationUs = static_cast<double>(nowNs - message.timestampNs()) / 1000.0;
-                latencyHist.observe(durationUs);
+            const uint64_t tsNs = message.timestampNs();
+            if (tsNs == 0) {
+                continue;
+            }
+            if (latencyHist == nullptr) {
+                latencyHist = &Telemetry::MetricsRegistry::instance().messageProcessingLatencyHistogram();
+                nowNs = Common::Compat::toEpochNs(Common::Compat::nowUtc());
+            }
+            if (nowNs >= tsNs) {
+                const double durationUs = static_cast<double>(nowNs - tsNs) / 1000.0;
+                latencyHist->observe(durationUs);
             }
         }
     }
@@ -50,8 +59,7 @@ namespace {
         if (!rejectChannel) {
             return;
         }
-        auto& dlqOverflowCounter = Telemetry::MetricsRegistry::instance().counter(
-            "dlq_overflow_dropped_total", "Total dropped messages lost due to full reject channel");
+        auto& dlqOverflowCounter = Telemetry::MetricsRegistry::instance().dlqOverflowDroppedCounter();
         for (std::size_t i = 0; i < messages.size(); ++i) {
             if (!results[i].is<::Backend::Dropped>()) {
                 continue;
@@ -70,15 +78,46 @@ namespace {
         Common::Compat::span<const ::Backend::MessageResult> results)
     {
         const auto settleCount = std::min(validIndices.size(), results.size());
+        constexpr std::size_t ReleaseBatchCap = 64;
+        std::array<std::uint32_t, ReleaseBatchCap> pooledIndices { };
+        std::size_t pooledCount = 0;
+        Common::Memory::BufferPool* activePool = nullptr;
+
+        auto flushPooled = [&]() noexcept {
+            if (pooledCount > 0 && activePool != nullptr) {
+                activePool->releaseBatch(
+                    Common::Compat::span<const std::uint32_t>(pooledIndices.data(), pooledCount));
+                pooledCount = 0;
+                activePool = nullptr;
+            }
+        };
+
         for (std::size_t k = 0; k < settleCount; ++k) {
             const auto idx = validIndices[k];
-            if (idx < frames.size()) {
-                const auto outcome = results[k].is<::Backend::Dropped>()
-                    ? ::Backend::Settlement::Reject
-                    : ::Backend::Settlement::Ack;
-                frames[idx].settle(outcome);
+            if (idx >= frames.size()) {
+                continue;
             }
+            auto& backing = frames[idx].backing();
+            if (auto pooledRef = backing.get<::Backend::PooledFrameBacking>()) {
+                auto& pooled = pooledRef->get();
+                if (pooled.pool != nullptr) {
+                    if (activePool != nullptr && (activePool != pooled.pool || pooledCount == ReleaseBatchCap)) {
+                        flushPooled();
+                    }
+                    activePool = pooled.pool;
+                    pooledIndices[pooledCount++] = pooled.blockIndex;
+                    pooled.pool = nullptr;
+                    pooled.payload = { };
+                }
+                continue;
+            }
+
+            const auto outcome = results[k].is<::Backend::Dropped>()
+                ? ::Backend::Settlement::Reject
+                : ::Backend::Settlement::Ack;
+            frames[idx].settle(outcome);
         }
+        flushPooled();
     }
 
     ::Backend::MessageResult makeForwardResult(std::string_view outName, bool succeeded)

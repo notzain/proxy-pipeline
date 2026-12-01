@@ -37,7 +37,7 @@ The system decouples message processing business logic from underlying transport
   - `inproc`: In-process multi-threaded lock-free queues for monolithic deployment.
   - `file`: Directory/file-based message queues for offline testing or auditing.
   - `sim`: Interactive simulation backend providing step-by-step channel interception, holding, and event reflection.
-- **Zero-Allocation Core Memory Primitives**: Custom buffer pools (`BufferPool`), segmented slices (`BufferSlice`), small-span stack buffers (`SmallSpanBuffer`), and lockless queues (`SpscQueue`, `MpmcQueue`).
+- **Zero-Allocation Core Memory Primitives**: Custom buffer pools (`BufferPool`), segmented slices (`BufferSlice`), small-span stack buffers (`SmallSpanBuffer`), and vendored lock-free queues (`Common::Queue::ConcurrentQueue`, `BlockingConcurrentQueue`).
 - **Binary Wire Format & Envelopes**: Structured binary framing (`MessageEnvelope` in `core/include/core/message/MessageEnvelope.hpp`) with checksum validation, timestamping, ingress metadata, and protocol tagging.
 - **Pluggable Concurrency Models**: Sequential, Dedicated-Thread-per-Channel, or Thread-Pool execution strategies managed via `HandlerRunner` (`core/include/core/handler/HandlerRunner.hpp`).
 - **Comprehensive Python Control Plane**: Declarative pipeline runners, interactive step-by-step PCAP debugging web UI, StatsD telemetry ingestion, and live browser dashboards.
@@ -88,7 +88,7 @@ flowchart TB
     subgraph CommonLayer ["Common Foundation"]
         COMPAT["Common::Compat (jthread, span, stop_token, latch)"]
         MEM["BufferPool, BufferSlice, NotNull"]
-        QUEUES["Lock-free SpscQueue, MpmcQueue"]
+        QUEUES["Lock-free ConcurrentQueue & BlockingConcurrentQueue"]
     end
 
     ToolingLayer -->|Spawns / Orchestrates / Monitors| HandlerLayer
@@ -354,7 +354,7 @@ Packages handlers into lightweight, stripped Distroless container images (`gcr.i
 - [Transport Layer & Channel Abstractions](docs/architecture/transport-and-channel-abstractions.md): Detailed mechanics of `shm`, `socket`, `uds`, `inproc`, and `sim` backends.
 - [Handler Catalog & Routing Architecture](docs/architecture/handler-catalog-and-routing.md): Catalog of production handlers, ingress/egress provenance, fan-out/fan-in, and content-based routing.
 - [Handler Manifests, Roles & Protocol Classification](docs/architecture/handler-manifests-roles-and-protocols.md): Decoupled sidecar JSON descriptors, `HandlerRole` and `HandlerProtocol` enums, and CMake generation.
-- [Memory Management & Lock-Free Concurrency](docs/architecture/memory-and-lockfree-concurrency.md): Zero-allocation pools (`BufferPool`), cache-line aligned queues (`SpscQueue`, `MpmcQueue`), and RAII ownership.
+- [Memory Management & Lock-Free Concurrency](docs/architecture/memory-and-lockfree-concurrency.md): Zero-allocation pools (`BufferPool`), vendored lock-free queues (`ConcurrentQueue`, `BlockingConcurrentQueue`), and RAII ownership.
 - [Concurrency Models & Lifecycle Supervision](docs/architecture/concurrency-and-lifecycle-supervision.md): `HandlerRunner`, execution models (`Sequential`, `DedicatedThread`, `ThreadPool`), and async-signal-safe shutdown.
 - [Message Framing, Provenance & Envelope Wire Format](docs/architecture/message-envelope-and-framing.md): Binary envelope structure, `UdpMetadata`, and origin-preserving return routing.
 - [Deterministic Simulation & Native PCAP Engine](docs/architecture/simulation-and-pcap-engine.md): Zero-dependency binary PCAP parser, virtualized simulation clock, and mock channels.
@@ -423,6 +423,7 @@ Packages handlers into lightweight, stripped Distroless container images (`gcr.i
 - [005: Value Types & RAII Safety (`UniqueFd`, `Borrow`, `NotNull`, `ObserverPtr`, `SmallSpanBuffer`)](docs/features/common/005-common-value-types-and-raii-safety.md)
 - [006: Zero-Dependency C++17/C++20 Compatibility Polyfills (`Common::Compat`)](docs/features/common/006-common-cpp17-compat-polyfills.md)
 - [007: Ergonomic `ByteView`, `MutableByteView`, & `Common::Types::Variant`](docs/features/common/007-common-byte-view-and-variant-wrapper.md)
+- [012: Vendored `moodycamel::ConcurrentQueue`, Hot-Path Telemetry & Pooled `InProcRing`](docs/features/common/012-vendored-moodycamel-queues-and-hotpath-hardening.md)
 
 #### Build System, Orchestration & Packaging (`docs/features/infrastructure/`)
 - [001: Conan 2 Dependency Discovery, Multi-Backend Matrix (`ProxyBackends.cmake`), & Dynamic OCI Packaging](docs/features/infrastructure/001-infrastructure-conan-discovery-and-oci-packaging.md)

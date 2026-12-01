@@ -24,7 +24,7 @@ Proxy's hot path is designed around one goal: **move a batch of messages from tr
 ```mermaid
 flowchart LR
     T["Transport (UDS / SHM / Socket / Vendor)"] -->|"receiveBatch()"| IF["IngressFrame[N] (64B each, FrameBacking)"]
-    IF -->|"Optional: SpscQueue / MpmcQueue"| D["Detail::dispatchFrames()"]
+    IF -->|"Optional: BlockingConcurrentQueue"| D["Detail::dispatchFrames()"]
     D -->|"Dense valid MessageView[]"| H["IHandler::processFrames()"]
     H -->|"onBatchReceived()"| OUT["IOutputChannel::sendBatch()"]
     H -->|"Dropped"| DLQ["Reject Channel (DLQ)"]
@@ -48,7 +48,7 @@ That creates a lifetime problem: **who owns the memory while the `MessageView` i
 
 | Backing Type | Used By | How Memory Is Obtained | What Happens on `settle()` / Destruction |
 | :--- | :--- | :--- | :--- |
-| **`PooledFrameBacking`** | `socket`, `uds`, `file`, `tcp` | Transport asks `StagedPoolWindow` / `BufferPool` for a pre-allocated block, then tells the OS kernel to write incoming bytes into it. | Returns `blockIndex` directly back to `Common::Memory::BufferPool` (no `Lease` indirection). |
+| **`PooledFrameBacking`** | `socket`, `uds`, `inproc`, `file`, `tcp` | Transport acquires a pre-allocated block from `BufferPool` (via `StagedPoolWindow` on sockets/UDS, or directly inside `InProcRing::push()`), writes incoming bytes once, and hands the frame downstream. | Returns `blockIndex` directly back to `Common::Memory::BufferPool` (no `Lease` indirection). |
 | **`LeasedFrameBacking`** | `shm`, `vendor`, `tcp` (> 64 KB) | Transport *already* owns the memory (e.g., an `ShmSlot`, a cached `shm_pool_*` mapping, a Vendor SDK buffer, or a moved oversized `std::vector`). No copy is made into a `BufferPool`. | Invokes the `Lease` callback (`SettlerFn` + optional `DeleterFn`) to release the slot/refcount/buffer. |
 | **`MappedFileFrameBacking`** | `shm` (one-off `FlagStagedFile`), `file_ingress_handler` | Transport maps an out-of-band file via `Common::Io::MappedFile` (`mmap`) when payloads exceed `BufferPool` / `ShmSlabAllocator` limits. | Invokes optional `Lease` (e.g., decrementing `StagedFileHeader::refCount` and unlinking if 0) and unmaps `MappedFile`. |
 
@@ -127,43 +127,42 @@ To prevent unbounded memory growth if workers fall behind, `ThreadPoolStrategy` 
 ### Why `FlowController` Uses Hysteresis (80% Pause / 50% Resume)
 If you paused ingress at `depth >= 80%` and resumed immediately at `depth < 80%`, a busy queue hovering around 80% would oscillate (`pause -> resume -> pause -> resume`) on every batch. Using two thresholds—pause at **80%** high watermark, resume only after draining to **50%** low watermark—creates a hysteresis band that gives workers breathing room and prevents thrashing.
 
-### Adaptive Spinning vs. Kernel Blocking (`ShmInputChannel` & `runSharedQueueWorker`)
+### Adaptive Spinning vs. Kernel Blocking (`ShmInputChannel` & `runWorkerLoop`)
 Pure busy-spinning (`while (true) {}`) burns 100% CPU when idle, whereas immediately sleeping or blocking in the kernel (`futex` / `pthread_cond_wait`) adds microsecond wake-up latency on every burst. Proxy bridges both:
 
-- **`ShmInputChannel`** (`backend/shm/src/ShmInputChannel.cpp`): Spins with `cpuPause()` for **64 iterations** to catch immediate bursts with zero syscalls, then falls back to `ShmSignaler::wait()`. On the producer/consumer side, `ShmRingBuffer` only triggers `ShmSignaler::notifyOne` on `wasEmpty` / `wasFull` state transitions.
-- **`runSharedQueueWorker`** (`core/src/threading/ThreadPoolStrategy.cpp`): Yields (`std::this_thread::yield()`) up to **64 times** to absorb micro-bursts before sleeping for `200 µs`.
+- **`ShmInputChannel`** (`backend/shm/src/ShmInputChannel.cpp`): Spins with `Common::Compat::SpinBackoff` (`cpuPause()` for **64 iterations**) to catch immediate bursts with zero syscalls, then falls back to `ShmRingBuffer::waitForReadable()` (`ShmSignaler::waitUntil()`). On the producer/consumer side, `ShmRingBuffer` only triggers `ShmSignaler::notifyOneIfWaiting()` when `waiters > 0`.
+- **`runWorkerLoop`** (`core/src/threading/ThreadPoolStrategy.cpp`): Drains up to **64 frames** into a persistent per-worker `std::array<Backend::IngressFrame, 64>` via `BlockingConcurrentQueue::try_dequeue_bulk()`, and falls back to `wait_dequeue_bulk_timed(..., 1 ms)` (backed by moodycamel's spin-before-sleep lightweight semaphore) when idle.
 
 ### Two Queue Topologies in `ThreadPoolStrategy`
 
-`ThreadPoolStrategy` (`core/src/threading/ThreadPoolStrategy.cpp`) supports two modes:
+`ThreadPoolStrategy` (`core/src/threading/ThreadPoolStrategy.cpp`) unifies both modes on pre-allocated `Common::Queue::BlockingConcurrentQueue<Backend::IngressFrame>` (vendored `moodycamel/concurrentqueue` with `QueueTraits::BLOCK_SIZE = 64`):
 
 ```mermaid
 flowchart TB
-    subgraph Unconstrained ["strictFifo = false (Shared MpmcQueue<4096>)"]
-        P1["Poller 0"] --> MQ["MpmcQueue (4096)"]
-        P2["Poller 1"] --> MQ
-        MQ --> W1["Worker 0"]
-        MQ --> W2["Worker 1"]
+    subgraph Unconstrained ["strictFifo = false (Shared BlockingConcurrentQueue, 4096)"]
+        P1["Poller 0 (ProducerToken 0)"] --> MQ["BlockingConcurrentQueue (4096)"]
+        P2["Poller 1 (ProducerToken 1)"] --> MQ
+        MQ --> W1["Worker 0 (ConsumerToken)"]
+        MQ --> W2["Worker 1 (ConsumerToken)"]
     end
-    subgraph Strict ["strictFifo = true (Per-Worker SpscQueue<1024>)"]
-        PA["Poller 0"] -->|"Hash(flow) % W"| Q0["Worker 0 SpscQueue"]
-        PA -->|"Hash(flow) % W"| Q1["Worker 1 SpscQueue"]
-        Q0 --> WA["Worker 0 (drainContiguous)"]
-        Q1 --> WB["Worker 1 (drainContiguous)"]
+    subgraph Strict ["strictFifo = true (Per-Worker BlockingConcurrentQueue, 1024)"]
+        PA["Poller 0 (ProducerToken[0..W-1])"] -->|"Hash(flow) % W"| Q0["Worker 0 Queue (1024)"]
+        PA -->|"Hash(flow) % W"| Q1["Worker 1 Queue (1024)"]
+        Q0 --> WA["Worker 0 (ConsumerToken)"]
+        Q1 --> WB["Worker 1 (ConsumerToken)"]
     end
 ```
 
 1. **Unconstrained (`strictFifo = false`)**:
-   - All pollers push into one shared `Common::Queue::MpmcQueue<IngressFrame, 4096>`.
-   - Any idle worker pops up to 32 frames (`popBatch`) and processes them.
+   - All pollers push into one shared pre-allocated `Common::Queue::BlockingConcurrentQueue<IngressFrame>` (`SharedQueueCapacity = 4096`) using per-channel explicit `ProducerToken`s and `try_enqueue_bulk`.
+   - Any idle worker pops up to 64 frames into its persistent `std::array<IngressFrame, 64>` using its own `ConsumerToken` and processes them.
    - **Trade-off**: Best load balancing, but two packets from the same client/flow can be processed out of order by different workers.
 
 2. **Strict FIFO (`strictFifo = true`)**:
-   - Each worker owns a dedicated `Common::Queue::SpscQueue<IngressFrame, 1024>`.
+   - Each worker owns a dedicated pre-allocated `Common::Queue::BlockingConcurrentQueue<IngressFrame>` (`WorkerQueueCapacity = 1024`).
    - `computeFlowWorkerIndex()` hashes `(channelIdx, protocol, metadata)` using FNV-1a so every packet from the same logical flow always lands on the **same worker** in exact arrival order.
-   - **Why `findContiguousFlowRun()`?** If 10 consecutive packets in a batch hash to Worker 2, pushing them one by one updates the queue's atomic tail 10 times. `pollStrictFifo()` finds the contiguous run of packets going to the same worker and pushes the entire run in one `pushBatch` call.
-   - **Single-channel lock-free fast path**: When there is only 1 input channel (`ctx.singleInputChannel == true`), that poller is the *only* producer for all worker queues—so it calls `tryPushBatchSingleProducer()` (pure wait-free SPSC, no mutex). When there are multiple input channels, two pollers might hash to the same worker simultaneously, so it uses `tryPushBatch()` (which serializes producers with `m_producerMutex` while keeping the worker consumer lock-free).
-   - **In-place ring draining (`drainContiguous`)**: Instead of moving `IngressFrame`s out of the ring buffer into a temporary array, `runStrictFifoWorker()` calls `workerQueue.drainContiguous(64, ...)`, which passes a `span<const IngressFrame>` pointing **directly into the ring buffer's internal slots**. `drainWorkerFrames()` then groups consecutive frames with the same `channelIndex()` so `IHandler::processFrames()` still receives a clean per-channel batch.
+   - **Why `findContiguousFlowRun()`?** If 10 consecutive packets in a batch hash to Worker 2, pushing them one by one updates the queue 10 times. `pollStrictFifo()` finds the contiguous run of packets going to the same worker and pushes the entire run in one `try_enqueue_bulk` call using that channel's explicit `ProducerToken` for that worker queue.
+   - **Unified persistent-array worker draining (`runWorkerLoop`)**: Each worker drains up to 64 frames into its persistent `std::array<IngressFrame, 64>` (zero per-drain construction/destruction), groups consecutive frames with the same `channelIndex()` via `drainWorkerFrames()`, and resets only `[0..popped)` after dispatch.
 
 ---
 
@@ -176,6 +175,6 @@ flowchart TB
 - `Detail::dispatchFrames` & `pollChannelBatch`: `core/src/threading/MessageDispatcher.cpp`
 - `IHandler::processFrames` & `forwardSelectedBatchTo`: `core/src/handler/IHandler.cpp`
 - `ThreadPoolStrategy`: `core/src/threading/ThreadPoolStrategy.cpp`
-- `SpscQueue` / `MpmcQueue`: `common/include/common/queue/SpscQueue.hpp`, `common/include/common/queue/MpmcQueue.hpp`
+- `ConcurrentQueue` / `BlockingConcurrentQueue`: `common/include/common/queue/ConcurrentQueue.hpp` (vendored `common/third_party/moodycamel/`)
 - `SmallSpanBuffer` & `FlowController`: `common/include/common/memory/SmallSpanBuffer.hpp`, `common/include/common/net/FlowController.hpp`
 - `IOutputChannel` auto-framing & `ShmInputChannel` adaptive wait: `backend/interface/src/channel/IOutputChannel.cpp`, `backend/shm/src/ShmInputChannel.cpp`

@@ -1,4 +1,5 @@
 #include "common/net/DatagramSender.hpp"
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <thread>
@@ -6,6 +7,10 @@
 namespace Common::Net {
 
 namespace {
+
+    constexpr int maxBufferRetries = 64;
+    constexpr auto initialBufferBackoff = std::chrono::microseconds(20);
+    constexpr auto maxBufferBackoff = std::chrono::microseconds(1000);
 
     ssize_t sendOnce(
         int socketFd,
@@ -67,11 +72,13 @@ ssize_t sendConnectedDatagram(
     }
 
     if (sent < 0 && (errno == ENOBUFS || errno == EAGAIN)) {
-        for (int retry = 0; retry < 50 && sent < 0; ++retry) {
+        auto backoff = initialBufferBackoff;
+        for (int retry = 0; retry < maxBufferRetries && sent < 0; ++retry) {
             if (retry < 10) {
                 std::this_thread::yield();
             } else {
-                std::this_thread::sleep_for(std::chrono::microseconds(20));
+                std::this_thread::sleep_for(backoff);
+                backoff = std::min(backoff * 2, maxBufferBackoff);
             }
             sent = sendOnce(socketFd, connected, destAddr, destAddrLen, message);
         }

@@ -50,14 +50,18 @@ public:
         std::chrono::milliseconds timeout,
         std::chrono::milliseconds idleDrainTimeout = std::chrono::milliseconds(500));
 
-    [[nodiscard]] const std::vector<std::chrono::steady_clock::time_point>& getReceiveTimestamps() const noexcept;
+    [[nodiscard]] const std::vector<double>& getLatenciesUs() const noexcept;
+    [[nodiscard]] std::chrono::steady_clock::time_point getLastReceiveTime() const noexcept;
+    [[nodiscard]] std::size_t getReceivedCount() const noexcept;
     [[nodiscard]] std::size_t getBytesReceived() const noexcept;
 
 private:
     std::size_t m_expectedCount;
     std::mutex m_mutex;
     std::condition_variable m_cv;
-    std::vector<std::chrono::steady_clock::time_point> m_receiveTimestamps;
+    std::vector<double> m_latenciesUs;
+    std::chrono::steady_clock::time_point m_lastReceiveTime { };
+    std::size_t m_receivedCount { 0 };
     std::size_t m_bytesReceived { 0 };
 };
 

@@ -11,7 +11,7 @@ In low-latency proxy environments handling burst traffic (e.g., 1,000,000+ packe
 ### The Solution
 The `common/` and `backend/interface/` libraries provide a high-performance foundation of **zero-allocation memory pools** and **lock-free concurrency primitives**:
 - **`BufferPool`, `StagedPoolWindow`, & `IngressFrame`**: Fixed-block slab allocator with a 64-bit tagged Treiber free-list avoiding heap allocations and ABA races on ingress hot paths.
-- **`SpscQueue` & `MpmcQueue`**: Hardware cache-line aligned (`alignas(64)`) circular ring queues with power-of-two bitmask indexing.
+- **`Common::Queue::ConcurrentQueue` & `BlockingConcurrentQueue`**: Vendored `moodycamel/concurrentqueue` v1.0.5 (`common/third_party/moodycamel/`) configured via Proxy-tuned `QueueTraits` (`BLOCK_SIZE = 64`, block recycling enabled, explicit producer/consumer tokens).
 - **Safe RAII & Stack-First Primitives**: `SmallSpanBuffer`, `NotNull`, `Borrow`, `ObserverPtr`, and `UniqueFd` providing compile-time ownership guarantees without shared-pointer overhead.
 
 ---
@@ -55,46 +55,44 @@ flowchart TD
 
 ---
 
-## 3. Lock-Free Queue Primitives
+## 3. Lock-Free Queue Primitives (`Common::Queue`)
 
-### Single-Producer Single-Consumer Queue (`SpscQueue`)
-Used for intra-process thread pipelining (such as feeding `ThreadPoolStrategy` workers from an I/O polling thread):
+Intra-process thread pipelining (`ThreadPoolStrategy`), pooled object reclamation (`ObjectPool`), and in-process transport rings (`InProcRing`) are built directly on vendored `moodycamel/concurrentqueue` v1.0.5 exposed via `common/include/common/queue/ConcurrentQueue.hpp`:
 
 ```mermaid
 flowchart LR
-    subgraph SpscRing ["SpscQueue<T, Capacity = 4096>"]
-        subgraph HeadBlock ["Head Line (alignas 64)"]
-            HEAD["std::atomic<size_t> m_head (Producer Write)"]
+    subgraph Queue ["BlockingConcurrentQueue<T, QueueTraits>"]
+        subgraph Producers ["Per-Producer Lock-Free Sub-Queues"]
+            PT0["ProducerToken 0 -> Block[64] ring"]
+            PT1["ProducerToken 1 -> Block[64] ring"]
         end
-        subgraph TailBlock ["Tail Line (alignas 64)"]
-            TAIL["std::atomic<size_t> m_tail (Consumer Read)"]
+        subgraph FreeList ["Recycled Block Freelist"]
+            FL["Pre-allocated blocks (RECYCLE_ALLOCATED_BLOCKS = true)"]
         end
-        subgraph Storage ["Contiguous Slot Array [Capacity]"]
-            SLOT0["Slot 0"]
-            SLOT1["Slot 1"]
-            SLOTN["Slot 4095"]
+        subgraph Consumers ["Consumers (ConsumerToken)"]
+            CT0["Worker 0: wait_dequeue_bulk_timed(64)"]
+            CT1["Worker 1: wait_dequeue_bulk_timed(64)"]
         end
     end
 
-    HeadBlock --> Storage
-    TailBlock --> Storage
+    Producers --> Consumers
+    FreeList -.-> Producers
 ```
 
-1. **Strict False-Sharing Elimination**:
-   - `m_head` (modified by producer) and `m_tail` (modified by consumer) are declared with `alignas(64)` and separated by cache-line padding. A write by the producer never invalidates the consumer's cache line.
-2. **Power-of-Two Fast Indexing**:
-   - Queue capacity is statically enforced to be a power of two (`Capacity & (Capacity - 1) == 0`).
-   - Wrapping indices avoids expensive division/modulo CPU instructions:
-     $$\text{slotIndex} = \text{head} \ \& \ (\text{Capacity} - 1)$$
-3. **Atomic Wait / Notify Wakeup**:
-   - Integrated with `Common::Compat::atomic_wait` and `atomic_notify_one` using monotonic sequence numbers, ensuring instant thread wakeups on enqueue without busy-spinning CPU cores when the pipeline is idle.
+1. **Per-Producer Sub-Queues & Explicit Tokens**:
+   - Instead of all producers contending on a single shared ring tail, moodycamel gives each `ProducerToken` its own independent lock-free sub-queue. This eliminates cross-core cache-line ping-pong while preserving strict per-producer FIFO ordering.
+2. **Proxy-Tuned `QueueTraits`**:
+   - `BLOCK_SIZE = 64` aligns directly with Proxy's 64-frame ingress batch size, allowing an entire batch to live in one contiguous block and use O(1) atomic block-empty tracking.
+   - `EXPLICIT_INITIAL_INDEX_SIZE = 128` and `RECYCLE_ALLOCATED_BLOCKS = true` pre-size block indices and recycle burst-allocated blocks without calling back into the OS allocator.
+3. **Lightweight Semaphore Blocking (`BlockingConcurrentQueue`)**:
+   - Workers use `wait_dequeue_bulk_timed()` backed by moodycamel's lightweight spin-before-sleep semaphore, delivering instant wakeups under burst traffic without spinning CPU cores when idle.
 
 ---
 
 ## 4. RAII Memory & Ownership Primitives
 
 - **`Common::Memory::SmallSpanBuffer<T, N>`**:
-  Stack-backed buffer for up to `N` elements with automatic heap fallback only when a batch exceeds `N`, keeping hot-path batch dispatch allocation-free.
+  Stack-backed buffer using aligned uninitialized raw storage (`alignas(T) std::byte[sizeof(T) * N]`) so only the requested `count` elements are constructed inline (**zero** inline element constructions on heap spill), with safe move semantics that never leave `m_data` dangling.
 - **`Common::Memory::NotNull<T*>`**:
   A non-nullable pointer wrapper guaranteeing at compile-time and debug-assertion time that a pointer cannot be null, eliminating defensive null checks in inner loops.
 - **`Common::Memory::ObserverPtr<T>`**:

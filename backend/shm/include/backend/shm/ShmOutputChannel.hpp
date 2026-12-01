@@ -37,6 +37,7 @@ public:
     ::Backend::ChannelSendStatus sendWithStatus(const ::Backend::MessageView& message) override;
     bool send(const ::Backend::MessageView& message) override;
     std::size_t sendBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages) override;
+    std::size_t sendBatch(Common::Compat::span<const ::Backend::MessageView> messages) override;
 
     /**
      * @brief Checks if the underlying shared memory ring buffer is initialized.

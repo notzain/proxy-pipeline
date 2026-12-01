@@ -1,30 +1,76 @@
 #include "backend/shm/ShmOutputChannel.hpp"
-#include "ShmStagedFileLease.hpp"
+#include "ShmStagedStore.hpp"
 #include "backend/message/EnvelopeHeader.hpp"
 #include "backend/message/MessageView.hpp"
 #include "backend/shm/ShmRingBuffer.hpp"
+#include "common/compat/CpuPause.hpp"
+#include "common/compat/Time.hpp"
 #include "common/diagnostics/RateLimitedLogging.hpp"
+#include "common/memory/SmallSpanBuffer.hpp"
 #include "log/Log.hpp"
+#include <array>
+#include <chrono>
 #include <limits>
-#include <thread>
-
-#if defined(__x86_64__) || defined(_M_X64)
-#include <immintrin.h>
-#endif
 
 namespace Proxy::Backend::Shm {
 
 namespace {
 
-    inline void cpuPause() noexcept
+    constexpr auto BackpressureTimeout = std::chrono::seconds(2);
+
+    template <typename NotifyFn, typename PushFn>
+    ::Backend::ChannelSendStatus pushWithBackpressure(
+        ShmRingBuffer& ring,
+        Common::Net::FlowController* flowController,
+        std::string_view channelName,
+        std::atomic<std::uint64_t>& timeoutCount,
+        NotifyFn&& notifyFn,
+        PushFn&& pushFn)
     {
-#if defined(__x86_64__) || defined(_M_X64)
-        _mm_pause();
-#elif defined(__aarch64__)
-        asm volatile("yield");
-#else
-        std::this_thread::yield();
-#endif
+        auto finish = [&]() -> ::Backend::ChannelSendStatus {
+            if (flowController) {
+                const bool throttled = flowController->update(ring.size());
+                notifyFn(throttled);
+                if (throttled) {
+                    return ::Backend::ChannelSendStatus::HighWatermarkReached;
+                }
+            }
+            return ::Backend::ChannelSendStatus::Success;
+        };
+
+        if (pushFn()) {
+            return finish();
+        }
+
+        const auto deadline = std::chrono::steady_clock::now() + BackpressureTimeout;
+        Common::Compat::SpinBackoff backoff(64, 16);
+
+        while (true) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+                break;
+            }
+            if (backoff.spinOnce()) {
+                if (pushFn()) {
+                    return finish();
+                }
+                continue;
+            }
+            const auto remaining = std::chrono::duration_cast<ShmSignaler::Timeout>(deadline - now);
+            if (remaining.count() <= 0) {
+                break;
+            }
+            if (ring.waitForWritable(pushFn, remaining)) {
+                return finish();
+            }
+        }
+
+        const auto count = timeoutCount.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (Common::Diagnostics::shouldLogEventCount(count)) {
+            PROXY_LOG_WARN("Backpressure timeout on channel '{channel}'",
+                channelName, count);
+        }
+        return ::Backend::ChannelSendStatus::QueueFull;
     }
 
 } // namespace
@@ -44,59 +90,6 @@ bool ShmOutputChannel::isValid() const noexcept
     return m_ring && m_ring->isValid();
 }
 
-template <typename PushFn>
-::Backend::ChannelSendStatus pushWithBackpressure(
-    ShmRingBuffer& ring,
-    Common::Net::FlowController* flowController,
-    std::string_view channelName,
-    std::atomic<std::uint64_t>& timeoutCount,
-    const std::function<void(bool)>& notifyFn,
-    PushFn&& pushFn)
-{
-    auto finish = [&](bool wasEmpty) -> ::Backend::ChannelSendStatus {
-        if (wasEmpty) {
-            ShmSignaler::notifyOne(ring.notEmptySync());
-        }
-        if (flowController) {
-            bool throttled = flowController->update(ring.size());
-            notifyFn(throttled);
-            if (throttled) {
-                return ::Backend::ChannelSendStatus::HighWatermarkReached;
-            }
-        }
-        return ::Backend::ChannelSendStatus::Success;
-    };
-
-    bool wasEmpty = false;
-    if (pushFn(&wasEmpty)) {
-        return finish(wasEmpty);
-    }
-
-    auto start = std::chrono::steady_clock::now();
-    constexpr auto timeout = std::chrono::seconds(2);
-
-    for (int retry = 0; (std::chrono::steady_clock::now() - start) < timeout; ++retry) {
-        if (retry < 64) {
-            cpuPause();
-        } else if (retry < 256) {
-            std::this_thread::yield();
-        } else {
-            ShmSignaler::wait(ring.notFullSync(), std::chrono::milliseconds(2));
-        }
-
-        if (pushFn(&wasEmpty)) {
-            return finish(wasEmpty);
-        }
-    }
-
-    const auto count = timeoutCount.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (Common::Diagnostics::shouldLogEventCount(count)) {
-        PROXY_LOG_WARN("Backpressure timeout on channel '{channel}'",
-            channelName, count);
-    }
-    return ::Backend::ChannelSendStatus::QueueFull;
-}
-
 ::Backend::ChannelSendStatus ShmOutputChannel::sendSpanWithStatus(
     Common::Compat::span<const std::byte> message,
     ::Backend::PayloadFormat format,
@@ -112,7 +105,7 @@ template <typename PushFn>
         name(),
         m_backpressureTimeoutCount,
         [this](bool throttled) { notifyBackpressure(throttled); },
-        [&](bool* wasEmpty) { return m_ring->push(message, wasEmpty, format, timestampNs); });
+        [&]() { return m_ring->push(message, format, timestampNs); });
 }
 
 ::Backend::ChannelSendStatus ShmOutputChannel::sendEnvelopedWithStatus(
@@ -122,20 +115,35 @@ template <typename PushFn>
         return ::Backend::ChannelSendStatus::FatalError;
     }
 
+    const auto metadata = message.metadata();
+    const auto payload = message.payload();
+    if (metadata.size() > std::numeric_limits<std::uint16_t>::max()) {
+        return ::Backend::ChannelSendStatus::FatalError;
+    }
+
+    std::array<std::byte, sizeof(::Backend::EnvelopeHeader)> hdrBytes { };
+    const auto ts = Common::Compat::fromEpochNs(message.timestampNs());
+    if (::Backend::writeEnvelopeHeader(
+            hdrBytes,
+            message.protocol(),
+            static_cast<std::uint16_t>(metadata.size()),
+            static_cast<std::uint64_t>(payload.size()),
+            ts)
+        == 0) {
+        return ::Backend::ChannelSendStatus::FatalError;
+    }
+    hdrBytes[2] = static_cast<std::byte>(message.version());
+
+    const std::array<Common::Compat::span<const std::byte>, 3> segments { hdrBytes, metadata, payload };
+
     return pushWithBackpressure(
         *m_ring,
         m_flowController.get(),
         name(),
         m_backpressureTimeoutCount,
         [this](bool throttled) { notifyBackpressure(throttled); },
-        [&](bool* wasEmpty) {
-            return m_ring->pushEnveloped(
-                message.version(),
-                message.protocol(),
-                message.timestampNs(),
-                message.metadata(),
-                message.payload(),
-                wasEmpty);
+        [&]() {
+            return m_ring->pushSegments(segments, ::Backend::PayloadFormat::Enveloped, message.timestampNs());
         });
 }
 
@@ -154,7 +162,7 @@ template <typename PushFn>
         name(),
         m_backpressureTimeoutCount,
         [this](bool throttled) { notifyBackpressure(throttled); },
-        [&](bool* wasEmpty) { return m_ring->pushStagedRef(stagedPath, payloadSize, wasEmpty, format); });
+        [&]() { return m_ring->pushStagedRef(stagedPath, payloadSize, format); });
 }
 
 ::Backend::ChannelSendStatus ShmOutputChannel::sendWithStatus(Common::Compat::span<const std::byte> message)
@@ -164,29 +172,19 @@ template <typename PushFn>
 
 ::Backend::ChannelSendStatus ShmOutputChannel::sendWithStatus(const ::Backend::MessageView& message)
 {
-    if (auto lease = message.token(); lease && lease->settler() == &ShmStagedFileLease::settle) {
-        auto* ctx = static_cast<ShmStagedFileLease*>(lease->context());
-        if (ctx && ctx->header != nullptr
-            && message.payload().data() == ctx->payloadPtr
-            && message.payload().size() == ctx->payloadSize) {
-            ctx->header->refCount.fetch_add(1, std::memory_order_acq_rel);
-            const auto status = sendStagedRefWithStatus(ctx->path, ctx->mappedSize, ctx->format);
-            if (!::Backend::isAccepted(status)) {
-                if (ctx->header->refCount.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                    std::error_code ec;
-                    std::filesystem::remove(ctx->path, ec);
-                }
-            }
-            return status;
+    if (auto passthrough = ShmStagedStore::tryAcquirePassthrough(message); passthrough.isValid()) {
+        const auto status = sendStagedRefWithStatus(
+            passthrough.path(),
+            passthrough.mappedSize(),
+            passthrough.format());
+        if (::Backend::isAccepted(status)) {
+            passthrough.commit();
         }
+        return status;
     }
 
     if (message.isEnveloped()) {
         return sendWithStatus(message.rawBuffer());
-    }
-
-    if (message.metadata().size() > std::numeric_limits<std::uint16_t>::max()) {
-        return ::Backend::ChannelSendStatus::FatalError;
     }
 
     return sendEnvelopedWithStatus(message);
@@ -208,33 +206,42 @@ std::size_t ShmOutputChannel::sendBatch(Common::Compat::span<const Common::Compa
         return 0;
     }
 
-    bool wasEmpty = false;
-    std::size_t total = m_ring->pushBatch(messages, &wasEmpty);
-    if (wasEmpty && total > 0) {
-        ShmSignaler::notifyOne(m_ring->notEmptySync());
-    }
+    std::size_t total = m_ring->pushBatch(messages);
     if (total == messages.size()) {
         return total;
     }
 
-    auto start = std::chrono::steady_clock::now();
-    constexpr auto timeout = std::chrono::seconds(2);
+    const auto deadline = std::chrono::steady_clock::now() + BackpressureTimeout;
+    Common::Compat::SpinBackoff backoff(64, 192);
 
-    // If partial write due to ring capacity, retry with adaptive backpressure until deadline
-    for (int retry = 0; total < messages.size() && (std::chrono::steady_clock::now() - start) < timeout; ++retry) {
-        if (retry < 64) {
-            cpuPause();
-        } else if (retry < 256) {
-            std::this_thread::yield();
-        } else {
-            ShmSignaler::wait(m_ring->notFullSync(), std::chrono::milliseconds(2));
+    auto pushNextChunk = [&]() -> bool {
+        total += m_ring->pushBatch(messages.subspan(total));
+        return total == messages.size();
+    };
+
+    while (total < messages.size()) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            break;
         }
-        bool chunkWasEmpty = false;
-        std::size_t chunk = m_ring->pushBatch(messages.subspan(total), &chunkWasEmpty);
-        if (chunkWasEmpty && chunk > 0) {
-            ShmSignaler::notifyOne(m_ring->notEmptySync());
+        if (backoff.spinOnce()) {
+            if (pushNextChunk()) {
+                break;
+            }
+            continue;
         }
-        total += chunk;
+        const auto remaining = std::chrono::duration_cast<ShmSignaler::Timeout>(deadline - now);
+        if (remaining.count() <= 0) {
+            break;
+        }
+        if (m_ring->waitForWritable(pushNextChunk, remaining)) {
+            break;
+        }
+    }
+
+    if (total > 0 && m_flowController) {
+        const bool throttled = m_flowController->update(m_ring->size());
+        notifyBackpressure(throttled);
     }
 
     if (total < messages.size()) {
@@ -245,6 +252,41 @@ std::size_t ShmOutputChannel::sendBatch(Common::Compat::span<const Common::Compa
         }
     }
     return total;
+}
+
+std::size_t ShmOutputChannel::sendBatch(Common::Compat::span<const ::Backend::MessageView> messages)
+{
+    if (!isValid() || messages.empty()) {
+        return 0;
+    }
+
+    // Fast path: SHM inline/indirect frames carry a ShmSlotLease token, which causes
+    // IOutputChannel::sendBatch() to bail out to per-item sends. Check specifically for
+    // staged file leases (which require refcount passthrough) so normal SHM traffic hits
+    // the single-CAS batched ring push path.
+    bool canBatchRaw = true;
+    for (const auto& msg : messages) {
+        if (!msg.isEnveloped() || ShmStagedStore::isStagedRef(msg)) {
+            canBatchRaw = false;
+            break;
+        }
+    }
+
+    if (canBatchRaw) {
+        Common::Memory::SmallSpanBuffer<Common::Compat::span<const std::byte>, 128> spans(messages.size());
+        for (std::size_t i = 0; i < messages.size(); ++i) {
+            spans[i] = messages[i].rawBuffer();
+        }
+        return sendBatch(spans.span(messages.size()));
+    }
+
+    std::size_t count = 0;
+    for (const auto& msg : messages) {
+        if (send(msg)) {
+            ++count;
+        }
+    }
+    return count;
 }
 
 } // namespace Proxy::Backend::Shm

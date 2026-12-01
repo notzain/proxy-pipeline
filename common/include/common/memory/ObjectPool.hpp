@@ -1,6 +1,7 @@
 #pragma once
 
-#include "common/queue/BoundedMpmcQueue.hpp"
+#include "common/queue/ConcurrentQueue.hpp"
+#include <atomic>
 #include <cstddef>
 #include <memory>
 #include <new>
@@ -115,12 +116,12 @@ private:
 /**
  * @brief Thread-safe, lock-free bounded object pool with elastic burst overflow fallback.
  *
- * Pre-allocates N unique instances of T into a BoundedMpmcQueue.
+ * Pre-allocates N unique instances of T into a `Common::Queue::ConcurrentQueue`.
  * During steady state, acquiring and releasing objects incurs zero heap allocations.
  * If all pre-allocated objects are in flight and allowOverflow is true, the pool
  * dynamically creates elastic instances to absorb bursts. When traffic subsides and
- * burst objects are returned, they are rejected by the full queue and automatically
- * deallocated back to the OS via std::unique_ptr.
+ * burst objects are returned beyond `capacity()`, they are automatically deallocated
+ * back to the OS via `std::unique_ptr`.
  *
  * @tparam T Object type managed by the pool. Must be default constructible.
  */
@@ -135,7 +136,9 @@ public:
         , m_availableObjects(m_capacity)
     {
         for (std::size_t i = 0; i < m_capacity; ++i) {
-            m_availableObjects.tryPush(std::make_unique<T>());
+            if (m_availableObjects.enqueue(std::make_unique<T>())) {
+                m_available.fetch_add(1, std::memory_order_relaxed);
+            }
         }
     }
 
@@ -157,7 +160,8 @@ public:
     [[nodiscard]] ObjectHandle<T> acquire() noexcept
     {
         std::unique_ptr<T> item;
-        if (m_availableObjects.tryPop(item)) {
+        if (m_availableObjects.try_dequeue(item)) {
+            m_available.fetch_sub(1, std::memory_order_relaxed);
             return ObjectHandle<T>(item.release(), this);
         }
 
@@ -181,28 +185,28 @@ public:
         if (!ptr) {
             return;
         }
-        std::unique_ptr<T> item(ptr);
-        if (!m_allowOverflow) {
-            // Under fixed capacity, ensure the node is pushed back
-            m_availableObjects.push(std::move(item));
-        } else {
-            m_availableObjects.tryPush(std::move(item));
-        }
+        release(std::unique_ptr<T>(ptr));
     }
 
     /**
-     * @brief Returns an object back to the pool.
+     * @brief Returns an object back to the pool (dropping overflow instances once full).
      */
     void release(std::unique_ptr<T> item) noexcept
     {
         if (!item) {
             return;
         }
-        if (!m_allowOverflow) {
-            m_availableObjects.push(std::move(item));
-        } else {
-            m_availableObjects.tryPush(std::move(item));
+        std::size_t current = m_available.load(std::memory_order_relaxed);
+        while (current < m_capacity) {
+            if (m_available.compare_exchange_weak(
+                    current, current + 1, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                if (!m_availableObjects.enqueue(std::move(item))) {
+                    m_available.fetch_sub(1, std::memory_order_relaxed);
+                }
+                return;
+            }
         }
+        // Pool is already at capacity (overflow instance): `item` is destroyed on scope exit.
     }
 
     [[nodiscard]] std::size_t capacity() const noexcept
@@ -212,13 +216,14 @@ public:
 
     [[nodiscard]] std::size_t available() const noexcept
     {
-        return m_availableObjects.size();
+        return m_available.load(std::memory_order_acquire);
     }
 
 private:
     std::size_t m_capacity;
     bool m_allowOverflow;
-    Common::Queue::BoundedMpmcQueue<std::unique_ptr<T>> m_availableObjects;
+    Common::Queue::ConcurrentQueue<std::unique_ptr<T>> m_availableObjects;
+    alignas(64) std::atomic<std::size_t> m_available { 0 };
 };
 
 template <typename T>

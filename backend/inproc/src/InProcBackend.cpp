@@ -33,7 +33,7 @@ std::shared_ptr<InProcRing> InProcBackend::getOrCreateRing(std::string_view name
     if (it != m_impl->rings.end()) {
         return it->second;
     }
-    auto ring = std::make_shared<InProcRing>();
+    auto ring = std::make_shared<InProcRing>(bufferPool());
     m_impl->rings.emplace(std::string(name), ring);
     return ring;
 }
@@ -43,7 +43,7 @@ std::unique_ptr<::Backend::IInputChannel> InProcBackend::createInputChannel(
     const ::Backend::IConfig&)
 {
     auto ring = getOrCreateRing(name);
-    return std::make_unique<InProcInputChannel>(std::string(name), std::move(ring), bufferPool());
+    return std::make_unique<InProcInputChannel>(std::string(name), std::move(ring));
 }
 
 std::unique_ptr<::Backend::IOutputChannel> InProcBackend::createOutputChannel(

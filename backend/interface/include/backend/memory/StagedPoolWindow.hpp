@@ -92,15 +92,18 @@ public:
     [[nodiscard]] std::size_t prepare(std::size_t targetCount) noexcept
     {
         const std::size_t limit = targetCount < MaxBatch ? targetCount : MaxBatch;
-        while (m_stagedCount < limit) {
-            auto claimed = m_pool->acquireBlock();
-            if (!claimed) {
-                break;
-            }
+        if (m_stagedCount >= limit) {
+            return m_stagedCount;
+        }
+        const std::size_t needed = limit - m_stagedCount;
+        std::array<Common::Memory::BufferPool::ClaimedBlock, MaxBatch> claimed { };
+        const std::size_t acquired = m_pool->acquireBlocks(
+            Common::Compat::span<Common::Memory::BufferPool::ClaimedBlock>(claimed.data(), needed));
+        for (std::size_t i = 0; i < acquired; ++i) {
             m_slots[m_stagedCount++] = StagedSlot {
-                .writable = claimed->writable,
+                .writable = claimed[i].writable,
                 .pool = m_pool.get(),
-                .blockIndex = claimed->blockIndex
+                .blockIndex = claimed[i].blockIndex
             };
         }
         return m_stagedCount;

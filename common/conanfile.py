@@ -22,7 +22,7 @@ class CommonConan(ConanFile):
         "with_liburing": True,
     }
 
-    exports_sources = "CMakeLists.txt", "src/*", "include/*"
+    exports_sources = "CMakeLists.txt", "src/*", "include/*", "third_party/*"
 
     def config_options(self):
         if self.settings.os == "Windows":
@@ -60,6 +60,12 @@ class CommonConan(ConanFile):
             self,
             "*",
             src=os.path.join(self.source_folder, "include"),
+            dst=os.path.join(self.package_folder, "include"),
+        )
+        copy(
+            self,
+            "*",
+            src=os.path.join(self.source_folder, "third_party"),
             dst=os.path.join(self.package_folder, "include"),
         )
         copy(

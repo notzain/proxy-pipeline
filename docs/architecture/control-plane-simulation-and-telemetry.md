@@ -108,7 +108,7 @@ flowchart LR
 ```
 
 ### Metrics Pipeline Highlights:
-- **Lock-Free Hot Path**: C++ handlers record counters, gauges, and timing histograms (`MetricsRegistry`) without mutexes.
+- **Zero-Lock, Zero-Alloc Hot Path**: Core pipeline metrics (`messages_ingress_total`, `bytes_ingress_total`, `messages_dropped_total`, `dlq_overflow_dropped_total`, backpressure counters, and `message_processing_duration_us`) live as direct stable members on `MetricsRegistry` with `noexcept` fast-path accessors—avoiding global mutex locks, heap `std::string` allocations, and map lookups on every batch. `Histogram::observe()` performs a single O(log N) `std::lower_bound` + 1 atomic bucket increment (computing cumulative counts on `snapshot()`), and `observeMessageLatencies()` skips `nowUtc()` reads when timestamps are absent.
 - **Decoupled Exporter Thread**: A background thread flushes batched StatsD UDP datagrams (`statsd.host:statsd.port`), having zero impact on packet processing latency.
 - **Embedded Web Dashboard**: `read_telemetry.py` serves the static HTML/CSS dashboard and exposes lightweight `/api/metrics` JSON endpoints, polled every second by `telemetry_dashboard.html`.
 

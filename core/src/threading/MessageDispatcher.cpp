@@ -30,8 +30,8 @@ namespace {
     void recordIngressMetrics(std::size_t validCount, std::size_t batchBytes)
     {
         auto& registry = Telemetry::MetricsRegistry::instance();
-        registry.counter("messages_ingress_total", "Total messages received at ingress").increment(validCount);
-        registry.counter("bytes_ingress_total", "Total bytes received at ingress").increment(batchBytes);
+        registry.messagesIngressCounter().increment(validCount);
+        registry.bytesIngressCounter().increment(batchBytes);
     }
 
 } // namespace
@@ -69,9 +69,6 @@ void dispatchFrames(
     std::size_t& invalidEnvelopeCount,
     std::mutex* handlerMutex)
 {
-    auto& droppedCounter = Telemetry::MetricsRegistry::instance().counter(
-        "messages_dropped_total", "Total malformed messages dropped");
-
     // Stack-backed up to 128 frames to avoid heap allocations on the hot path.
     // Valid views are packed contiguously so handlers receive a dense span, while
     // validIndices maps each result back to its original IngressFrame for settlement.
@@ -84,7 +81,11 @@ void dispatchFrames(
         auto optView = frames[i].resolveMessageView();
         if (!optView) {
             frames[i].reject();
-            recordMalformedEnvelope(channelName, frames[i].size(), invalidEnvelopeCount, droppedCounter);
+            recordMalformedEnvelope(
+                channelName,
+                frames[i].size(),
+                invalidEnvelopeCount,
+                Telemetry::MetricsRegistry::instance().messagesDroppedCounter());
             continue;
         }
 

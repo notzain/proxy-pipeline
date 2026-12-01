@@ -79,6 +79,16 @@ TEST_CASE("XmlVerificationHandler validates compliant XML and rejects non-compli
     CHECK_FALSE(handler.validate(Common::Memory::ByteView(invalidXml)));
     CHECK_FALSE(handler.validate(Common::Memory::ByteView(malformedXml)));
     CHECK_FALSE(handler.validate({ }));
+
+    // Verify thread-local streaming parser & schema state resets cleanly across alternating calls
+    std::string unknownElementXml = "<note><to>A</to><from>B</from><heading>C</heading><body>D</body><extra>E</extra></note>";
+    for (int i = 0; i < 8; ++i) {
+        CHECK(handler.validate(Common::Memory::ByteView(validXml)));
+        CHECK_FALSE(handler.validate(Common::Memory::ByteView(invalidXml)));
+        CHECK_FALSE(handler.validate(Common::Memory::ByteView(malformedXml)));
+        CHECK_FALSE(handler.validate(Common::Memory::ByteView(unknownElementXml)));
+        CHECK(handler.validate(Common::Memory::ByteView(validXml)));
+    }
 }
 
 TEST_CASE("XmlVerificationHandler validates using embedded in-memory schema", "[handler][xml]")

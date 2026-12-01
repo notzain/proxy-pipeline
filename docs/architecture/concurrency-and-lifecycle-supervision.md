@@ -77,10 +77,10 @@ classDiagram
 - **Advantages**: Eliminates channel cross-talk; a slow or bursty channel cannot starve other channels.
 
 ### 3. `ThreadPoolStrategy` (`execution.model = "thread_pool"`)
-- **How It Works**: An I/O poller thread drains batches of messages from input channels and dispatches them across a pre-allocated pool of worker threads via lock-free queues (`Common::Queue::SpscQueue`).
+- **How It Works**: Per-channel I/O poller threads drain batches of `IngressFrame`s from input channels and enqueue them into pre-allocated lock-free queues (`Common::Queue::BlockingConcurrentQueue<Backend::IngressFrame>`) using explicit `ProducerToken`s. A pool of worker threads drains batches with explicit `ConsumerToken`s into persistent 64-frame worker arrays.
 - **Use Cases**:
   - Heavy CPU-bound workloads, such as `XmlVerificationHandler` or cryptographic signature checking.
-- **Tuning**: Configured via `execution.threads` (defaults to hardware concurrency).
+- **Tuning**: Configured via `execution.threads` (defaults to hardware concurrency) and `strictFifo` (shared work-stealing queue vs. per-worker flow-hashed queues).
 
 ---
 
@@ -96,7 +96,7 @@ flowchart LR
 
     subgraph Runtime [Execution Strategy]
         Poller[Poller Thread]
-        Queue[SpscQueue / BoundedMpmcQueue]
+        Queue[BlockingConcurrentQueue]
         FC[FlowController<br/>High: 80%, Low: 50%]
         Worker[Worker Threads]
     end
