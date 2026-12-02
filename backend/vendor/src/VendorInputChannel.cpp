@@ -15,7 +15,7 @@ VendorInputChannel::VendorInputChannel(
     : ::Backend::IInputChannel(std::move(name))
     , m_manager(std::move(manager))
     , m_receiver(std::move(receiver))
-    , m_relayPool(capacity)
+    , m_relayPool(std::make_shared<Common::Memory::ObjectPool<VendorRelayNode>>(capacity, false))
 {
 }
 
@@ -37,7 +37,7 @@ void VendorInputChannel::setReceiver(std::shared_ptr<Sdk::VendorReceiver> receiv
 
 std::size_t VendorInputChannel::capacity() const noexcept
 {
-    return m_relayPool.capacity();
+    return m_relayPool->capacity();
 }
 
 Common::Net::BatchResult VendorInputChannel::receiveBatch(
@@ -61,13 +61,12 @@ Common::Net::BatchResult VendorInputChannel::receiveBatch(
         const int waitMs = (count == 0) ? static_cast<int>(timeout.count()) : 0;
 
         // Backpressure invariant: acquire node lease BEFORE reading from receiver.
-        auto node = m_relayPool.acquire();
+        auto node = m_relayPool->acquire();
         if (!node) {
             PROXY_LOG_WARN_EVERY(std::chrono::seconds(5), "Relay pool capacity reached on channel '{channel}'; applying ingress backpressure",
                 name());
             break;
         }
-        node->pool = &m_relayPool;
 
         if (!m_receiver->receive(&node->message, waitMs)) {
             break;
@@ -81,6 +80,7 @@ Common::Net::BatchResult VendorInputChannel::receiveBatch(
             return Common::Net::BatchResult::err({ count, Common::Net::ReceiveFailure { } });
         }
 
+        node->pool = m_relayPool;
         const auto view = node->payloadView();
         ::Backend::Lease lease(
             node.release(),

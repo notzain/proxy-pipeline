@@ -2,7 +2,9 @@
 
 #include "common/compat/Span.hpp"
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string_view>
 
 namespace Core::Config {
@@ -70,7 +72,8 @@ public:
     [[nodiscard]] bool validate(Common::Compat::span<const std::byte> xmlData) const;
 
 private:
-    xmlSchemaPtr m_schema { nullptr };
+    std::shared_ptr<struct _xmlSchema> m_schema;
+    std::uint64_t m_schemaId { 0 };
     bool m_loaded { false };
 };
 

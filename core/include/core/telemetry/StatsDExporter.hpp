@@ -4,8 +4,12 @@
 #include "core/telemetry/MetricsRegistry.hpp"
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 
 namespace Core::Telemetry {
 
@@ -65,10 +69,16 @@ private:
 
     Common::Io::UniqueFd m_socketFd;
     std::atomic<bool> m_running { false };
+    std::mutex m_stopMutex;
+    std::condition_variable m_stopCv;
     std::thread m_worker;
+
+    std::mutex m_flushMutex;
+    std::unordered_map<std::string, std::uint64_t> m_lastCounterValues;
 
     void initSocket();
     void sendRaw(std::string_view payload);
+    std::uint64_t computeCounterDelta(std::string_view metricKey, std::string_view rawValue);
 };
 
 } // namespace Core::Telemetry

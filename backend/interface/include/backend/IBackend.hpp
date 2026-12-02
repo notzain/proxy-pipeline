@@ -26,8 +26,8 @@ public:
 
     IBackend(const IBackend&) = delete;
     IBackend& operator=(const IBackend&) = delete;
-    IBackend(IBackend&&) noexcept;
-    IBackend& operator=(IBackend&&) noexcept;
+    IBackend(IBackend&&) = delete;
+    IBackend& operator=(IBackend&&) = delete;
 
     /**
      * @brief Configures the backend instance using an abstract IConfig store.

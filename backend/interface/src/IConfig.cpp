@@ -8,11 +8,6 @@ std::optional<std::string> parseString(std::string_view str)
     return std::string(str);
 }
 
-std::optional<std::string_view> parseStringView(std::string_view str)
-{
-    return str;
-}
-
 std::optional<bool> parseBool(std::string_view str)
 {
     if (str == "true" || str == "1" || str == "yes" || str == "on" || str == "TRUE") {
@@ -30,7 +25,7 @@ namespace {
     {
         IntT val { };
         auto [ptr, ec] = std::from_chars(str.data(), str.data() + str.size(), val);
-        if (ec == std::errc()) {
+        if (ec == std::errc() && ptr == str.data() + str.size()) {
             return val;
         }
         return std::nullopt;
@@ -80,7 +75,13 @@ std::optional<uint64_t> parseUint64(std::string_view str)
 std::optional<float> parseFloat(std::string_view str)
 {
     try {
-        return std::stof(std::string(str));
+        std::string s(str);
+        std::size_t pos = 0;
+        float val = std::stof(s, &pos);
+        if (pos != s.size()) {
+            return std::nullopt;
+        }
+        return val;
     } catch (...) {
         return std::nullopt;
     }
@@ -89,7 +90,13 @@ std::optional<float> parseFloat(std::string_view str)
 std::optional<double> parseDouble(std::string_view str)
 {
     try {
-        return std::stod(std::string(str));
+        std::string s(str);
+        std::size_t pos = 0;
+        double val = std::stod(s, &pos);
+        if (pos != s.size()) {
+            return std::nullopt;
+        }
+        return val;
     } catch (...) {
         return std::nullopt;
     }

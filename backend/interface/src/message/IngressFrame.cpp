@@ -113,6 +113,7 @@ void IngressFrame::settle(Settlement outcome) const noexcept
     }
     if (auto leased = m_backing.get<LeasedFrameBacking>()) {
         leased->get().lease.settle(outcome);
+        m_backing = std::monostate { };
         return;
     }
     if (auto mapped = m_backing.get<MappedFileFrameBacking>()) {

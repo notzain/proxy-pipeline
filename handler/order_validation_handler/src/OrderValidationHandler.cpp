@@ -215,7 +215,11 @@ void OrderValidationHandler::onBatchReceived(
 #if defined(PROXY_HAS_PUGIXML) && PROXY_HAS_PUGIXML
 void OrderValidationHandler::onMessageReceivedFast(std::string_view channelName, Common::Compat::span<std::byte> buffer)
 {
-    auto order = parseOrderDirect(buffer);
+    // Parse on a scratch copy because pugixml::load_buffer_inplace mutates delimiters with NUL bytes.
+    Common::Memory::SmallSpanBuffer<std::byte, 4096> parseScratch(buffer.size());
+    std::copy(buffer.begin(), buffer.end(), parseScratch.begin());
+
+    auto order = parseOrderDirect(parseScratch.span());
     if (!order.has_value()) {
         PROXY_LOG_WARN("Message from '{}' ({} bytes) failed XML deserialization to OrderView. Discarding.",
             channelName, buffer.size());

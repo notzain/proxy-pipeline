@@ -132,8 +132,8 @@ public:
 
     [[nodiscard]] T&& unwrap() &&
     {
-        if (m_storage.template is<OkType>()) {
-            return std::move(std::move(m_storage).template get<OkType>()->value);
+        if (auto opt = m_storage.template get<OkType>()) {
+            return std::move(opt->get().value);
         }
         throw std::logic_error("Attempted to unwrap an Err Result");
     }
@@ -156,8 +156,8 @@ public:
 
     [[nodiscard]] E&& unwrapErr() &&
     {
-        if (m_storage.template is<ErrType>()) {
-            return std::move(std::move(m_storage).template get<ErrType>()->error);
+        if (auto opt = m_storage.template get<ErrType>()) {
+            return std::move(opt->get().error);
         }
         throw std::logic_error("Attempted to unwrapErr an Ok Result");
     }

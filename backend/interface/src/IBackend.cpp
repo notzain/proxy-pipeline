@@ -10,8 +10,6 @@ IBackend::IBackend()
 }
 
 IBackend::~IBackend() = default;
-IBackend::IBackend(IBackend&&) noexcept = default;
-IBackend& IBackend::operator=(IBackend&&) noexcept = default;
 
 ChannelRegistry& IBackend::channels() noexcept
 {

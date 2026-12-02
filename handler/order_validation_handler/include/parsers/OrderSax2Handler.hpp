@@ -97,7 +97,7 @@ public:
             m_currentField = TargetField::None;
         } else if (m_currentField == TargetField::Quantity && xercesc::XMLString::equals(name, tagQuantity)) {
             auto [ptr, ec] = std::from_chars(m_currentBuffer.data(), m_currentBuffer.data() + m_currentBuffer.size(), m_quantity);
-            if (ec == std::errc()) {
+            if (ec == std::errc() && ptr == m_currentBuffer.data() + m_currentBuffer.size()) {
                 m_hasQuantity = true;
             }
             m_currentField = TargetField::None;

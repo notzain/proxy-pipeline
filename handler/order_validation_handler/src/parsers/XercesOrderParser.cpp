@@ -121,7 +121,7 @@ namespace {
                 if (text.ptr) {
                     const std::string_view val(text.ptr);
                     auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), quantity);
-                    if (ec == std::errc()) {
+                    if (ec == std::errc() && ptr == val.data() + val.size()) {
                         hasQuantity = true;
                     }
                 }

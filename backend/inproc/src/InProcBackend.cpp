@@ -19,9 +19,6 @@ InProcBackend::InProcBackend()
 
 InProcBackend::~InProcBackend() = default;
 
-InProcBackend::InProcBackend(InProcBackend&&) noexcept = default;
-InProcBackend& InProcBackend::operator=(InProcBackend&&) noexcept = default;
-
 void InProcBackend::configure(const ::Backend::IConfig&)
 {
 }
@@ -65,9 +62,13 @@ void InProcBackend::clear()
     m_impl->rings.clear();
 }
 
-std::unique_ptr<::Backend::IBackend> createBackend()
+} // namespace Proxy::Backend::InProc
+
+namespace Backend {
+
+[[gnu::weak]] std::unique_ptr<IBackend> createBackend()
 {
-    return std::make_unique<InProcBackend>();
+    return std::make_unique<Proxy::Backend::InProc::InProcBackend>();
 }
 
-} // namespace Proxy::Backend::InProc
+} // namespace Backend
