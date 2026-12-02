@@ -23,7 +23,7 @@ UdpEgressHandler::~UdpEgressHandler() = default;
 
 bool UdpEgressHandler::onConfigure(const Core::Config::Configuration& config)
 {
-    if (!m_config.load(config)) {
+    if (!config.loadInto(m_config, "egress")) {
         PROXY_LOG_ERROR("Configuration loading failed due to invalid parameter types");
         return false;
     }

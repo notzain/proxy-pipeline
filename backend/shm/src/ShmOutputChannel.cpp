@@ -198,35 +198,33 @@ std::size_t ShmOutputChannel::sendBatch(Common::Compat::span<const Common::Compa
     }
 
     std::size_t total = m_ring->pushBatch(messages);
-    if (total == messages.size()) {
-        return total;
-    }
+    if (total < messages.size()) {
+        const auto deadline = std::chrono::steady_clock::now() + BackpressureTimeout;
+        Common::Compat::SpinBackoff backoff(64, 192);
 
-    const auto deadline = std::chrono::steady_clock::now() + BackpressureTimeout;
-    Common::Compat::SpinBackoff backoff(64, 192);
+        auto pushNextChunk = [&]() -> bool {
+            total += m_ring->pushBatch(messages.subspan(total));
+            return total == messages.size();
+        };
 
-    auto pushNextChunk = [&]() -> bool {
-        total += m_ring->pushBatch(messages.subspan(total));
-        return total == messages.size();
-    };
-
-    while (total < messages.size()) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline) {
-            break;
-        }
-        if (backoff.spinOnce()) {
-            if (pushNextChunk()) {
+        while (total < messages.size()) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
                 break;
             }
-            continue;
-        }
-        const auto remaining = std::chrono::duration_cast<ShmSignaler::Timeout>(deadline - now);
-        if (remaining.count() <= 0) {
-            break;
-        }
-        if (m_ring->waitForWritable(pushNextChunk, remaining)) {
-            break;
+            if (backoff.spinOnce()) {
+                if (pushNextChunk()) {
+                    break;
+                }
+                continue;
+            }
+            const auto remaining = std::chrono::duration_cast<ShmSignaler::Timeout>(deadline - now);
+            if (remaining.count() <= 0) {
+                break;
+            }
+            if (m_ring->waitForWritable(pushNextChunk, remaining)) {
+                break;
+            }
         }
     }
 

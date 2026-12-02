@@ -1,6 +1,7 @@
 #include "RouteHandler.hpp"
 #include "RouteConfig.hpp"
 #include "backend/IBackend.hpp"
+#include "common/memory/SmallSpanBuffer.hpp"
 #include "core/config/Configuration.hpp"
 #include "log/Log.hpp"
 #include <unordered_map>
@@ -27,10 +28,10 @@ bool RouteHandler::onConfigure(const Core::Config::Configuration& config)
     backend().channels().bindInput(inputChannelName, config);
 
     // Register default output if configured
-    if (!cfg.defaultOutputChannel->empty()) {
+    if (!cfg.defaultOutputChannel.empty()) {
         try {
-            m_defaultOutputChannel = backend().channels().bindOutput(cfg.defaultOutputChannel.value(), config);
-            backend().channels().connect(inputChannelName, cfg.defaultOutputChannel.value());
+            m_defaultOutputChannel = backend().channels().bindOutput(cfg.defaultOutputChannel, config);
+            backend().channels().connect(inputChannelName, cfg.defaultOutputChannel);
         } catch (const std::exception& e) {
             PROXY_LOG_WARN("Failed to create default output channel '{}': {}", cfg.defaultOutputChannel, e.what());
         }
@@ -130,10 +131,12 @@ void RouteHandler::onBatchReceived(
         return;
     }
 
-    std::unordered_map<Common::Memory::ObserverPtr<::Backend::IOutputChannel>, std::vector<std::size_t>> channelMessageIndices;
     const auto count = std::min(messages.size(), outResults.size());
+    Common::Memory::SmallSpanBuffer<Common::Memory::ObserverPtr<::Backend::IOutputChannel>, 128> assignedTargets(count);
+    Common::Memory::SmallSpanBuffer<std::size_t, 128> selectedIndices(count);
 
     for (std::size_t i = 0; i < count; ++i) {
+        assignedTargets[i] = nullptr;
         const auto& msg = messages[i];
         bool handled = false;
 
@@ -153,7 +156,7 @@ void RouteHandler::onBatchReceived(
 
             auto target = rule.targetChannel();
             if (target) {
-                channelMessageIndices[target].push_back(i);
+                assignedTargets[i] = target;
                 handled = true;
                 break;
             }
@@ -164,7 +167,7 @@ void RouteHandler::onBatchReceived(
         }
 
         if (m_defaultOutputChannel) {
-            channelMessageIndices[m_defaultOutputChannel].push_back(i);
+            assignedTargets[i] = m_defaultOutputChannel;
         } else {
             PROXY_LOG_DEBUG("Message from '{}' matched no rule and no default channel configured. Discarding.", channelName);
             outResults[i] = Backend::Dropped {
@@ -174,10 +177,20 @@ void RouteHandler::onBatchReceived(
         }
     }
 
-    for (auto& [chan, selectedIndices] : channelMessageIndices) {
-        if (chan && !selectedIndices.empty()) {
-            forwardSelectedBatchTo(*chan, messages, selectedIndices, outResults);
+    // Group and forward per unique output channel using stack-allocated index buffers (zero heap allocations).
+    for (std::size_t i = 0; i < count; ++i) {
+        auto chan = assignedTargets[i];
+        if (!chan) {
+            continue;
         }
+        std::size_t selectedCount = 0;
+        for (std::size_t j = i; j < count; ++j) {
+            if (assignedTargets[j] == chan) {
+                selectedIndices[selectedCount++] = j;
+                assignedTargets[j] = nullptr;
+            }
+        }
+        forwardSelectedBatchTo(*chan, messages, selectedIndices.span(selectedCount), outResults);
     }
 }
 

@@ -312,19 +312,15 @@ namespace {
 void ThreadPoolStrategy::prepareWorkerQueues(std::size_t explicitProducers)
 {
     m_workerQueues.clear();
-    m_workerFlowControllers.clear();
     m_workerQueues.reserve(m_numWorkerThreads);
-    m_workerFlowControllers.reserve(m_numWorkerThreads);
     for (std::size_t i = 0; i < m_numWorkerThreads; ++i) {
         m_workerQueues.emplace_back(std::make_unique<FrameQueue>(WorkerQueueCapacity, explicitProducers, 0));
-        m_workerFlowControllers.emplace_back(std::make_unique<Common::Net::FlowController>(WorkerQueueCapacity));
     }
 }
 
 void ThreadPoolStrategy::prepareSharedQueue(std::size_t explicitProducers)
 {
     m_sharedQueue = std::make_unique<FrameQueue>(SharedQueueCapacity, explicitProducers, 0);
-    m_sharedFlowController = std::make_unique<Common::Net::FlowController>(SharedQueueCapacity);
 }
 
 ThreadPoolStrategy::ThreadPoolStrategy(
@@ -392,6 +388,7 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
     }
 
     // 2. Launch channel poller threads with explicit per-queue ProducerTokens
+    m_activeChannels.store(channelCount, std::memory_order_release);
     const bool enforceFifo = m_strictFifo;
     std::size_t channelIdx = 0;
     handler.forEachInputChannel([this, channelTimeout, enforceFifo, &channelIdx, enqueueBlockingFallbackCounter, ingressPauseCounter, ingressResumeCounter](::Backend::IInputChannel& channel) {
@@ -413,22 +410,32 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
 
             std::optional<Common::Queue::ProducerToken> sharedProducerToken;
             std::vector<Common::Queue::ProducerToken> workerProducerTokens;
+            std::vector<std::unique_ptr<Common::Net::FlowController>> localWorkerFlowControllers;
+            std::unique_ptr<Common::Net::FlowController> localSharedFlowController;
             if (enforceFifo) {
                 workerProducerTokens.reserve(m_workerQueues.size());
+                localWorkerFlowControllers.reserve(m_workerQueues.size());
                 for (const auto& wq : m_workerQueues) {
                     workerProducerTokens.emplace_back(*wq);
+                    localWorkerFlowControllers.emplace_back(std::make_unique<Common::Net::FlowController>(WorkerQueueCapacity));
                 }
             } else {
                 sharedProducerToken.emplace(*m_sharedQueue);
+                localSharedFlowController = std::make_unique<Common::Net::FlowController>(SharedQueueCapacity);
             }
 
             while (!stopToken.stop_requested() && m_running.load(std::memory_order_acquire)) {
                 const bool ok = enforceFifo
-                    ? pollStrictFifo(ctx, m_workerQueues, workerProducerTokens, m_workerFlowControllers)
-                    : pollUnconstrained(ctx, *m_sharedQueue, *sharedProducerToken, m_sharedFlowController.get());
+                    ? pollStrictFifo(ctx, m_workerQueues, workerProducerTokens, localWorkerFlowControllers)
+                    : pollUnconstrained(ctx, *m_sharedQueue, *sharedProducerToken, localSharedFlowController.get());
                 if (!ok) {
                     break;
                 }
+            }
+
+            if (m_activeChannels.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                m_running.store(false, std::memory_order_release);
+                m_stepThread.request_stop();
             }
         });
     });

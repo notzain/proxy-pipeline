@@ -59,20 +59,19 @@ void PosixSignalManager::acquire(const void* owner)
 
 void PosixSignalManager::release(const void* owner) noexcept
 {
-    std::lock_guard lock(g_signalOwnershipMutex);
-    if (g_activeOwner != owner) {
-        return;
-    }
+    try {
+        std::lock_guard lock(g_signalOwnershipMutex);
+        if (g_activeOwner != owner) {
+            return;
+        }
 
-    if (sigaction(SIGINT, &g_previousSigintAction, nullptr) != 0) {
-        PROXY_LOG_ERROR("Failed to restore previous SIGINT handler: {errorMessage}", std::strerror(errno));
-    }
-    if (sigaction(SIGTERM, &g_previousSigtermAction, nullptr) != 0) {
-        PROXY_LOG_ERROR("Failed to restore previous SIGTERM handler: {errorMessage}", std::strerror(errno));
-    }
+        (void)sigaction(SIGINT, &g_previousSigintAction, nullptr);
+        (void)sigaction(SIGTERM, &g_previousSigtermAction, nullptr);
 
-    g_activeOwner = nullptr;
-    g_shutdownRequested.store(false, std::memory_order_relaxed);
+        g_activeOwner = nullptr;
+        g_shutdownRequested.store(false, std::memory_order_relaxed);
+    } catch (...) {
+    }
 }
 
 bool PosixSignalManager::isShutdownRequested() noexcept

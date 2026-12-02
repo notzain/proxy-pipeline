@@ -1,6 +1,7 @@
 #pragma once
 
 #include "log/Structured.hpp"
+#include <cmath>
 #include <fmt/format.h>
 #include <string>
 #include <string_view>
@@ -66,6 +67,52 @@ void writeJsonStruct(OutputIt& out, const StructT& val, const FieldsTuple& field
     *out++ = '}';
 }
 
+template <typename OutputIt>
+inline void writeEscapedJsonString(OutputIt& out, std::string_view sv)
+{
+    *out++ = '"';
+    for (unsigned char c : sv) {
+        switch (c) {
+        case '"':
+            *out++ = '\\';
+            *out++ = '"';
+            break;
+        case '\\':
+            *out++ = '\\';
+            *out++ = '\\';
+            break;
+        case '\b':
+            *out++ = '\\';
+            *out++ = 'b';
+            break;
+        case '\f':
+            *out++ = '\\';
+            *out++ = 'f';
+            break;
+        case '\n':
+            *out++ = '\\';
+            *out++ = 'n';
+            break;
+        case '\r':
+            *out++ = '\\';
+            *out++ = 'r';
+            break;
+        case '\t':
+            *out++ = '\\';
+            *out++ = 't';
+            break;
+        default:
+            if (c < 0x20) {
+                out = fmt::format_to(out, "\\u{:04x}", static_cast<unsigned int>(c));
+            } else {
+                *out++ = static_cast<char>(c);
+            }
+            break;
+        }
+    }
+    *out++ = '"';
+}
+
 template <typename OutputIt, typename T>
 void writeJsonValue(OutputIt& out, const T& val)
 {
@@ -77,38 +124,28 @@ void writeJsonValue(OutputIt& out, const T& val)
         } else {
             out = fmt::format_to(out, "false");
         }
-    } else if constexpr (std::is_integral_v<CleanT> || std::is_floating_point_v<CleanT>) {
-        out = fmt::format_to(out, "{}", val);
-    } else if constexpr (std::is_same_v<CleanT, std::string> || std::is_same_v<CleanT, std::string_view> || std::is_same_v<CleanT, const char*>) {
-        std::string_view sv(val);
-        *out++ = '"';
-        for (char c : sv) {
-            if (c == '"') {
-                *out++ = '\\';
-                *out++ = '"';
-            } else if (c == '\\') {
-                *out++ = '\\';
-                *out++ = '\\';
-            } else if (c == '\n') {
-                *out++ = '\\';
-                *out++ = 'n';
-            } else if (c == '\r') {
-                *out++ = '\\';
-                *out++ = 'r';
-            } else if (c == '\t') {
-                *out++ = '\\';
-                *out++ = 't';
-            } else {
-                *out++ = c;
-            }
+    } else if constexpr (std::is_floating_point_v<CleanT>) {
+        if (std::isfinite(val)) {
+            out = fmt::format_to(out, "{}", val);
+        } else {
+            out = fmt::format_to(out, "null");
         }
-        *out++ = '"';
+    } else if constexpr (std::is_integral_v<CleanT>) {
+        out = fmt::format_to(out, "{}", val);
+    } else if constexpr (std::is_same_v<CleanT, const char*>) {
+        if (val == nullptr) {
+            out = fmt::format_to(out, "null");
+        } else {
+            writeEscapedJsonString(out, std::string_view(val));
+        }
+    } else if constexpr (std::is_same_v<CleanT, std::string> || std::is_same_v<CleanT, std::string_view>) {
+        writeEscapedJsonString(out, std::string_view(val));
     } else if constexpr (HasCustomFields<CleanT>::value) {
         writeJsonStruct(out, val, CleanT::fields());
     } else if constexpr (HasFieldTraits<CleanT>::value) {
         writeJsonStruct(out, val, ::Proxy::Log::FieldTraits<CleanT>::fields());
     } else {
-        out = fmt::format_to(out, "\"{}\"", val);
+        writeEscapedJsonString(out, fmt::format("{}", val));
     }
 }
 

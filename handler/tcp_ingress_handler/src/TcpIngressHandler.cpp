@@ -19,7 +19,7 @@ namespace Proxy::Handler {
 bool TcpIngressHandler::onConfigure(const Core::Config::Configuration& config)
 {
     TcpIngressConfig cfg;
-    if (!cfg.load(config)) {
+    if (!config.loadInto(cfg, "ingress")) {
         PROXY_LOG_ERROR("TcpIngressHandler: Configuration loading failed due to invalid parameter types");
         return false;
     }
@@ -29,19 +29,19 @@ bool TcpIngressHandler::onConfigure(const Core::Config::Configuration& config)
 
     // 2. Input channel encapsulates external TCP network socket listening
     std::unique_ptr<Core::Net::Framing::IFramingParser> parser;
-    if (cfg.framing.value() == TcpIngressFramingMode::LengthPrefixed) {
+    if (cfg.framing == TcpIngressFramingMode::LengthPrefixed) {
         parser = std::make_unique<Core::Net::Framing::LengthFramingParser>(Core::Net::Framing::LengthFramingConfig {
-            .lengthBytes = static_cast<std::size_t>(cfg.lengthBytes.value()),
-            .endianness = cfg.lengthEndian.value(),
-            .lengthIncludesPrefix = cfg.lengthIncludesPrefix.value(),
-            .maxFrameSize = static_cast<std::size_t>(std::max(1024, cfg.maxFrameSize.value())) });
-    } else if (cfg.framing.value() == TcpIngressFramingMode::Delimiter) {
+            .lengthBytes = static_cast<std::size_t>(cfg.lengthBytes),
+            .endianness = cfg.lengthEndian,
+            .lengthIncludesPrefix = cfg.lengthIncludesPrefix,
+            .maxFrameSize = static_cast<std::size_t>(std::max(1024, cfg.maxFrameSize)) });
+    } else if (cfg.framing == TcpIngressFramingMode::Delimiter) {
         parser = std::make_unique<Core::Net::Framing::DelimiterFramingParser>(Core::Net::Framing::DelimiterFramingConfig {
-            .delimiter = cfg.delimiter.value(),
-            .stripDelimiter = cfg.stripDelimiter.value() });
-    } else if (cfg.framing.value() == TcpIngressFramingMode::Raw) {
+            .delimiter = cfg.delimiter,
+            .stripDelimiter = cfg.stripDelimiter });
+    } else if (cfg.framing == TcpIngressFramingMode::Raw) {
         parser = std::make_unique<Core::Net::Framing::RawChunkFramingParser>();
-    } else if (cfg.framing.value() == TcpIngressFramingMode::Envelope) {
+    } else if (cfg.framing == TcpIngressFramingMode::Envelope) {
         parser = std::make_unique<Core::Net::Framing::EnvelopeFramingParser>();
     } else {
         // Default to auto-sniffing
@@ -49,17 +49,17 @@ bool TcpIngressHandler::onConfigure(const Core::Config::Configuration& config)
     }
 
     PROXY_LOG_INFO("Binding TCP network ingress on {}:{} [framing: '{}'] (egress channel: '{}')...",
-        cfg.host.value(), cfg.port.value(), cfg.framing, outputChannelName);
+        cfg.host, cfg.port, cfg.framing, outputChannelName);
 
     auto tcpChannel = std::make_unique<Core::Net::TcpInputChannel>(
         "tcp_network_ingress",
-        cfg.host.value(),
-        static_cast<std::uint16_t>(cfg.port.value()),
+        cfg.host,
+        static_cast<std::uint16_t>(cfg.port),
         std::move(parser),
-        static_cast<std::size_t>(cfg.bufferSize.value()));
+        static_cast<std::size_t>(cfg.bufferSize));
 
     if (!tcpChannel->isListening()) {
-        PROXY_LOG_ERROR("Failed to bind TCP network ingress on port {}", cfg.port.value());
+        PROXY_LOG_ERROR("Failed to bind TCP network ingress on port {}", cfg.port);
         return false;
     }
 

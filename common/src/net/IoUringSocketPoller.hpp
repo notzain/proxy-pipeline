@@ -14,6 +14,11 @@ public:
     IoUringSocketPoller();
     ~IoUringSocketPoller() override;
 
+    IoUringSocketPoller(const IoUringSocketPoller&) = delete;
+    IoUringSocketPoller& operator=(const IoUringSocketPoller&) = delete;
+    IoUringSocketPoller(IoUringSocketPoller&&) = delete;
+    IoUringSocketPoller& operator=(IoUringSocketPoller&&) = delete;
+
     BytesResult receive(
         int socketFd,
         Common::Compat::span<std::byte> destination,

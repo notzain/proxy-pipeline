@@ -56,15 +56,17 @@ namespace {
 } // namespace
 
 Configuration::Configuration()
-    : m_root(std::make_shared<Core::Serialization::Ir::Value>(Core::Serialization::Ir::ObjectType {}))
+    : m_root(std::make_shared<Core::Serialization::Ir::Value>(Core::Serialization::Ir::ObjectType { }))
     , m_node(m_root.get())
 {
 }
 
 Configuration::Configuration(std::shared_ptr<const Core::Serialization::Ir::Value> root,
-    const Core::Serialization::Ir::Value* node)
+    const Core::Serialization::Ir::Value* node,
+    std::string nodePath)
     : m_root(std::move(root))
     , m_node(node)
+    , m_nodePath(std::move(nodePath))
 {
 }
 
@@ -129,6 +131,24 @@ std::optional<std::string> Configuration::getString(std::string_view key) const
     return std::nullopt;
 }
 
+namespace {
+    std::string joinConfigPath(std::string_view base, std::string_view segment)
+    {
+        if (base.empty()) {
+            return std::string(segment);
+        }
+        if (segment.empty()) {
+            return std::string(base);
+        }
+        std::string joined;
+        joined.reserve(base.size() + 1 + segment.size());
+        joined.append(base);
+        joined.push_back('.');
+        joined.append(segment);
+        return joined;
+    }
+} // namespace
+
 std::optional<Configuration> Configuration::get(std::string_view path) const
 {
     if (!m_node) {
@@ -138,7 +158,7 @@ std::optional<Configuration> Configuration::get(std::string_view path) const
     if (!target) {
         return std::nullopt;
     }
-    return Configuration(m_root, target);
+    return Configuration(m_root, target, joinConfigPath(m_nodePath, path));
 }
 
 std::vector<Configuration> Configuration::children(std::string_view path) const
@@ -153,30 +173,41 @@ std::vector<Configuration> Configuration::children(std::string_view path) const
         return result;
     }
 
+    const std::string basePath = joinConfigPath(m_nodePath, path);
     if (const auto* arr = target->asArray()) {
         result.reserve(arr->size());
-        for (const auto& elem : *arr) {
-            result.emplace_back(Configuration(m_root, &elem));
+        for (std::size_t i = 0; i < arr->size(); ++i) {
+            result.emplace_back(Configuration(m_root, &(*arr)[i], joinConfigPath(basePath, std::to_string(i))));
         }
     } else if (const auto* obj = target->asObject()) {
         result.reserve(obj->size());
         for (const auto& [k, v] : *obj) {
-            result.emplace_back(Configuration(m_root, &v));
+            result.emplace_back(Configuration(m_root, &v, joinConfigPath(basePath, k)));
         }
     }
 
     return result;
 }
 
-void Configuration::set(std::string key, std::string value)
+void Configuration::setValue(std::string_view key, Core::Serialization::Ir::Value value)
 {
-    auto mutableRoot = std::make_shared<Core::Serialization::Ir::Value>(m_root ? *m_root : Core::Serialization::Ir::Value(Core::Serialization::Ir::ObjectType {}));
+    auto mutableRoot = std::make_shared<Core::Serialization::Ir::Value>(
+        m_root ? *m_root : Core::Serialization::Ir::Value(Core::Serialization::Ir::ObjectType { }));
     if (!mutableRoot->isObject()) {
-        *mutableRoot = Core::Serialization::Ir::ObjectType {};
+        *mutableRoot = Core::Serialization::Ir::ObjectType { };
+    }
+
+    std::string fullPath;
+    if (m_nodePath.empty()) {
+        fullPath = std::string(key);
+    } else if (key.empty()) {
+        fullPath = m_nodePath;
+    } else {
+        fullPath = m_nodePath + "." + std::string(key);
     }
 
     auto* current = mutableRoot.get();
-    std::string_view path(key);
+    std::string_view path(fullPath);
     size_t start = 0;
 
     while (start < path.size()) {
@@ -192,7 +223,7 @@ void Configuration::set(std::string key, std::string value)
         }
 
         if (start >= path.size()) {
-            current->setField(std::string(segment), Core::Serialization::Ir::Value(std::move(value)));
+            current->setField(std::string(segment), std::move(value));
             break;
         }
 
@@ -201,56 +232,26 @@ void Configuration::set(std::string key, std::string value)
             current->setField(std::string(segment), Core::Serialization::Ir::ObjectType { });
             next = current->findField(segment);
         }
-        current = const_cast<Core::Serialization::Ir::Value*>(next);
+        current = next;
     }
 
     m_root = std::move(mutableRoot);
-    m_node = m_root.get();
+    m_node = m_nodePath.empty() ? m_root.get() : traversePath(m_root.get(), m_nodePath);
+}
+
+void Configuration::set(std::string key, std::string value)
+{
+    setValue(key, Core::Serialization::Ir::Value(std::move(value)));
 }
 
 void Configuration::set(std::string key, std::vector<std::string> values)
 {
-    auto mutableRoot = std::make_shared<Core::Serialization::Ir::Value>(m_root ? *m_root : Core::Serialization::Ir::Value(Core::Serialization::Ir::ObjectType {}));
-    if (!mutableRoot->isObject()) {
-        *mutableRoot = Core::Serialization::Ir::ObjectType {};
+    Core::Serialization::Ir::ArrayType arr;
+    arr.reserve(values.size());
+    for (auto&& val : values) {
+        arr.emplace_back(std::move(val));
     }
-
-    auto* current = mutableRoot.get();
-    std::string_view path(key);
-    size_t start = 0;
-
-    while (start < path.size()) {
-        auto dotPos = path.find('.', start);
-        auto segment = (dotPos == std::string_view::npos)
-            ? path.substr(start)
-            : path.substr(start, dotPos - start);
-
-        start = (dotPos == std::string_view::npos) ? path.size() : dotPos + 1;
-
-        if (segment.empty()) {
-            continue;
-        }
-
-        if (start >= path.size()) {
-            Core::Serialization::Ir::ArrayType arr;
-            arr.reserve(values.size());
-            for (auto&& val : values) {
-                arr.emplace_back(std::move(val));
-            }
-            current->setField(std::string(segment), Core::Serialization::Ir::Value(std::move(arr)));
-            break;
-        }
-
-        auto* next = current->findField(segment);
-        if (!next || !next->isObject()) {
-            current->setField(std::string(segment), Core::Serialization::Ir::ObjectType { });
-            next = current->findField(segment);
-        }
-        current = const_cast<Core::Serialization::Ir::Value*>(next);
-    }
-
-    m_root = std::move(mutableRoot);
-    m_node = m_root.get();
+    setValue(key, Core::Serialization::Ir::Value(std::move(arr)));
 }
 
 } // namespace Core::Config

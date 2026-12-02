@@ -12,7 +12,7 @@ namespace Proxy::Handler {
 Backend::MessageResult MergeHandler::onMessageReceived(std::string_view channelName, const Backend::MessageView& message)
 {
     auto& outChan = outputChannel();
-    PROXY_LOG_INFO("Input channel '{}' received message ({} bytes payload), redirecting to '{}'...",
+    PROXY_LOG_DEBUG("Input channel '{}' received message ({} bytes payload), redirecting to '{}'...",
         channelName, message.payload().size(), outChan.name());
 
     return forwardTo(outChan, message);

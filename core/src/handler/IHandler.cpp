@@ -78,46 +78,13 @@ namespace {
         Common::Compat::span<const ::Backend::MessageResult> results)
     {
         const auto settleCount = std::min(validIndices.size(), results.size());
-        constexpr std::size_t ReleaseBatchCap = 64;
-        std::array<std::uint32_t, ReleaseBatchCap> pooledIndices { };
-        std::size_t pooledCount = 0;
-        Common::Memory::BufferPool* activePool = nullptr;
-
-        auto flushPooled = [&]() noexcept {
-            if (pooledCount > 0 && activePool != nullptr) {
-                activePool->releaseBatch(
-                    Common::Compat::span<const std::uint32_t>(pooledIndices.data(), pooledCount));
-                pooledCount = 0;
-                activePool = nullptr;
-            }
-        };
-
+        Common::Memory::SmallSpanBuffer<::Backend::Settlement, 128> outcomes(settleCount);
         for (std::size_t k = 0; k < settleCount; ++k) {
-            const auto idx = validIndices[k];
-            if (idx >= frames.size()) {
-                continue;
-            }
-            auto& backing = frames[idx].backing();
-            if (auto pooledRef = backing.get<::Backend::PooledFrameBacking>()) {
-                auto& pooled = pooledRef->get();
-                if (pooled.pool != nullptr) {
-                    if (activePool != nullptr && (activePool != pooled.pool || pooledCount == ReleaseBatchCap)) {
-                        flushPooled();
-                    }
-                    activePool = pooled.pool;
-                    pooledIndices[pooledCount++] = pooled.blockIndex;
-                    pooled.pool = nullptr;
-                    pooled.payload = { };
-                }
-                continue;
-            }
-
-            const auto outcome = results[k].is<::Backend::Dropped>()
+            outcomes[k] = results[k].is<::Backend::Dropped>()
                 ? ::Backend::Settlement::Reject
                 : ::Backend::Settlement::Ack;
-            frames[idx].settle(outcome);
         }
-        flushPooled();
+        ::Backend::IngressFrame::settleBatch(frames, validIndices.first(settleCount), outcomes.span(settleCount));
     }
 
     ::Backend::MessageResult makeForwardResult(std::string_view outName, bool succeeded)

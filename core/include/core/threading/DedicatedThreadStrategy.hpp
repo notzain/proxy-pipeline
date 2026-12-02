@@ -30,6 +30,7 @@ private:
     const bool m_serializeHandlerAccess;
     std::mutex m_handlerMutex;
     std::atomic<bool> m_running { false };
+    std::atomic<std::size_t> m_activeChannels { 0 };
     std::vector<Common::Compat::jthread> m_workerThreads;
 };
 

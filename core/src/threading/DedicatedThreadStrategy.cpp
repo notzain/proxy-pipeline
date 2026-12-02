@@ -27,6 +27,7 @@ void DedicatedThreadStrategy::start(Handler::IHandler& handler)
     constexpr Handler::IHandler::Timeout channelTimeout { 50 };
 
     const auto channelCount = handler.inputChannelCount();
+    m_activeChannels.store(channelCount, std::memory_order_release);
     PROXY_LOG_INFO("Starting dedicated thread strategy", channelCount);
 
     handler.forEachInputChannel([this, &handler, channelTimeout](::Backend::IInputChannel& channel) {
@@ -50,6 +51,10 @@ void DedicatedThreadStrategy::start(Handler::IHandler& handler)
                 if (!outcome.keepRunning) {
                     break;
                 }
+            }
+
+            if (m_activeChannels.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                m_running.store(false, std::memory_order_release);
             }
 
             PROXY_LOG_DEBUG("Poller thread exited for channel '{channel}'", channelName);

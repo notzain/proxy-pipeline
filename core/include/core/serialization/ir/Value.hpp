@@ -2,6 +2,7 @@
 
 #include "common/types/Variant.hpp"
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -14,7 +15,7 @@ class Value;
 
 using NullType = std::monostate;
 using ArrayType = std::vector<Value>;
-using ObjectType = std::map<std::string, Value>;
+using ObjectType = std::map<std::string, Value, std::less<>>;
 
 /**
  * @brief Intermediate Representation (IR) value node representing dynamically-typed data.
@@ -98,7 +99,7 @@ public:
     }
 
     Value(const char* v)
-        : m_data(v ? std::string_view(v) : std::string_view(""))
+        : m_data(v ? std::string(v) : std::string())
     {
     }
 
@@ -214,7 +215,17 @@ public:
     [[nodiscard]] const Value* findField(std::string_view key) const
     {
         if (auto* obj = asObject()) {
-            if (auto it = obj->find(std::string(key)); it != obj->end()) {
+            if (auto it = obj->find(key); it != obj->end()) {
+                return &it->second;
+            }
+        }
+        return nullptr;
+    }
+
+    [[nodiscard]] Value* findField(std::string_view key)
+    {
+        if (auto* obj = asObject()) {
+            if (auto it = obj->find(key); it != obj->end()) {
                 return &it->second;
             }
         }

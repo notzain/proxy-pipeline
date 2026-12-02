@@ -5,6 +5,7 @@
 
 #include <array>
 #include <charconv>
+#include <limits>
 #include <map>
 #include <optional>
 #include <sstream>
@@ -139,13 +140,15 @@ std::optional<T> fromIntermediate(const Value& value)
     } else if constexpr (std::is_integral_v<CleanT>) {
         if constexpr (std::is_unsigned_v<CleanT>) {
             auto uval = value.asUInt();
-            if (!uval) {
+            if (!uval || *uval > static_cast<std::uint64_t>(std::numeric_limits<CleanT>::max())) {
                 return std::nullopt;
             }
             return static_cast<CleanT>(*uval);
         } else {
             auto ival = value.asInt();
-            if (!ival) {
+            if (!ival
+                || *ival < static_cast<std::int64_t>(std::numeric_limits<CleanT>::min())
+                || *ival > static_cast<std::int64_t>(std::numeric_limits<CleanT>::max())) {
                 return std::nullopt;
             }
             return static_cast<CleanT>(*ival);
@@ -238,7 +241,7 @@ std::optional<T> fromIntermediate(const Value& value)
                 using MemberType = std::remove_reference_t<decltype(result.*(desc.memberPtr))>;
 
                 if (obj) {
-                    if (auto it = obj->find(std::string(desc.name)); it != obj->end()) {
+                    if (auto it = obj->find(desc.name); it != obj->end()) {
                         auto parsed = fromIntermediate<MemberType>(it->second);
                         if (parsed) {
                             result.*(desc.memberPtr) = std::move(*parsed);

@@ -20,18 +20,16 @@ Backend::MessageResult ScatterHandler::onMessageReceived(
     std::string_view channelName,
     const Backend::MessageView& message)
 {
-    std::vector<Common::Memory::ObserverPtr<Backend::IOutputChannel>> allChannels = outputChannels();
-    for (auto ch : m_extraOutputChannels) {
-        allChannels.push_back(ch);
-    }
+    const auto& baseChannels = outputChannels();
+    const std::size_t totalCount = baseChannels.size() + m_extraOutputChannels.size();
 
-    if (allChannels.empty()) {
+    if (totalCount == 0) {
         PROXY_LOG_WARN("No output channels configured; dropping message");
         return Backend::Dropped { .reason = "No output channels configured", .errorCode = 500 };
     }
 
     const auto correlationId = m_nextCorrelationId.fetch_add(1, std::memory_order_relaxed);
-    const auto totalSplits = static_cast<std::uint16_t>(allChannels.size());
+    const auto totalSplits = static_cast<std::uint16_t>(totalCount);
 
     PROXY_LOG_DEBUG("Channel '{}' received message ({} bytes, protocol={}), scattering correlationId={} to {} branches...",
         channelName, message.payload().size(), static_cast<unsigned>(message.protocol().value()), correlationId, totalSplits);
@@ -59,7 +57,9 @@ Backend::MessageResult ScatterHandler::onMessageReceived(
             continue;
         }
 
-        auto outChan = allChannels[i];
+        auto outChan = (i < baseChannels.size())
+            ? baseChannels[i]
+            : m_extraOutputChannels[i - baseChannels.size()];
         if (outChan && !outChan->send(*optView)) {
             PROXY_LOG_WARN("Failed to send split {} to branch '{}'", i, outChan->name());
         }

@@ -1,5 +1,11 @@
 #pragma once
 
+#if __cplusplus >= 202002L || (defined(_MSVC_LANG) && _MSVC_LANG >= 202002L)
+#if __has_include(<bit>)
+#include <bit>
+#endif
+#endif
+
 #include <cstddef>
 #include <cstring>
 #include <type_traits>

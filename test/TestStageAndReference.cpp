@@ -18,8 +18,8 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
-#include <thread>
 #include <sys/resource.h>
+#include <thread>
 #include <vector>
 
 TEST_CASE("IngressFrame MappedFileFrameBacking exposes file contents and settles Lease", "[mapped-file][ingress-frame]")
@@ -563,12 +563,12 @@ TEST_CASE("InProcInputChannel honors receive timeout when idle instead of busy-s
 TEST_CASE("TcpIngressConfig exposes ingress.max_frame_size", "[tcp]")
 {
     Proxy::Handler::TcpIngressConfig cfg;
-    CHECK(cfg.maxFrameSize.value() == 16 * 1024 * 1024);
+    CHECK(cfg.maxFrameSize == 16 * 1024 * 1024);
 
     Core::Config::Configuration configStore;
     configStore.set("ingress.max_frame_size", std::to_string(64 * 1024 * 1024));
-    cfg.load(configStore);
-    CHECK(cfg.maxFrameSize.value() == 64 * 1024 * 1024);
+    REQUIRE(configStore.loadInto(cfg, "ingress"));
+    CHECK(cfg.maxFrameSize == 64 * 1024 * 1024);
 }
 
 TEST_CASE("SHM staged files preserve protocol, metadata, and timestamp via EnvelopeHeader", "[mapped-file][shm][metadata]")

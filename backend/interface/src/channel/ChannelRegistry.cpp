@@ -212,25 +212,36 @@ std::size_t ChannelRegistry::outputChannelCount() const noexcept
 
 void ChannelRegistry::onOutputWatermarkChanged(std::string_view outputChannelName, bool throttled)
 {
-    auto it = m_routes.find(std::string(outputChannelName));
+    std::lock_guard<std::mutex> lock(m_backpressureMutex);
+    const std::string outKey(outputChannelName);
+
+    auto applyToInput = [&](IInputChannel* inCh) {
+        if (!inCh) {
+            return;
+        }
+        auto& activeThrottlers = m_throttledOutputsByInput[inCh];
+        if (throttled) {
+            activeThrottlers.insert(outKey);
+            inCh->pauseIngress();
+        } else {
+            activeThrottlers.erase(outKey);
+            if (activeThrottlers.empty()) {
+                inCh->resumeIngress();
+            }
+        }
+    };
+
+    auto it = m_routes.find(outKey);
     if (it != m_routes.end() && !it->second.empty()) {
         for (auto* inCh : it->second) {
-            if (inCh) {
-                if (throttled) {
-                    inCh->pauseIngress();
-                } else {
-                    inCh->resumeIngress();
-                }
-            }
+            applyToInput(inCh);
         }
         return;
     }
 
     if (m_fallbackPolicy == UnboundFallbackPolicy::PauseAllInputs) {
-        if (throttled) {
-            pauseAllInputs();
-        } else {
-            resumeAllInputs();
+        for (auto& ch : m_inputChannels) {
+            applyToInput(ch.get());
         }
     }
 }

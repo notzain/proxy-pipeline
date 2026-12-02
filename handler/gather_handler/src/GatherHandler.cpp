@@ -170,7 +170,7 @@ Backend::MessageResult GatherHandler::onMessageReceived(
     }
 
     auto& outChan = outputChannel();
-    PROXY_LOG_INFO("All {} splits gathered for correlationId={} (restoring protocol={}, {} meta bytes); forwarding to '{}'",
+    PROXY_LOG_DEBUG("All {} splits gathered for correlationId={} (restoring protocol={}, {} meta bytes); forwarding to '{}'",
         totalSplits, corrId, static_cast<unsigned>(originalProtocol.value()), completedMetadata.size(), outChan.name());
 
     const auto restoredMsg = Backend::EnvelopeEncoder::pack(

@@ -10,13 +10,10 @@ namespace Proxy::Backend::InProc {
 namespace {
 
     ::Backend::IngressFrame buildOwnedFrame(
-        const std::shared_ptr<Common::Memory::BufferPool>& pool,
-        Common::Compat::span<const std::byte> message)
+        Common::Compat::span<const std::byte> message,
+        ::Backend::PayloadFormat format)
     {
         ::Backend::IngressFrame frame;
-        const auto format = (pool && message.size() > pool->blockSize())
-            ? ::Backend::PayloadFormat::Raw
-            : ::Backend::PayloadFormat::Enveloped;
         std::vector<std::byte> owned(message.begin(), message.end());
         (void)frame.assignOwned(std::move(owned), format);
         return frame;
@@ -24,7 +21,8 @@ namespace {
 
     ::Backend::IngressFrame buildFrame(
         const std::shared_ptr<Common::Memory::BufferPool>& pool,
-        Common::Compat::span<const std::byte> message)
+        Common::Compat::span<const std::byte> message,
+        ::Backend::PayloadFormat format)
     {
         if (pool && message.size() <= pool->blockSize()) {
             if (auto block = pool->acquireBlock()) {
@@ -36,11 +34,11 @@ namespace {
                     Common::Compat::span<const std::byte>(block->writable.data(), message.size()),
                     *pool,
                     block->blockIndex,
-                    ::Backend::PayloadFormat::Enveloped);
+                    format);
                 return frame;
             }
         }
-        return buildOwnedFrame(pool, message);
+        return buildOwnedFrame(message, format);
     }
 
 } // namespace
@@ -57,17 +55,19 @@ InProcRing::~InProcRing()
     stop();
 }
 
-::Backend::IngressFrame InProcRing::makeFrame(Common::Compat::span<const std::byte> message) const
+::Backend::IngressFrame InProcRing::makeFrame(
+    Common::Compat::span<const std::byte> message,
+    ::Backend::PayloadFormat format) const
 {
-    return buildFrame(m_pool, message);
+    return buildFrame(m_pool, message, format);
 }
 
-bool InProcRing::push(Common::Compat::span<const std::byte> message)
+bool InProcRing::push(Common::Compat::span<const std::byte> message, ::Backend::PayloadFormat format)
 {
     if (m_stopped.load(std::memory_order_acquire)) {
         return false;
     }
-    return m_queue.enqueue(makeFrame(message));
+    return m_queue.enqueue(makeFrame(message, format));
 }
 
 std::size_t InProcRing::pushBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages)
@@ -114,7 +114,7 @@ std::size_t InProcRing::pushBatch(Common::Compat::span<const Common::Compat::spa
                     blk.blockIndex,
                     ::Backend::PayloadFormat::Enveloped);
             } else {
-                frames[i] = buildOwnedFrame(m_pool, msg);
+                frames[i] = buildOwnedFrame(msg, ::Backend::PayloadFormat::Enveloped);
             }
         }
 
