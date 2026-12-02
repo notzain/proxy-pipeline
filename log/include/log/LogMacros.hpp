@@ -1,6 +1,5 @@
 #pragma once
 
-#include "log/ComponentTag.hpp"
 #include "log/JsonValueWriter.hpp"
 #include "log/Structured.hpp"
 #include <algorithm>
@@ -214,7 +213,7 @@ struct SourceLocation {
 };
 
 template <size_t FormatArgCount, typename... Args>
-void logHybrid(Level level, std::string_view component, const SourceLocation& loc, std::string_view fmtPattern,
+void logHybrid(Level level, const SourceLocation& loc, std::string_view fmtPattern,
     const std::array<std::string_view, sizeof...(Args)>& names, const Args&... args)
 {
     if (!::Proxy::Log::shouldLog(level)) {
@@ -243,7 +242,6 @@ void logHybrid(Level level, std::string_view component, const SourceLocation& lo
 
     StructuredLogRecord record;
     record.level = level;
-    record.component = component;
     record.message = formattedMsg;
     record.fields = fields.data();
     record.fieldCount = sizeof...(Args);
@@ -258,22 +256,21 @@ void logHybrid(Level level, std::string_view component, const SourceLocation& lo
 }
 
 template <typename... Args>
-void logPlain(Level level, std::string_view component, const SourceLocation& loc, std::string_view message,
+void logPlain(Level level, const SourceLocation& loc, std::string_view message,
     std::string_view varNamesStr, const Args&... args)
 {
     constexpr size_t count = sizeof...(Args);
     std::array<std::string_view, count> names = parseVariableNames<count>(varNamesStr);
-    logHybrid<0>(level, component, loc, message, names, args...);
+    logHybrid<0>(level, loc, message, names, args...);
 }
 
-inline void logSimple(Level level, std::string_view component, const SourceLocation& loc, std::string_view message)
+inline void logSimple(Level level, const SourceLocation& loc, std::string_view message)
 {
     if (!::Proxy::Log::shouldLog(level)) {
         return;
     }
     StructuredLogRecord record;
     record.level = level;
-    record.component = component;
     record.message = message;
     record.fields = nullptr;
     record.fieldCount = 0;
@@ -315,10 +312,10 @@ constexpr std::string_view extractArgNames(std::string_view allArgsStr) noexcept
 }
 
 template <const auto& RawFmt, typename... Args>
-void dispatchLog(Level level, std::string_view component, const SourceLocation& loc, std::string_view allArgsStr, const Args&... args)
+void dispatchLog(Level level, const SourceLocation& loc, std::string_view allArgsStr, const Args&... args)
 {
     if constexpr (sizeof...(Args) == 0) {
-        logSimple(level, component, loc, std::string_view(RawFmt.data));
+        logSimple(level, loc, std::string_view(RawFmt.data));
     } else {
         constexpr size_t namedCount = RawFmt.countNamedPlaceholders();
         constexpr size_t totalCount = RawFmt.countTotalPlaceholders();
@@ -336,14 +333,14 @@ void dispatchLog(Level level, std::string_view component, const SourceLocation& 
             for (size_t i = namedCount; i < totalArgs; ++i) {
                 finalNames[i] = exprNames[i];
             }
-            logHybrid<namedCount>(level, component, loc, std::string_view(anonChars.data()), finalNames, args...);
+            logHybrid<namedCount>(level, loc, std::string_view(anonChars.data()), finalNames, args...);
         } else if constexpr (totalCount > 0 && totalCount <= totalArgs) {
             // Case 2: Format string has anonymous {} placeholders (and optionally trailing context args)
             std::array<std::string_view, totalArgs> exprNames = parseVariableNames<totalArgs>(varNamesStr);
-            logHybrid<totalCount>(level, component, loc, std::string_view(RawFmt.data), exprNames, args...);
+            logHybrid<totalCount>(level, loc, std::string_view(RawFmt.data), exprNames, args...);
         } else {
             // Case 3: Plain message without placeholders; all trailing arguments become fields
-            logPlain(level, component, loc, std::string_view(RawFmt.data), varNamesStr, args...);
+            logPlain(level, loc, std::string_view(RawFmt.data), varNamesStr, args...);
         }
     }
 }
@@ -397,7 +394,7 @@ template <typename Rep, typename Period>
         if (::Proxy::Log::shouldLog(level)) {                                     \
             static constexpr ::Proxy::Log::Detail::StaticString s_rawFmt(fmtStr); \
             ::Proxy::Log::Detail::dispatchLog<s_rawFmt>(                          \
-                level, PROXY_LOG_CURRENT_COMPONENT, PROXY_LOG_CURRENT_LOC(),      \
+                level, PROXY_LOG_CURRENT_LOC(),                                   \
                 #__VA_ARGS__, ##__VA_ARGS__);                                     \
         }                                                                         \
     } while (0)
@@ -409,7 +406,7 @@ template <typename Rep, typename Period>
             if (::Proxy::Log::Detail::shouldLogEvery(s_lastLogNs, (interval))) {      \
                 static constexpr ::Proxy::Log::Detail::StaticString s_rawFmt(fmtStr); \
                 ::Proxy::Log::Detail::dispatchLog<s_rawFmt>(                          \
-                    level, PROXY_LOG_CURRENT_COMPONENT, PROXY_LOG_CURRENT_LOC(),      \
+                    level, PROXY_LOG_CURRENT_LOC(),                                   \
                     #__VA_ARGS__, ##__VA_ARGS__);                                     \
             }                                                                         \
         }                                                                             \

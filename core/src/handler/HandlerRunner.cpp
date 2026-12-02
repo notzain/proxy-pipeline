@@ -6,6 +6,7 @@
 #include "core/threading/SequentialStrategy.hpp"
 #include "core/threading/ThreadPoolStrategy.hpp"
 #include "log/Log.hpp"
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
@@ -46,6 +47,25 @@ namespace {
         return std::nullopt;
     }
 
+    std::optional<Proxy::Log::LogFilenameMode> parseFilenameMode(std::string_view modeStr)
+    {
+        std::string lower;
+        lower.reserve(modeStr.size());
+        for (char c : modeStr) {
+            lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        }
+        if (lower == "none") {
+            return Proxy::Log::LogFilenameMode::None;
+        }
+        if (lower == "stem") {
+            return Proxy::Log::LogFilenameMode::Stem;
+        }
+        if (lower == "full") {
+            return Proxy::Log::LogFilenameMode::Full;
+        }
+        return std::nullopt;
+    }
+
 } // namespace
 
 HandlerRunner::HandlerRunner(IHandler& handler) noexcept
@@ -76,6 +96,10 @@ bool HandlerRunner::configure(const Config::Configuration& config)
     setExecutionModel(parseExecutionModel(config));
     configureLogging(config);
     configureTelemetry(config);
+
+    const int readyTimeoutMs = std::max(0, config.getOr<int>("channel.ready_timeout_ms", 2000));
+    m_readyTimeout = std::chrono::milliseconds(readyTimeoutMs);
+
     return m_handler.configure(config);
 }
 
@@ -88,7 +112,11 @@ void HandlerRunner::configureLogging(const Config::Configuration& config)
     }
 
     Proxy::Log::LogFormatOptions options;
-    options.includeFilename = config.getOr<bool>("log.filename", options.includeFilename);
+    if (const auto modeStr = config.get<std::string>("log.filename")) {
+        if (const auto mode = parseFilenameMode(*modeStr)) {
+            options.filename = *mode;
+        }
+    }
     options.includeFunction = config.getOr<bool>("log.function", options.includeFunction);
     options.includeLine = config.getOr<bool>("log.line", options.includeLine);
     options.includeColumn = config.getOr<bool>("log.column", options.includeColumn);
@@ -156,6 +184,61 @@ void HandlerRunner::start()
     wait();
 }
 
+void HandlerRunner::waitForOutputChannelsReady(bool registerSignals)
+{
+    if (m_readyTimeout.count() <= 0) {
+        return;
+    }
+
+    auto& channels = m_handler.backend().channels();
+    if (channels.outputChannelCount() == 0) {
+        return;
+    }
+
+    const auto* rejectPtr = m_handler.rejectChannel().get();
+    auto allReady = [&]() {
+        bool ready = true;
+        channels.forEachOutputChannel([&](::Backend::IOutputChannel& ch) {
+            if (&ch == rejectPtr) {
+                return;
+            }
+            if (!ch.isReady()) {
+                ready = false;
+            }
+        });
+        return ready;
+    };
+
+    if (allReady()) {
+        return;
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() + m_readyTimeout;
+    constexpr auto pollInterval = std::chrono::milliseconds(5);
+    while (true) {
+        if (m_stopRequested.load(std::memory_order_acquire)
+            || (registerSignals && PosixSignalManager::isShutdownRequested())) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            break;
+        }
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+        std::this_thread::sleep_for(std::min(pollInterval, std::max(std::chrono::milliseconds(1), remaining)));
+        if (allReady()) {
+            return;
+        }
+    }
+
+    channels.forEachOutputChannel([&](::Backend::IOutputChannel& ch) {
+        if (&ch != rejectPtr && !ch.isReady()) {
+            PROXY_LOG_WARN("Output channel '{channel}' not ready after {timeoutMs}ms; starting anyway",
+                ch.name(), m_readyTimeout.count());
+        }
+    });
+}
+
 void HandlerRunner::startAsync(bool registerSignals)
 {
     ensureStrategy();
@@ -165,6 +248,7 @@ void HandlerRunner::startAsync(bool registerSignals)
         PosixSignalManager::acquire(this);
     }
     try {
+        waitForOutputChannelsReady(registerSignals);
         PROXY_LOG_INFO("Event loop started", Proxy::Log::LogField("inputChannelCount", m_handler.inputChannelCount()));
         m_strategy->start(m_handler);
         m_shutdownThread = Common::Compat::jthread([this, registerSignals](Common::Compat::stop_token stopToken) {

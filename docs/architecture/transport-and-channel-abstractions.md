@@ -26,6 +26,8 @@ classDiagram
         +name() string_view
         +send(payload) bool*
         +sendBatch(spans) size_t*
+        +isReady() bool
+        +waitUntilReady(timeout) bool
     }
 
     class IConfig {
@@ -64,6 +66,7 @@ classDiagram
 ### `IOutputChannel`
 - **`send(payload)`**: Transmits a raw byte span (typically an encoded `MessageEnvelope`).
 - **`sendBatch(spans)`**: Vectorized transmission for high-throughput batch bursts.
+- **`isReady()` / `waitUntilReady(timeout)`**: Non-blocking downstream liveness probe and bounded startup wait. Buffering/connectionless transports (`shm`, `file`, `inproc`, `socket`) return `true` immediately; `uds` probes kernel `connect()` on the destination `.sock` path so `HandlerRunner` waits for downstream listeners (up to `channel.ready_timeout_ms`, default `2000`) before starting the event loop.
 
 ### `IBackend`
 - Factory interface responsible for instantiating concrete channel pairs according to configuration keys (e.g. `channel.<name>.path`, `channel.<name>.port`).

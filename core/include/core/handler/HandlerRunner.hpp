@@ -7,6 +7,7 @@
 #include "core/telemetry/StatsDExporter.hpp"
 #include "core/threading/IExecutionStrategy.hpp"
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <thread>
 
@@ -106,10 +107,12 @@ private:
     IHandler& m_handler;
     std::unique_ptr<Threading::IExecutionStrategy> m_strategy;
     std::unique_ptr<Telemetry::StatsDExporter> m_telemetryExporter;
+    std::chrono::milliseconds m_readyTimeout { 2000 };
     std::atomic<bool> m_stopRequested { false };
     Common::Compat::jthread m_shutdownThread;
 
     void ensureStrategy();
+    void waitForOutputChannelsReady(bool registerSignals);
 };
 
 } // namespace Core::Handler

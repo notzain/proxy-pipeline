@@ -2,6 +2,7 @@
 
 #include "backend/channel/ChannelSendStatus.hpp"
 #include "common/compat/Span.hpp"
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <string>
@@ -105,6 +106,23 @@ public:
      * @return std::size_t Number of messages successfully dispatched.
      */
     virtual std::size_t sendBatch(Common::Compat::span<const MessageView> messages);
+
+    /**
+     * @brief Checks whether the downstream transport endpoint is ready to accept messages.
+     *
+     * Non-blocking probe. Buffering transports (SHM, File, InProc) and connectionless
+     * transports (UDP) return true by default. Transports with kernel-verified listener
+     * presence (e.g. UDS) override this to probe whether a live consumer is bound.
+     */
+    [[nodiscard]] virtual bool isReady() noexcept;
+
+    /**
+     * @brief Polls `isReady()` until the downstream endpoint is ready or `timeout` expires.
+     *
+     * @param timeout Maximum duration to wait.
+     * @return true If the channel became ready before `timeout` elapsed, false otherwise.
+     */
+    [[nodiscard]] virtual bool waitUntilReady(std::chrono::milliseconds timeout) noexcept;
 
 protected:
     IOutputChannel(IOutputChannel&&) noexcept = default;

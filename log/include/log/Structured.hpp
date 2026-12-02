@@ -103,7 +103,6 @@ private:
  */
 struct StructuredLogRecord {
     Level level { Level::Info };
-    std::string_view component { "" };
     std::string_view message { "" };
     const LogField* fields { nullptr };
     size_t fieldCount { 0 };

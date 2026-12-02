@@ -64,6 +64,27 @@ void UdsOutputChannel::openSocket()
     }
 }
 
+bool UdsOutputChannel::isReady() noexcept
+{
+    if (m_connected.load(std::memory_order_acquire)) {
+        return true;
+    }
+    if (m_socketFd < 0) {
+        openSocket();
+        if (m_connected.load(std::memory_order_acquire)) {
+            return true;
+        }
+        if (m_socketFd < 0) {
+            return false;
+        }
+    }
+    if (::connect(m_socketFd, reinterpret_cast<const sockaddr*>(&m_destAddr), sizeof(m_destAddr)) == 0) {
+        m_connected.store(true, std::memory_order_release);
+        return true;
+    }
+    return false;
+}
+
 bool UdsOutputChannel::send(Common::Compat::span<const std::byte> message)
 {
     if (m_socketFd < 0) {

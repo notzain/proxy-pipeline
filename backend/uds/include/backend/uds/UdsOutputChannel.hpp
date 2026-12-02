@@ -22,6 +22,7 @@ public:
 
     bool send(Common::Compat::span<const std::byte> message) override;
     std::size_t sendBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages) override;
+    [[nodiscard]] bool isReady() noexcept override;
 
 private:
     std::string m_destPath;

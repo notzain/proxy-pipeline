@@ -127,4 +127,36 @@ pub trait OutputChannel: Send + Sync {
         }
         Ok(count)
     }
+
+    /// Checks whether the downstream transport endpoint is ready to accept messages.
+    ///
+    /// Non-blocking probe. Buffering transports (SHM, File) and connectionless transports
+    /// return `true` by default; transports with kernel-verified listener presence (UDS)
+    /// override this to probe whether a live consumer is bound.
+    fn is_ready(&self) -> bool {
+        true
+    }
+
+    /// Polls [`is_ready`](Self::is_ready) until ready or `timeout` expires.
+    fn wait_until_ready(&self, timeout: Duration) -> bool {
+        if self.is_ready() {
+            return true;
+        }
+        if timeout.is_zero() {
+            return false;
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        let poll_interval = Duration::from_millis(5);
+        loop {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return self.is_ready();
+            }
+            let remaining = deadline - now;
+            std::thread::sleep(poll_interval.min(remaining));
+            if self.is_ready() {
+                return true;
+            }
+        }
+    }
 }

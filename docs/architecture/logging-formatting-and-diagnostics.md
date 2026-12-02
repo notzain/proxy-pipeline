@@ -50,8 +50,14 @@ Application handlers and core libraries **never include `<spdlog/...>` directly*
 Logging destinations implement the abstract `ILogSink` interface:
 
 ```cpp
+enum class LogFilenameMode : std::uint8_t {
+    None, ///< Omit filename completely.
+    Stem, ///< Emit filename without extension (e.g. `UdsInputChannel`).
+    Full ///< Emit filename with extension (e.g. `UdsInputChannel.cpp`).
+};
+
 struct LogFormatOptions {
-    bool includeFilename { true };
+    LogFilenameMode filename { LogFilenameMode::Full };
     bool includeFunction { false };
     bool includeLine { true };
     bool includeColumn { false };
@@ -80,7 +86,7 @@ All built-in spdlog sinks (`ConsoleLogSink`, `FileLogSink`, `SocketLogSink`) omi
 ### Global Log Configuration & Rate-Limited Macros
 `HandlerRunner::configureLogging()` applies `log.*` keys from the shared configuration once for every handler:
 - `log.level`: `"trace"`, `"debug"`, `"info"`, `"warn"`, `"error"`, `"critical"`, or `"off"`.
-- `log.filename` (default `true`), `log.line` (default `true`), `log.function` (default `false`), `log.column` (default `false`): control which call-site location fields captured by `PROXY_LOG_*` are emitted by the active sink.
+- `log.filename` (`"full"` default, `"stem"`, or `"none"`), `log.line` (default `true`), `log.function` (default `false`), `log.column` (default `false`): control which call-site location fields captured by `PROXY_LOG_*` are emitted by the active sink.
 
 For hot-path error and backpressure throttling, `PROXY_LOG_<LEVEL>_EVERY(interval, ...)` (e.g. `PROXY_LOG_WARN_EVERY(std::chrono::seconds(5), ...)`) uses a lock-free per-call-site `std::atomic<std::int64_t>` timestamp (evaluated only when `shouldLog(level)` is true) instead of maintaining per-instance atomic counters.
 
