@@ -6,6 +6,7 @@
 #include "common/memory/Borrow.hpp"
 #include "common/memory/BufferPool.hpp"
 #include "common/memory/SmallSpanBuffer.hpp"
+#include "core/config/Configuration.hpp"
 #include "core/telemetry/MetricsRegistry.hpp"
 #include "log/Log.hpp"
 #include <algorithm>

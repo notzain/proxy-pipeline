@@ -3,7 +3,6 @@
 #include "backend/channel/IInputChannel.hpp"
 #include "backend/channel/IOutputChannel.hpp"
 #include "common/memory/ObserverPtr.hpp"
-#include "core/config/Configuration.hpp"
 #include <cstddef>
 #include <limits>
 #include <vector>
@@ -11,6 +10,10 @@
 namespace Backend {
 class IBackend;
 } // namespace Backend
+
+namespace Core::Config {
+class Configuration;
+} // namespace Core::Config
 
 namespace Core::Handler {
 

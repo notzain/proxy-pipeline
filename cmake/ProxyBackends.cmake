@@ -122,25 +122,64 @@ function(proxy_add_handler_all_backends handler_base_name)
     message(FATAL_ERROR "No backends registered before defining handler '${handler_base_name}'!")
   endif()
 
-  # Compile handler sources once into an OBJECT library and link against each backend.
-  # Handlers are strictly transport-agnostic (no backend #ifdefs), so this avoids
-  # recompiling every handler N times across N backends.
-  set(obj_target "${handler_base_name}_obj")
-  add_library(${obj_target} OBJECT ${ARG_SOURCES})
-  if(ARG_INCLUDE_DIRS)
-    target_include_directories(${obj_target} PRIVATE ${ARG_INCLUDE_DIRS})
+  # Split handler sources into reusable library objects (no main.cpp) and entry-point
+  # objects (main.cpp / Main.cpp). This lets proxy_tests link <handler>_lib directly
+  # without recompiling every handler .cpp a second time.
+  set(lib_sources)
+  set(main_sources)
+  foreach(src IN LISTS ARG_SOURCES)
+    get_filename_component(src_name "${src}" NAME)
+    string(TOLOWER "${src_name}" src_name_lower)
+    if(src_name_lower STREQUAL "main.cpp")
+      list(APPEND main_sources "${src}")
+    else()
+      list(APPEND lib_sources "${src}")
+    endif()
+  endforeach()
+
+  set(lib_target "${handler_base_name}_lib")
+  if(lib_sources)
+    add_library(${lib_target} OBJECT ${lib_sources})
+    if(ARG_INCLUDE_DIRS)
+      target_include_directories(${lib_target} PUBLIC ${ARG_INCLUDE_DIRS})
+    endif()
+    target_link_libraries(${lib_target} PUBLIC core ${ARG_EXTRA_LIBS})
+    target_compile_features(${lib_target} PUBLIC cxx_std_${CMAKE_CXX_STANDARD})
   endif()
-  target_link_libraries(${obj_target} PRIVATE core ${ARG_EXTRA_LIBS})
-  target_compile_features(${obj_target} PRIVATE cxx_std_${CMAKE_CXX_STANDARD})
+
+  set(main_obj_target "${handler_base_name}_main_obj")
+  if(main_sources)
+    add_library(${main_obj_target} OBJECT ${main_sources})
+    if(ARG_INCLUDE_DIRS)
+      target_include_directories(${main_obj_target} PRIVATE ${ARG_INCLUDE_DIRS})
+    endif()
+    target_link_libraries(${main_obj_target} PRIVATE core ${ARG_EXTRA_LIBS})
+    target_compile_features(${main_obj_target} PRIVATE cxx_std_${CMAKE_CXX_STANDARD})
+  endif()
 
   math(EXPR last_idx "${num_backends} - 1")
   foreach(idx RANGE ${last_idx})
     list(GET backend_targets ${idx} backend_target)
     list(GET backend_names ${idx} backend_name)
 
+    if(PROXY_BACKENDS)
+      list(FIND PROXY_BACKENDS "${backend_name}" _backend_match)
+      if(_backend_match EQUAL -1)
+        continue()
+      endif()
+    endif()
+
     set(target_exec "${handler_base_name}_${backend_name}")
 
-    add_executable(${target_exec} $<TARGET_OBJECTS:${obj_target}>)
+    set(exec_objects)
+    if(TARGET ${lib_target})
+      list(APPEND exec_objects $<TARGET_OBJECTS:${lib_target}>)
+    endif()
+    if(TARGET ${main_obj_target})
+      list(APPEND exec_objects $<TARGET_OBJECTS:${main_obj_target}>)
+    endif()
+
+    add_executable(${target_exec} ${exec_objects})
 
     target_link_libraries(${target_exec} PRIVATE core ${backend_target} ${ARG_EXTRA_LIBS})
     target_compile_features(${target_exec} PRIVATE cxx_std_${CMAKE_CXX_STANDARD})

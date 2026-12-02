@@ -1,5 +1,6 @@
 #include "core/handler/ChannelBindings.hpp"
 #include "backend/IBackend.hpp"
+#include "core/config/Configuration.hpp"
 #include "log/Log.hpp"
 #include <stdexcept>
 #include <string>

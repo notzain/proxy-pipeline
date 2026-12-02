@@ -56,6 +56,17 @@ target_link_libraries(core
 )
 
 target_compile_features(core PUBLIC cxx_std_${CMAKE_CXX_STANDARD})
+target_precompile_headers(core PRIVATE
+    <chrono>
+    <cstddef>
+    <cstdint>
+    <memory>
+    <optional>
+    <string>
+    <string_view>
+    <vector>
+    <fmt/core.h>
+)
 
 # Simulation / PCAP / mock backend library kept out of production libcore
 add_library(core-simulation ${SIM_SOURCES})

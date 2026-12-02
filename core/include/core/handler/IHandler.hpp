@@ -6,7 +6,6 @@
 #include "backend/memory/Lease.hpp"
 #include "common/compat/Span.hpp"
 #include "common/memory/Borrow.hpp"
-#include "core/config/Configuration.hpp"
 #include <chrono>
 #include <cstddef>
 #include <functional>
@@ -27,6 +26,10 @@ class IConfig;
 class IngressFrame;
 class MessageView;
 } // namespace Backend
+
+namespace Core::Config {
+class Configuration;
+} // namespace Core::Config
 
 namespace Core::Handler {
 

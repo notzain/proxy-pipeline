@@ -25,47 +25,24 @@ file(GLOB_RECURSE TEST_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/*.hpp"
 )
 
-add_executable(proxy_tests
-    ${TEST_SOURCES}
-    "${CMAKE_SOURCE_DIR}/handler/xml_verification_handler/src/XmlVerificationHandler.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/xml_verification_handler/src/XmlSchemaValidator.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/order_validation_handler/src/OrderValidationHandler.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/order_validation_handler/src/validation/OrderValidator.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/udp_ingress_handler/src/UdpIngressHandler.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/udp_egress_handler/src/UdpEgressHandler.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/tcp_ingress_handler/src/TcpIngressHandler.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/tcp_egress_handler/src/TcpEgressHandler.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/route_handler/src/RouteHandler.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/route_handler/src/RouteRule.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/route_handler/src/TextCondition.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/route_handler/src/PortCondition.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/route_handler/src/ProtocolCondition.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/route_handler/src/MetadataFieldCondition.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/route_handler/src/CompositeConditions.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/route_handler/src/ConditionExpressionLexer.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/route_handler/src/ConditionExpressionParser.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/route_handler/src/LuaCondition.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/scatter_handler/src/ScatterHandler.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/gather_handler/src/GatherHandler.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/merge_handler/src/MergeHandler.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/file_ingress_handler/src/FileIngressHandler.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/file_egress_handler/src/FileEgressHandler.cpp"
+set(TEST_HANDLER_LIBS
+    order_validation_handler_lib
+    udp_ingress_handler_lib
+    udp_egress_handler_lib
+    tcp_ingress_handler_lib
+    tcp_egress_handler_lib
+    route_handler_lib
+    scatter_handler_lib
+    gather_handler_lib
+    merge_handler_lib
+    file_ingress_handler_lib
+    file_egress_handler_lib
 )
+if(TARGET xml_verification_handler_lib)
+    list(APPEND TEST_HANDLER_LIBS xml_verification_handler_lib)
+endif()
 
-target_include_directories(proxy_tests PRIVATE
-    "${CMAKE_SOURCE_DIR}/handler/xml_verification_handler/include"
-    "${CMAKE_SOURCE_DIR}/handler/order_validation_handler/include"
-    "${CMAKE_SOURCE_DIR}/handler/udp_ingress_handler/include"
-    "${CMAKE_SOURCE_DIR}/handler/udp_egress_handler/include"
-    "${CMAKE_SOURCE_DIR}/handler/tcp_ingress_handler/include"
-    "${CMAKE_SOURCE_DIR}/handler/tcp_egress_handler/include"
-    "${CMAKE_SOURCE_DIR}/handler/route_handler/include"
-    "${CMAKE_SOURCE_DIR}/handler/scatter_handler/include"
-    "${CMAKE_SOURCE_DIR}/handler/gather_handler/include"
-    "${CMAKE_SOURCE_DIR}/handler/merge_handler/include"
-    "${CMAKE_SOURCE_DIR}/handler/file_ingress_handler/include"
-    "${CMAKE_SOURCE_DIR}/handler/file_egress_handler/include"
-)
+add_executable(proxy_tests ${TEST_SOURCES})
 
 target_link_libraries(proxy_tests PRIVATE
     core
@@ -79,10 +56,33 @@ target_link_libraries(proxy_tests PRIVATE
     backend-vendor
     proxylog::proxylog
     Catch2::Catch2WithMain
+    ${TEST_HANDLER_LIBS}
     ${TEST_EXTRA_LIBS}
 )
 
 target_compile_features(proxy_tests PRIVATE cxx_std_${CMAKE_CXX_STANDARD})
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # GCC -O3 emits a false-positive -Wstringop-overflow when inlining std::atomic::load
+    # from vendored moodycamel::ConcurrentQueue::ExplicitProducer::enqueue_bulk.
+    set_source_files_properties(
+        "${CMAKE_CURRENT_SOURCE_DIR}/TestConcurrentQueue.cpp"
+        PROPERTIES COMPILE_OPTIONS "-Wno-stringop-overflow"
+    )
+endif()
+target_precompile_headers(proxy_tests PRIVATE
+    <catch2/catch_test_macros.hpp>
+    <atomic>
+    <chrono>
+    <cstddef>
+    <cstdint>
+    <memory>
+    <optional>
+    <string>
+    <string_view>
+    <thread>
+    <vector>
+    <fmt/core.h>
+)
 
 include(CTest)
 include(Catch)
