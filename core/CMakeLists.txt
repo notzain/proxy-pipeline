@@ -19,11 +19,20 @@ if(PROXY_ENABLE_XERCES)
     list(APPEND CORE_EXTRA_LIBS XercesC::XercesC)
 endif()
 
-file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS
+file(GLOB_RECURSE ALL_CORE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/*.hpp"
 )
+
+file(GLOB_RECURSE SIM_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/simulation/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/simulation/*.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/core/simulation/*.hpp"
+)
+
+set(SOURCES ${ALL_CORE_SOURCES})
+list(REMOVE_ITEM SOURCES ${SIM_SOURCES})
 
 add_library(core ${SOURCES})
 
@@ -41,11 +50,24 @@ target_link_libraries(core
         common
         proxylog::proxylog
         fmt::fmt
+    PRIVATE
         nlohmann_json::nlohmann_json
         ${CORE_EXTRA_LIBS}
 )
 
 target_compile_features(core PUBLIC cxx_std_${CMAKE_CXX_STANDARD})
+
+# Simulation / PCAP / mock backend library kept out of production libcore
+add_library(core-simulation ${SIM_SOURCES})
+target_include_directories(core-simulation
+    PUBLIC
+        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+        "$<INSTALL_INTERFACE:include>"
+    PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(core-simulation PUBLIC core)
+target_compile_features(core-simulation PUBLIC cxx_std_${CMAKE_CXX_STANDARD})
 
 include(GNUInstallDirs)
 install(TARGETS core

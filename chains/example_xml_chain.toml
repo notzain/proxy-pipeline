@@ -32,5 +32,5 @@ output_channels = ["orders_verified"]
 # Printer displaying only verified valid XML orders
 [[handlers]]
 name = "verified_order_printer"
-type = "print_handler"
+type = "dummy_receive"
 input_channels = ["orders_verified"]

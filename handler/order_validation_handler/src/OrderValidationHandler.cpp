@@ -2,11 +2,7 @@
 #include "backend/IBackend.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/memory/SmallSpanBuffer.hpp"
-#include "core/config/Configuration.hpp"
 #include "log/Log.hpp"
-#include "parsers/LibXml2OrderParser.hpp"
-#include "parsers/PugiOrderParser.hpp"
-#include "parsers/XercesOrderParser.hpp"
 #include "validation/OrderValidator.hpp"
 
 #if defined(PROXY_HAS_PUGIXML) && PROXY_HAS_PUGIXML
@@ -33,99 +29,15 @@ std::optional<Proxy::Model::Order> OrderValidationHandler::parseOrder(Common::Co
     return Core::Serialization::Xml::XmlDeserializer<Proxy::Model::Order>::deserialize(xmlStr, { .rootName = "order" });
 #elif defined(PROXY_HAS_XERCES) && PROXY_HAS_XERCES
     return Core::Serialization::Xml::XercesDeserializer<Proxy::Model::Order>::deserialize(xmlStr, { .rootName = "order" });
-#elif defined(PROXY_HAS_LIBXML2) && PROXY_HAS_LIBXML2
-    return parseOrderLibXml2Reused(xmlData);
-#else
-    return std::nullopt;
-#endif
-}
-
-std::optional<Proxy::Model::OrderView> OrderValidationHandler::parseOrderView(Common::Compat::span<const std::byte> xmlData) const
-{
-    if (xmlData.empty()) {
-        return std::nullopt;
-    }
-
-    std::string_view xmlStr(reinterpret_cast<const char*>(xmlData.data()), xmlData.size());
-#if defined(PROXY_HAS_PUGIXML) && PROXY_HAS_PUGIXML
-    return Core::Serialization::Xml::XmlDeserializer<Proxy::Model::OrderView>::deserialize(xmlStr, { .rootName = "order" });
 #else
     (void)xmlStr;
     return std::nullopt;
 #endif
 }
 
-std::optional<Proxy::Model::OrderView> OrderValidationHandler::parseOrderViewInPlace(Common::Compat::span<std::byte> xmlData) const
-{
-    if (xmlData.empty()) {
-        return std::nullopt;
-    }
-
-#if defined(PROXY_HAS_PUGIXML) && PROXY_HAS_PUGIXML
-    return Core::Serialization::Xml::XmlDeserializer<Proxy::Model::OrderView>::deserializeInPlace(
-        xmlData.data(),
-        xmlData.size(),
-        { .rootName = "order" });
-#else
-    (void)xmlData;
-    return std::nullopt;
-#endif
-}
-
-#if defined(PROXY_HAS_PUGIXML) && PROXY_HAS_PUGIXML
-std::optional<Proxy::Model::OrderView> OrderValidationHandler::parseOrderDirect(Common::Compat::span<std::byte> xmlData) const
-{
-    return Parsers::PugiOrderParser::parseDirect(xmlData);
-}
-#endif
-
-#if defined(PROXY_HAS_LIBXML2) && PROXY_HAS_LIBXML2
-std::optional<Proxy::Model::Order> OrderValidationHandler::parseOrderLibXml2(Common::Compat::span<const std::byte> xmlData) const
-{
-    return Parsers::LibXml2OrderParser::parseDom(xmlData);
-}
-
-std::optional<Proxy::Model::Order> OrderValidationHandler::parseOrderLibXml2Reader(Common::Compat::span<const std::byte> xmlData) const
-{
-    return Parsers::LibXml2OrderParser::parseReader(xmlData);
-}
-
-std::optional<Proxy::Model::Order> OrderValidationHandler::parseOrderLibXml2Reused(Common::Compat::span<const std::byte> xmlData) const
-{
-    return Parsers::LibXml2OrderParser::parseReused(xmlData);
-}
-#endif
-
-#if defined(PROXY_HAS_XERCES) && PROXY_HAS_XERCES
-std::optional<Proxy::Model::Order> OrderValidationHandler::parseOrderXerces(Common::Compat::span<const std::byte> xmlData) const
-{
-    return Parsers::XercesOrderParser::parseDom(xmlData);
-}
-
-std::optional<Proxy::Model::Order> OrderValidationHandler::parseOrderXercesSax(Common::Compat::span<const std::byte> xmlData) const
-{
-    return Parsers::XercesOrderParser::parseSax(xmlData);
-}
-
-std::optional<Proxy::Model::Order> OrderValidationHandler::parseOrderXercesReused(Common::Compat::span<const std::byte> xmlData) const
-{
-    return Parsers::XercesOrderParser::parseReused(xmlData);
-}
-#endif
-
 bool OrderValidationHandler::validateOrder(const Proxy::Model::Order& order) const
 {
     return Validation::OrderValidator::validate(order);
-}
-
-bool OrderValidationHandler::validateOrderView(const Proxy::Model::OrderView& order) const
-{
-    return Validation::OrderValidator::validateView(order);
-}
-
-bool OrderValidationHandler::validateOrderFast(const Proxy::Model::OrderView& order) const
-{
-    return Validation::OrderValidator::validateFast(order);
 }
 
 Backend::MessageResult OrderValidationHandler::onMessageReceived(std::string_view channelName, const Backend::MessageView& message)
@@ -167,8 +79,9 @@ void OrderValidationHandler::onBatchReceived(
     Common::Compat::span<const Backend::MessageView> messages,
     Common::Compat::span<Backend::MessageResult> outResults)
 {
-    if (messages.empty())
+    if (messages.empty()) {
         return;
+    }
 
     Common::Memory::SmallSpanBuffer<std::size_t, 64> validIndices(messages.size());
     std::size_t validCount = 0;
@@ -211,35 +124,5 @@ void OrderValidationHandler::onBatchReceived(
         forwardSelectedBatchTo(outputChannel(), messages, validIndices.span(validCount), outResults);
     }
 }
-
-#if defined(PROXY_HAS_PUGIXML) && PROXY_HAS_PUGIXML
-void OrderValidationHandler::onMessageReceivedFast(std::string_view channelName, Common::Compat::span<std::byte> buffer)
-{
-    // Parse on a scratch copy because pugixml::load_buffer_inplace mutates delimiters with NUL bytes.
-    Common::Memory::SmallSpanBuffer<std::byte, 4096> parseScratch(buffer.size());
-    std::copy(buffer.begin(), buffer.end(), parseScratch.begin());
-
-    auto order = parseOrderDirect(parseScratch.span());
-    if (!order.has_value()) {
-        PROXY_LOG_WARN("Message from '{}' ({} bytes) failed XML deserialization to OrderView. Discarding.",
-            channelName, buffer.size());
-        return;
-    }
-
-    if (!validateOrderFast(*order)) {
-        PROXY_LOG_WARN("Order for customer '{}' / item '{}' / qty {} failed fast domain validation. Discarding.",
-            order->customer, order->item, order->quantity);
-        return;
-    }
-
-    if (hasOutputChannel()) {
-        if (!outputChannel().send(buffer)) {
-            PROXY_LOG_WARN("Failed to forward validated order to '{}'", outputChannel().name());
-        }
-    } else {
-        PROXY_LOG_WARN("No output channel is available for forwarding");
-    }
-}
-#endif
 
 } // namespace Proxy::Handler

@@ -7,10 +7,19 @@
 #include <tuple>
 #include <type_traits>
 
-namespace Core::Serialization {
-template <typename T, typename Enable>
-struct TypeTraits;
-}
+namespace Proxy::Log {
+
+/**
+ * @brief Customization point for structured JSON field reflection in Proxy::Log.
+ *
+ * Higher layers (such as Core::Serialization) may specialize this trait to expose
+ * `static constexpr auto fields()` without introducing a reverse dependency from
+ * `log/` to `core/`.
+ */
+template <typename T, typename Enable = void>
+struct FieldTraits { };
+
+} // namespace Proxy::Log
 
 namespace Proxy::Log::Detail {
 
@@ -21,13 +30,13 @@ template <typename T>
 struct HasCustomFields<T, std::void_t<decltype(T::fields())>> : std::true_type { };
 
 template <typename T, typename = void>
-struct HasSerializationTypeTraits : std::false_type { };
+struct HasFieldTraits : std::false_type { };
 
 template <typename T>
-struct HasSerializationTypeTraits<T, std::void_t<decltype(::Core::Serialization::TypeTraits<T, void>::fields())>> : std::true_type { };
+struct HasFieldTraits<T, std::void_t<decltype(::Proxy::Log::FieldTraits<T>::fields())>> : std::true_type { };
 
 template <typename T>
-inline constexpr bool IsReflectedEntity = HasCustomFields<std::decay_t<T>>::value || HasSerializationTypeTraits<std::decay_t<T>>::value;
+inline constexpr bool IsReflectedEntity = HasCustomFields<std::decay_t<T>>::value || HasFieldTraits<std::decay_t<T>>::value;
 
 template <typename OutputIt, typename T>
 void writeJsonValue(OutputIt& out, const T& val);
@@ -96,8 +105,8 @@ void writeJsonValue(OutputIt& out, const T& val)
         *out++ = '"';
     } else if constexpr (HasCustomFields<CleanT>::value) {
         writeJsonStruct(out, val, CleanT::fields());
-    } else if constexpr (HasSerializationTypeTraits<CleanT>::value) {
-        writeJsonStruct(out, val, ::Core::Serialization::TypeTraits<CleanT, void>::fields());
+    } else if constexpr (HasFieldTraits<CleanT>::value) {
+        writeJsonStruct(out, val, ::Proxy::Log::FieldTraits<CleanT>::fields());
     } else {
         out = fmt::format_to(out, "\"{}\"", val);
     }
@@ -111,8 +120,8 @@ std::string serializeReflectedToJson(const T& val)
     auto out = std::back_inserter(buf);
     if constexpr (HasCustomFields<CleanT>::value) {
         writeJsonStruct(out, val, CleanT::fields());
-    } else if constexpr (HasSerializationTypeTraits<CleanT>::value) {
-        writeJsonStruct(out, val, ::Core::Serialization::TypeTraits<CleanT, void>::fields());
+    } else if constexpr (HasFieldTraits<CleanT>::value) {
+        writeJsonStruct(out, val, ::Proxy::Log::FieldTraits<CleanT>::fields());
     } else {
         writeJsonValue(out, val);
     }

@@ -3,12 +3,9 @@
 #include "common/compat/Span.hpp"
 #include "core/handler/PipelineHandler.hpp"
 #include <atomic>
-#include <filesystem>
+#include <cstddef>
 #include <memory>
-#include <string>
 #include <string_view>
-#include <thread>
-#include <vector>
 
 namespace Proxy::Handler {
 
@@ -76,12 +73,8 @@ protected:
     bool onConfigure(const Core::Config::Configuration& config) override;
 
 private:
-    struct BatchPool;
     std::unique_ptr<XmlSchemaValidator> m_validator;
-    std::unique_ptr<BatchPool> m_batchPool;
     mutable std::atomic<std::size_t> m_rejectedCount { 0 };
-    mutable std::atomic<std::thread::id> m_primaryCallerThread { };
-    mutable std::atomic<bool> m_externalThreadPoolDetected { false };
 };
 
 } // namespace Proxy::Handler

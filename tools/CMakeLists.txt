@@ -5,4 +5,4 @@ file(GLOB_RECURSE TOOLS_SOURCES CONFIGURE_DEPENDS
 )
 
 add_executable(generate_sample_pcap ${TOOLS_SOURCES})
-target_link_libraries(generate_sample_pcap PRIVATE core fmt::fmt)
+target_link_libraries(generate_sample_pcap PRIVATE core core-simulation fmt::fmt)

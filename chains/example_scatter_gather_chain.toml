@@ -56,6 +56,6 @@ output_channels = ["verified_egress"]
 # Final consumer sink
 [[handlers]]
 name = "egress_sink"
-type = "print_handler"
+type = "dummy_receive"
 input_channels = ["verified_egress"]
 

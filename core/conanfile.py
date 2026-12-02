@@ -41,13 +41,11 @@ class CoreConan(ConanFile):
         self.requires("common/0.1.0", transitive_headers=True, transitive_libs=True)
         self.requires("proxylog/0.1.0", transitive_headers=True, transitive_libs=True)
         self.requires("fmt/12.1.0", transitive_headers=True, transitive_libs=True)
-        self.requires(
-            "nlohmann_json/3.11.3", transitive_headers=True, transitive_libs=True
-        )
+        self.requires("nlohmann_json/3.11.3")
         if self.options.with_pugixml:
-            self.requires("pugixml/1.14", transitive_headers=True, transitive_libs=True)
+            self.requires("pugixml/1.14")
         if self.options.with_xerces:
-            self.requires("xerces-c/3.3.0", transitive_headers=True, transitive_libs=True)
+            self.requires("xerces-c/3.3.0")
 
     def build_requirements(self):
         self.test_requires("catch2/3.8.0")
