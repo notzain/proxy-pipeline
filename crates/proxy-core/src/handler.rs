@@ -10,7 +10,21 @@ use crate::telemetry::now_epoch_ns;
 use crate::traits::{HandlerProtocol, HandlerRole};
 use metrics::{counter, histogram, Counter, Histogram};
 use smallvec::SmallVec;
+use std::time::Duration;
 use tracing::{debug, warn};
+
+/// Scheduling directive returned by [`Handler::step`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepAction {
+    /// Invoke `step()` again immediately without sleeping.
+    RepeatNow,
+    /// Wait the given duration after `step()` returns before invoking it again (fixed delay).
+    RepeatAfter(Duration),
+    /// Maintain a fixed cadence relative to when `step()` started (fixed rate).
+    RepeatEvery(Duration),
+    /// Stop invoking `step()` while keeping the handler alive for input channels.
+    RepeatNever,
+}
 
 /// Pre-resolved `metrics` facade handles for the hot dispatch path.
 #[derive(Clone)]
@@ -142,8 +156,11 @@ pub trait Handler: Send + Sync {
         }
     }
 
-    /// Periodic hook called at a deterministic interval by the execution strategy.
-    fn step(&self) {}
+    /// Periodic hook called by the execution strategy according to the returned [`StepAction`].
+    /// Defaults to [`StepAction::RepeatNever`].
+    fn step(&self) -> StepAction {
+        StepAction::RepeatNever
+    }
 }
 
 /// Forwards a single `MessageView` to `channel`, returning `Forwarded` on success or `Dropped(503)` on failure.

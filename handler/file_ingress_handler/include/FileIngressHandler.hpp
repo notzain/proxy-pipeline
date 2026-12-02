@@ -23,7 +23,7 @@ public:
         return Core::Handler::HandlerRole::ExternalIngress;
     }
 
-    void step() override;
+    Core::Handler::StepAction step() override;
 
 private:
     void processWatchDirectory();
@@ -32,7 +32,6 @@ private:
     std::unordered_set<std::string> m_forwardedFiles;
     bool m_deleteSource { true };
     std::chrono::milliseconds m_pollInterval { 50 };
-    std::chrono::steady_clock::time_point m_lastPollTime { };
 };
 
 } // namespace Proxy::Handler

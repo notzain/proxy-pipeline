@@ -2,6 +2,7 @@ pub mod dedicated;
 pub mod dispatch;
 pub mod pool;
 pub mod sequential;
+pub mod step_scheduler;
 
 pub use dedicated::DedicatedThreadStrategy;
 pub use pool::ThreadPoolStrategy;

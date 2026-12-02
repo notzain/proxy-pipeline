@@ -18,7 +18,7 @@ output_channels = ["orders_raw"]
 [handlers.config]
 "dummy.message" = "<order><customer>DefenseOps</customer><item>TelemetryRadarUnit</item><quantity>42</quantity></order>"
 "dummy.delay_ms" = 0
-"dummy.count" = 10000
+"dummy.count" = 100000
 
 # C++ XML Verification Handler checking against order.xsd (libxml2)
 [[handlers]]
@@ -36,4 +36,4 @@ type = "perf_sink_handler"
 input_channels = ["orders_verified"]
 [handlers.config]
 "perf.interval_ms" = 500
-"perf.target_count" = 10000
+"perf.target_count" = 100000

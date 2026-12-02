@@ -6,6 +6,7 @@
 #include "core/pipeline/InspectionHeader.hpp"
 #include "core/pipeline/InspectionView.hpp"
 #include "log/Log.hpp"
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -21,9 +22,14 @@ bool GatherHandler::onConfigure(const Core::Config::Configuration& config)
     return true;
 }
 
-void GatherHandler::step()
+Core::Handler::StepAction GatherHandler::step()
 {
     evictExpiredEntries();
+    const auto interval = std::clamp(
+        m_timeout / 2,
+        std::chrono::milliseconds(10),
+        std::chrono::milliseconds(250));
+    return Core::Handler::RepeatAfter(interval);
 }
 
 void GatherHandler::evictExpiredEntries()

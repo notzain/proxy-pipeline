@@ -77,9 +77,9 @@ impl Handler for SerializedHandler {
         );
     }
 
-    fn step(&self) {
+    fn step(&self) -> crate::handler::StepAction {
         let _guard = self.lock.lock().unwrap();
-        self.inner.step();
+        self.inner.step()
     }
 }
 

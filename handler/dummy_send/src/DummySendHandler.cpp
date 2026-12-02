@@ -4,6 +4,7 @@
 #include "common/memory/ByteView.hpp"
 #include "core/config/Configuration.hpp"
 #include "log/Log.hpp"
+#include <algorithm>
 #include <utility>
 
 namespace Proxy::Handler {
@@ -12,23 +13,35 @@ bool DummySendHandler::onConfigure(const Core::Config::Configuration& config)
 {
     m_messageText = config.getOr<std::string>("dummy.message", "Hello from DummySend!");
 
-    int delayMs = config.getOr<int>("dummy.delay_ms", 1000);
+    const int delayMs = std::max(0, config.getOr<int>("dummy.delay_ms", 1000));
     m_delay = std::chrono::milliseconds(delayMs);
-    m_lastSendTime = std::chrono::steady_clock::now() - m_delay;
+
+    const std::int64_t count = config.getOr<std::int64_t>("dummy.count", 0);
+    m_maxCount = count > 0 ? static_cast<std::uint64_t>(count) : 0;
+    m_sentCount = 0;
 
     return true;
 }
 
-void DummySendHandler::step()
+Core::Handler::StepAction DummySendHandler::step()
 {
-    auto now = std::chrono::steady_clock::now();
-    if (now - m_lastSendTime >= m_delay) {
-        m_lastSendTime = now;
-
-        auto& outChan = outputChannel();
-        // PROXY_LOG_INFO("Sending message to channel '{}': {}", outChan.name(), m_messageText);
-        outChan.send(Backend::MessageView(Common::Memory::ByteView(m_messageText)));
+    if (m_maxCount > 0 && m_sentCount >= m_maxCount) {
+        return Core::Handler::RepeatNever { };
     }
+
+    auto& outChan = outputChannel();
+    if (!outChan.send(Backend::MessageView(Common::Memory::ByteView(m_messageText)))) {
+        return Core::Handler::RepeatAfter(std::chrono::milliseconds(10));
+    }
+    ++m_sentCount;
+
+    if (m_maxCount > 0 && m_sentCount >= m_maxCount) {
+        return Core::Handler::RepeatNever { };
+    }
+    if (m_delay.count() <= 0) {
+        return Core::Handler::RepeatNow { };
+    }
+    return Core::Handler::RepeatEvery(m_delay);
 }
 
 } // namespace Proxy::Handler

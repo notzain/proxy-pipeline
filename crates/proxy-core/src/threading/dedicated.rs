@@ -7,22 +7,13 @@ use crate::handler::{DispatchMetrics, Handler};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tracing::error;
 
 /// Dedicated thread strategy: spawns one dedicated worker thread per input channel,
-/// while running deterministic `step()` ticks on the coordinator thread.
-pub struct DedicatedThreadStrategy {
-    step_interval: Duration,
-}
-
-impl Default for DedicatedThreadStrategy {
-    fn default() -> Self {
-        Self {
-            step_interval: Duration::from_millis(50),
-        }
-    }
-}
+/// while running `step()` ticks on the coordinator thread according to `StepAction`.
+#[derive(Default)]
+pub struct DedicatedThreadStrategy;
 
 impl DedicatedThreadStrategy {
     pub fn new() -> Self {
@@ -84,19 +75,11 @@ impl DedicatedThreadStrategy {
             }));
         }
 
-        // Run deterministic step() ticks on the coordinator thread so a blocked or paused
-        // input channel never stalls or drifts step() timing.
-        let mut last_step = Instant::now();
-        while running.load(Ordering::Relaxed) {
-            thread::sleep(self.step_interval.min(Duration::from_millis(10)));
-            if !running.load(Ordering::Relaxed) {
-                break;
-            }
-            if last_step.elapsed() >= self.step_interval {
-                handler.step();
-                last_step = Instant::now();
-            }
-        }
+        // Run step() ticks on the coordinator thread according to the returned StepAction.
+        crate::threading::step_scheduler::run_coordinator_step_loop(
+            handler.as_ref(),
+            running.as_ref(),
+        );
 
         for handle in join_handles {
             let _ = handle.join();

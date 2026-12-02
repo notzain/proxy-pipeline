@@ -300,7 +300,6 @@ TEST_CASE("HandlerRunner::configure applies global log.* options for all handler
         {
         }
         bool onConfigure(const Core::Config::Configuration&) override { return true; }
-        void step() override { }
     };
 
     Proxy::Backend::InProc::InProcBackend backend;

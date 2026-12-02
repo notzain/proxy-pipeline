@@ -1,8 +1,8 @@
 #include "backend/IBackend.hpp"
 #include "backend/channel/IInputChannel.hpp"
 #include "backend/channel/IOutputChannel.hpp"
-#include "backend/message/MessageResult.hpp"
 #include "backend/message/EnvelopeEncoder.hpp"
+#include "backend/message/MessageResult.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/compat/Span.hpp"
 #include "common/memory/ByteView.hpp"
@@ -39,9 +39,10 @@ public:
         return Backend::Consumed { };
     }
 
-    void step() override
+    Core::Handler::StepAction step() override
     {
         m_steps++;
+        return Core::Handler::RepeatAfter(std::chrono::milliseconds(10));
     }
 
     std::vector<std::string> m_receivedPayloads;

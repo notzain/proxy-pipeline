@@ -2,6 +2,7 @@
 
 #include "core/handler/SourceHandler.hpp"
 #include <chrono>
+#include <cstdint>
 #include <string>
 
 namespace Proxy::Handler {
@@ -25,15 +26,15 @@ public:
     [[nodiscard]] Core::Handler::HandlerRole role() const noexcept override { return Core::Handler::HandlerRole::Generator; }
 
     /**
-     * @brief Periodic step callback executed by IHandler's event loop.
-     * Checks if the delay duration has elapsed, and if so, sends the message blob to the output channel.
+     * @brief Emits one message per invocation and returns the next scheduling directive.
      */
-    void step() override;
+    Core::Handler::StepAction step() override;
 
 private:
     std::string m_messageText;
     std::chrono::milliseconds m_delay { 1000 };
-    std::chrono::steady_clock::time_point m_lastSendTime { std::chrono::steady_clock::now() };
+    std::uint64_t m_maxCount { 0 };
+    std::uint64_t m_sentCount { 0 };
 };
 
 } // namespace Proxy::Handler

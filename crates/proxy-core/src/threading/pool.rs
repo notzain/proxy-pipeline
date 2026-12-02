@@ -9,7 +9,7 @@ use crossbeam_channel::{bounded, Receiver, SendTimeoutError, Sender};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tracing::{error, info};
 
 /// Thread pool strategy powered by **Crossbeam** lock-free bounded channels,
@@ -19,7 +19,6 @@ pub struct ThreadPoolStrategy {
     worker_threads: usize,
     queue_capacity: usize,
     strict_fifo: bool,
-    step_interval: Duration,
 }
 
 impl Default for ThreadPoolStrategy {
@@ -28,7 +27,6 @@ impl Default for ThreadPoolStrategy {
             worker_threads: 0,
             queue_capacity: 4096,
             strict_fifo: true,
-            step_interval: Duration::from_millis(50),
         }
     }
 }
@@ -294,18 +292,11 @@ impl ThreadPoolStrategy {
             }));
         }
 
-        // Run deterministic step() ticks on the coordinator thread.
-        let mut last_step = Instant::now();
-        while running.load(Ordering::Relaxed) {
-            thread::sleep(self.step_interval.min(Duration::from_millis(10)));
-            if !running.load(Ordering::Relaxed) {
-                break;
-            }
-            if last_step.elapsed() >= self.step_interval {
-                handler.step();
-                last_step = Instant::now();
-            }
-        }
+        // Run step() ticks on the coordinator thread according to the returned StepAction.
+        crate::threading::step_scheduler::run_coordinator_step_loop(
+            handler.as_ref(),
+            running.as_ref(),
+        );
 
         for handle in ingress_handles {
             let _ = handle.join();

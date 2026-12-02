@@ -52,16 +52,14 @@ function(proxy_add_rust_handler handler_base_name)
         set(cargo_target_output "${CMAKE_SOURCE_DIR}/target/${cargo_profile_dir}/${target_exec}")
         set(final_dest "${bin_dir}/${target_exec}")
 
-        add_custom_command(
-            OUTPUT "${final_dest}"
+        add_custom_target("${target_exec}_cargo" ALL
             COMMAND ${CARGO_EXECUTABLE} build -p ${ARG_PACKAGE} --bin ${target_exec} ${cargo_profile_flag}
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${cargo_target_output}" "${final_dest}"
+            BYPRODUCTS "${final_dest}"
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
             COMMENT "Building Rust target ${target_exec} with Cargo and copying to bin/"
             VERBATIM
         )
-
-        add_custom_target("${target_exec}_cargo" ALL DEPENDS "${final_dest}")
 
         # Register generated handler target so proxy_export_targets_manifest captures it!
         set_property(GLOBAL APPEND PROPERTY PROXY_HANDLER_TARGETS "${target_exec}")

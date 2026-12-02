@@ -213,8 +213,9 @@ void IHandler::processFrames(
     return m_backend;
 }
 
-void IHandler::step()
+StepAction IHandler::step()
 {
+    return RepeatNever { };
 }
 
 Common::Types::Result<::Backend::Forwarded, ::Backend::Dropped> IHandler::tryForwardTo(
