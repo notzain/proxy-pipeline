@@ -125,16 +125,6 @@ TEST_CASE("Proxy::Log custom ILogSink implementation", "[log]")
     Proxy::Log::init(std::make_unique<Proxy::Log::ConsoleLogSink>());
 }
 
-TEST_CASE("Proxy::Log compile-time extractStem", "[log]")
-{
-    using Proxy::Log::Detail::extractStem;
-    STATIC_CHECK(extractStem("/path/to/GatherHandler.cpp") == "GatherHandler");
-    STATIC_CHECK(extractStem("C:\\source\\dummy_receive\\DummyReceiveHandler.cpp") == "DummyReceiveHandler");
-    STATIC_CHECK(extractStem("MyFile.hpp") == "MyFile");
-    STATIC_CHECK(extractStem("Plain") == "Plain");
-    STATIC_CHECK(extractStem("") == "");
-}
-
 class StructuredCaptureSink : public Proxy::Log::ILogSink {
 public:
     void log(Proxy::Log::Level level, std::string_view message) override
@@ -147,7 +137,6 @@ public:
     {
         lastRecord = record;
         lastMessage = std::string(record.message);
-        lastComponent = std::string(record.component);
         lastFields.clear();
         for (size_t i = 0; i < record.fieldCount; ++i) {
             lastFields.push_back(record.fields[i]);
@@ -159,7 +148,6 @@ public:
     [[nodiscard]] Proxy::Log::Level getLevel() const override { return m_level; }
 
     std::string lastMessage;
-    std::string lastComponent;
     Proxy::Log::Level lastLevel { Proxy::Log::Level::Info };
     Proxy::Log::StructuredLogRecord lastRecord;
     std::vector<Proxy::Log::LogField> lastFields;
@@ -178,7 +166,6 @@ TEST_CASE("Proxy::Log PROXY_LOG macros with named placeholders and dual-mode aut
     SECTION("Simple message without arguments")
     {
         PROXY_LOG_INFO("Processing started");
-        CHECK(sink->lastComponent == "TestLog");
         CHECK(sink->lastMessage == "Processing started");
         CHECK(sink->lastFields.empty());
     }
@@ -189,7 +176,6 @@ TEST_CASE("Proxy::Log PROXY_LOG macros with named placeholders and dual-mode aut
         std::string_view ch = "udp_in";
         PROXY_LOG_INFO("Channel {channel} received {bytes} bytes", ch, bytes);
 
-        CHECK(sink->lastComponent == "TestLog");
         CHECK(sink->lastMessage == "Channel udp_in received 512 bytes");
         REQUIRE(sink->lastFields.size() == 2);
         CHECK(sink->lastFields[0].key() == "channel");
@@ -204,7 +190,6 @@ TEST_CASE("Proxy::Log PROXY_LOG macros with named placeholders and dual-mode aut
         bool isThrottled = true;
         PROXY_LOG_WARN("Buffer overflow occurred", droppedCount, isThrottled);
 
-        CHECK(sink->lastComponent == "TestLog");
         CHECK(sink->lastMessage == "Buffer overflow occurred");
         CHECK(sink->lastRecord.isInterpolated == false);
         REQUIRE(sink->lastFields.size() == 2);
@@ -220,7 +205,6 @@ TEST_CASE("Proxy::Log PROXY_LOG macros with named placeholders and dual-mode aut
         int messageSize = 128;
         PROXY_LOG_INFO("Sending message to channel '{}': {} bytes", channel, messageSize);
 
-        CHECK(sink->lastComponent == "TestLog");
         CHECK(sink->lastMessage == "Sending message to channel 'udp_data_link': 128 bytes");
         CHECK(sink->lastRecord.isInterpolated == true);
         REQUIRE(sink->lastFields.size() == 2);
@@ -255,7 +239,7 @@ TEST_CASE("Proxy::Log JsonLogSink serialization to file", "[log]")
     std::string content((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
     stream.close();
 
-    CHECK(content.find("\"component\":\"TestLog\"") != std::string::npos);
+    CHECK(content.find("\"file\":\"TestLog.cpp\"") != std::string::npos);
     CHECK(content.find("\"packet_id\":42") != std::string::npos);
     CHECK(content.find("\"target\":\"node_alpha\"") != std::string::npos);
     CHECK(content.find("\"level\":\"INFO\"") != std::string::npos);
@@ -272,7 +256,7 @@ TEST_CASE("Proxy::Log format options emit filename, function, line, and column",
     Proxy::Log::setLevel(Proxy::Log::Level::Info);
 
     Proxy::Log::LogFormatOptions opts;
-    opts.includeFilename = true;
+    opts.filename = Proxy::Log::LogFilenameMode::Full;
     opts.includeFunction = true;
     opts.includeLine = true;
     opts.includeColumn = true;
@@ -282,9 +266,38 @@ TEST_CASE("Proxy::Log format options emit filename, function, line, and column",
 
     REQUIRE(rawSink->messages.size() == 1);
     const auto& line = rawSink->messages[0];
-    CHECK(line.find("[TestLog] ") != std::string::npos);
-    CHECK(line.find("TestLog.cpp:") != std::string::npos);
+    CHECK(line.find("[TestLog] ") == std::string::npos);
+    CHECK(line.find("[TestLog.cpp:") != std::string::npos);
     CHECK(line.find("Hello formatted world") != std::string::npos);
+
+    // Stem mode without line number
+    opts.filename = Proxy::Log::LogFilenameMode::Stem;
+    opts.includeFunction = false;
+    opts.includeLine = false;
+    opts.includeColumn = false;
+    Proxy::Log::setFormatOptions(opts);
+
+    PROXY_LOG_INFO("Stem only");
+    REQUIRE(rawSink->messages.size() == 2);
+    CHECK(rawSink->messages[1] == "[TestLog] Stem only");
+
+    // Stem mode with line number
+    opts.includeLine = true;
+    Proxy::Log::setFormatOptions(opts);
+
+    PROXY_LOG_INFO("Stem with line");
+    REQUIRE(rawSink->messages.size() == 3);
+    CHECK(rawSink->messages[2].find("[TestLog:") != std::string::npos);
+    CHECK(rawSink->messages[2].find(".cpp") == std::string::npos);
+
+    // None mode without line number
+    opts.filename = Proxy::Log::LogFilenameMode::None;
+    opts.includeLine = false;
+    Proxy::Log::setFormatOptions(opts);
+
+    PROXY_LOG_INFO("Bare message");
+    REQUIRE(rawSink->messages.size() == 4);
+    CHECK(rawSink->messages[3] == "Bare message");
 
     // Reset global state for subsequent tests
     Proxy::Log::setFormatOptions(Proxy::Log::LogFormatOptions { });
@@ -309,7 +322,7 @@ TEST_CASE("HandlerRunner::configure applies global log.* options for all handler
     auto cfg = Core::Config::Configuration::fromJson(R"({
         "log": {
             "level": "debug",
-            "filename": true,
+            "filename": "stem",
             "function": true,
             "line": true,
             "column": true
@@ -321,7 +334,7 @@ TEST_CASE("HandlerRunner::configure applies global log.* options for all handler
     CHECK(Proxy::Log::getLevel() == Proxy::Log::Level::Debug);
 
     const auto opts = Proxy::Log::getFormatOptions();
-    CHECK(opts.includeFilename);
+    CHECK(opts.filename == Proxy::Log::LogFilenameMode::Stem);
     CHECK(opts.includeFunction);
     CHECK(opts.includeLine);
     CHECK(opts.includeColumn);
@@ -334,7 +347,7 @@ TEST_CASE("HandlerRunner::configure applies global log.* options for all handler
 TEST_CASE("Proxy::Log sensible defaults omit logger name", "[log]")
 {
     const Proxy::Log::LogFormatOptions defaults;
-    CHECK(defaults.includeFilename);
+    CHECK(defaults.filename == Proxy::Log::LogFilenameMode::Full);
     CHECK(defaults.includeLine);
     CHECK_FALSE(defaults.includeFunction);
     CHECK_FALSE(defaults.includeColumn);
@@ -363,7 +376,7 @@ TEST_CASE("Proxy::Log sensible defaults omit logger name", "[log]")
     const auto jsonFile = testDir / "test.jsonl";
     Proxy::Log::init(std::make_unique<Proxy::Log::JsonLogSink>(jsonFile.string(), false));
     Proxy::Log::LogFormatOptions jsonOpts;
-    jsonOpts.includeFilename = true;
+    jsonOpts.filename = Proxy::Log::LogFilenameMode::Full;
     jsonOpts.includeFunction = true;
     jsonOpts.includeLine = true;
     jsonOpts.includeColumn = true;

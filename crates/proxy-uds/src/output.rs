@@ -98,6 +98,10 @@ impl OutputChannel for UdsOutputChannel {
         &self.name
     }
 
+    fn is_ready(&self) -> bool {
+        self.ensure_connected().is_ok()
+    }
+
     fn send(&self, data: &[u8]) -> Result<usize, ChannelError> {
         self.send_with_retry(|| self.socket.send(data))
     }
@@ -113,5 +117,42 @@ impl OutputChannel for UdsOutputChannel {
             )
             .map_err(|errno| std::io::Error::from_raw_os_error(errno as i32))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::UdsInputChannel;
+    use std::time::Duration;
+
+    #[test]
+    fn test_uds_output_readiness_tracks_bound_input() {
+        let path = std::env::temp_dir().join(format!(
+            "proxy_uds_ready_test_{}_{}.sock",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        let tx = UdsOutputChannel::connect("out", &path).unwrap();
+        assert!(!tx.is_ready());
+        assert!(!tx.wait_until_ready(Duration::from_millis(15)));
+
+        let bind_path = path.clone();
+        let binder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            let _rx = UdsInputChannel::bind("in", &bind_path).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        });
+
+        assert!(tx.wait_until_ready(Duration::from_millis(500)));
+        assert!(tx.is_ready());
+
+        binder.join().unwrap();
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -9,9 +9,16 @@ registering them in PROXY_HANDLER_TARGETS for manifest.json and GitLab CI
 child-pipeline.yml generation.
 #]=======================================================================]
 
-find_program(CARGO_EXECUTABLE cargo REQUIRED)
+find_program(CARGO_EXECUTABLE cargo)
+if(NOT CARGO_EXECUTABLE)
+    message(STATUS "Cargo not found; Rust handlers will be skipped")
+endif()
 
 function(proxy_add_rust_handler handler_base_name)
+    if(NOT CARGO_EXECUTABLE)
+        return()
+    endif()
+
     cmake_parse_arguments(ARG "" "ROLE;PROTOCOL;PACKAGE" "BACKENDS" ${ARGN})
 
     if(NOT ARG_PACKAGE)

@@ -226,9 +226,48 @@ impl HandlerRunner {
         &self.backend
     }
 
-    /// Transfers ownership of the pre-bound output channels to the handler.
+    /// Waits for all bound output channels to become ready (up to `channel.ready_timeout_ms`,
+    /// default 2000 ms) using a single shared deadline, then transfers ownership to the handler.
     pub fn take_output_channels(&mut self) -> Vec<Box<dyn OutputChannel>> {
+        self.wait_for_output_channels_ready();
         std::mem::take(&mut self.output_channels)
+    }
+
+    fn wait_for_output_channels_ready(&self) {
+        if self.output_channels.is_empty() {
+            return;
+        }
+        let timeout_ms: u64 = self.config.get_or("channel.ready_timeout_ms", 2000);
+        if timeout_ms == 0 {
+            return;
+        }
+        if self.output_channels.iter().all(|ch| ch.is_ready()) {
+            return;
+        }
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+        let poll_interval = std::time::Duration::from_millis(5);
+        while self.running.load(Ordering::Relaxed) {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let remaining = deadline - now;
+            std::thread::sleep(poll_interval.min(remaining));
+            if self.output_channels.iter().all(|ch| ch.is_ready()) {
+                return;
+            }
+        }
+
+        for ch in &self.output_channels {
+            if !ch.is_ready() {
+                tracing::warn!(
+                    channel = %ch.name(),
+                    timeout_ms,
+                    "Output channel not ready after timeout; starting anyway"
+                );
+            }
+        }
     }
 
     /// Sets or overrides the execution strategy.

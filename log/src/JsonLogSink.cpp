@@ -112,7 +112,6 @@ void JsonLogSink::log(Level level, std::string_view message)
 {
     StructuredLogRecord record;
     record.level = level;
-    record.component = "";
     record.message = message;
     logStructured(record);
 }
@@ -129,16 +128,11 @@ void JsonLogSink::logStructured(const StructuredLogRecord& record)
         static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000),
         levelToString(record.level));
 
-    if (!record.component.empty()) {
-        buf.append(std::string_view(",\"component\":\""));
-        escapeJsonStringTo(buf, record.component);
-        buf.push_back('"');
-    }
-
     const auto opts = getFormatOptions();
-    if (opts.includeFilename && !record.file.empty()) {
+    const auto formattedFile = Detail::formatFilename(record.file, opts.filename);
+    if (!formattedFile.empty()) {
         buf.append(std::string_view(",\"file\":\""));
-        escapeJsonStringTo(buf, Detail::extractFilename(record.file));
+        escapeJsonStringTo(buf, formattedFile);
         buf.push_back('"');
     }
     if (opts.includeFunction && !record.function.empty()) {

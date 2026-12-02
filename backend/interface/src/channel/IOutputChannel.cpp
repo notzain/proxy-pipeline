@@ -3,7 +3,9 @@
 #include "backend/message/EnvelopeHeader.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/memory/SmallSpanBuffer.hpp"
+#include <algorithm>
 #include <array>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -134,6 +136,35 @@ std::size_t IOutputChannel::sendBatch(Common::Compat::span<const MessageView> me
         }
     }
     return count;
+}
+
+bool IOutputChannel::isReady() noexcept
+{
+    return true;
+}
+
+bool IOutputChannel::waitUntilReady(std::chrono::milliseconds timeout) noexcept
+{
+    if (isReady()) {
+        return true;
+    }
+    if (timeout.count() <= 0) {
+        return false;
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    constexpr auto pollInterval = std::chrono::milliseconds(5);
+    while (true) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            return isReady();
+        }
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+        std::this_thread::sleep_for(std::min(pollInterval, std::max(std::chrono::milliseconds(1), remaining)));
+        if (isReady()) {
+            return true;
+        }
+    }
 }
 
 } // namespace Backend

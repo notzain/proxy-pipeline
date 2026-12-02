@@ -65,16 +65,26 @@ inline void applyDefaultSpdlogPattern(spdlog::logger& logger)
     return (pos == std::string_view::npos) ? path : path.substr(pos + 1);
 }
 
+[[nodiscard]] inline std::string_view formatFilename(std::string_view path, LogFilenameMode mode) noexcept
+{
+    if (mode == LogFilenameMode::None || path.empty()) {
+        return { };
+    }
+    const auto filename = extractFilename(path);
+    if (mode == LogFilenameMode::Stem) {
+        const auto dot = filename.find_last_of('.');
+        return (dot == std::string_view::npos) ? filename : filename.substr(0, dot);
+    }
+    return filename;
+}
+
 inline void formatStructuredText(
     fmt::memory_buffer& buf,
     const StructuredLogRecord& record,
     const LogFormatOptions& opts)
 {
-    if (!record.component.empty()) {
-        fmt::format_to(std::back_inserter(buf), "[{}] ", record.component);
-    }
-
-    const bool hasFile = opts.includeFilename && !record.file.empty();
+    const auto formattedFile = formatFilename(record.file, opts.filename);
+    const bool hasFile = !formattedFile.empty();
     const bool hasLine = opts.includeLine && record.line > 0;
     const bool hasCol = opts.includeColumn && record.column > 0;
     const bool hasFunc = opts.includeFunction && !record.function.empty();
@@ -83,7 +93,7 @@ inline void formatStructuredText(
         buf.push_back('[');
         bool needSpace = false;
         if (hasFile) {
-            buf.append(extractFilename(record.file));
+            buf.append(formattedFile);
             needSpace = true;
         }
         if (hasLine) {

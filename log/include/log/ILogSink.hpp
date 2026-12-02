@@ -19,10 +19,19 @@ enum class Level : std::uint8_t {
 };
 
 /**
+ * @brief Controls how source filenames are rendered in log output.
+ */
+enum class LogFilenameMode : std::uint8_t {
+    None, ///< Omit filename completely.
+    Stem, ///< Emit filename without extension (e.g. `UdsInputChannel`).
+    Full ///< Emit filename with extension (e.g. `UdsInputChannel.cpp`).
+};
+
+/**
  * @brief Controls optional source-location metadata fields emitted by a sink.
  */
 struct LogFormatOptions {
-    bool includeFilename { true };
+    LogFilenameMode filename { LogFilenameMode::Full };
     bool includeFunction { false };
     bool includeLine { true };
     bool includeColumn { false };
@@ -44,7 +53,7 @@ public:
     virtual void log(Level level, std::string_view message) = 0;
 
     /**
-     * @brief Emits a structured log record with key-value fields and component tag.
+     * @brief Emits a structured log record with key-value fields and optional source location.
      *
      * Default implementation delegates to log(level, message) for backward compatibility.
      *
