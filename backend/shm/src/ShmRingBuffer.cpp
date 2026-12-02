@@ -250,8 +250,20 @@ bool ShmRingBuffer::pushSegments(
     }
 
     auto& state = *m_state;
+    const std::uint64_t mask = state.capacity - 1;
     const bool isStaged = (totalBytes > state.slab.blockSize());
     const bool isIndirect = (!isStaged && totalBytes > MaxPayloadBytes);
+
+    // Pre-check ring availability before allocating a slab block or staging a Tier-3 file,
+    // avoiding file create/unlink churn under backpressure retry loops.
+    if (isIndirect || isStaged) {
+        const std::uint64_t probePos = state.header->writeIndex.load(std::memory_order_relaxed);
+        const std::uint64_t probeSeq = state.slots[probePos & mask].sequence.load(std::memory_order_acquire);
+        if (static_cast<std::int64_t>(probeSeq) - static_cast<std::int64_t>(probePos) < 0) {
+            return false;
+        }
+    }
+
     std::uint32_t slabIdx = ShmSlabAllocator::InvalidIndex;
     StagedWriteResult staged;
 
@@ -275,7 +287,6 @@ bool ShmRingBuffer::pushSegments(
         }
     }
 
-    const std::uint64_t mask = state.capacity - 1;
     std::uint64_t pos = state.header->writeIndex.load(std::memory_order_relaxed);
 
     while (true) {

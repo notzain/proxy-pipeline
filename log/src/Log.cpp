@@ -2,12 +2,13 @@
 #include "log/ConsoleLogSink.hpp"
 #include "log/Structured.hpp"
 #include <atomic>
+#include <memory>
 #include <mutex>
 
 namespace {
 
 std::mutex g_loggerMutex;
-std::unique_ptr<Proxy::Log::ILogSink> g_currentSink;
+std::shared_ptr<Proxy::Log::ILogSink> g_currentSink;
 
 /// Sentinel stored in g_cachedLevel until the active sink's level has been read once.
 constexpr auto LevelUnknown = static_cast<std::uint8_t>(0xFF);
@@ -15,18 +16,26 @@ constexpr auto LevelUnknown = static_cast<std::uint8_t>(0xFF);
 /// Lock-free mirror of the active sink's level, consulted by shouldLog() on hot paths.
 std::atomic<std::uint8_t> g_cachedLevel { LevelUnknown };
 
-Proxy::Log::ILogSink& getActiveSink()
+/// Returns the active sink (creating default ConsoleLogSink if unset). Caller must hold g_loggerMutex.
+std::shared_ptr<Proxy::Log::ILogSink> getActiveSinkLocked()
 {
     if (!g_currentSink) {
-        g_currentSink = std::make_unique<Proxy::Log::ConsoleLogSink>();
+        g_currentSink = std::make_shared<Proxy::Log::ConsoleLogSink>();
     }
-    return *g_currentSink;
+    return g_currentSink;
+}
+
+/// Takes a thread-safe snapshot of the active sink so blocking sink I/O runs outside g_loggerMutex.
+std::shared_ptr<Proxy::Log::ILogSink> snapshotActiveSink()
+{
+    std::lock_guard<std::mutex> lock(g_loggerMutex);
+    return getActiveSinkLocked();
 }
 
 /// Refreshes the cached level from the active sink. Caller must hold g_loggerMutex.
-void refreshCachedLevel()
+void refreshCachedLevelLocked()
 {
-    g_cachedLevel.store(static_cast<std::uint8_t>(getActiveSink().getLevel()), std::memory_order_relaxed);
+    g_cachedLevel.store(static_cast<std::uint8_t>(getActiveSinkLocked()->getLevel()), std::memory_order_relaxed);
 }
 
 } // namespace
@@ -38,38 +47,41 @@ void init(std::unique_ptr<ILogSink> sink)
     std::lock_guard<std::mutex> lock(g_loggerMutex);
     Level preservedLevel = g_currentSink ? g_currentSink->getLevel() : Level::Info;
     LogFormatOptions preservedOptions = g_currentSink ? g_currentSink->getFormatOptions() : LogFormatOptions { };
-    if (!sink) {
-        sink = std::make_unique<ConsoleLogSink>();
+    std::shared_ptr<ILogSink> nextSink;
+    if (sink) {
+        nextSink = std::shared_ptr<ILogSink>(std::move(sink));
+    } else {
+        nextSink = std::make_shared<ConsoleLogSink>();
     }
-    sink->setLevel(preservedLevel);
-    sink->setFormatOptions(preservedOptions);
-    g_currentSink = std::move(sink);
-    refreshCachedLevel();
+    nextSink->setLevel(preservedLevel);
+    nextSink->setFormatOptions(preservedOptions);
+    g_currentSink = std::move(nextSink);
+    refreshCachedLevelLocked();
 }
 
 void setLevel(Level level)
 {
     std::lock_guard<std::mutex> lock(g_loggerMutex);
-    getActiveSink().setLevel(level);
-    refreshCachedLevel();
+    getActiveSinkLocked()->setLevel(level);
+    refreshCachedLevelLocked();
 }
 
 Level getLevel()
 {
     std::lock_guard<std::mutex> lock(g_loggerMutex);
-    return getActiveSink().getLevel();
+    return getActiveSinkLocked()->getLevel();
 }
 
 void setFormatOptions(const LogFormatOptions& options)
 {
     std::lock_guard<std::mutex> lock(g_loggerMutex);
-    getActiveSink().setFormatOptions(options);
+    getActiveSinkLocked()->setFormatOptions(options);
 }
 
 LogFormatOptions getFormatOptions()
 {
     std::lock_guard<std::mutex> lock(g_loggerMutex);
-    return getActiveSink().getFormatOptions();
+    return getActiveSinkLocked()->getFormatOptions();
 }
 
 bool shouldLog(Level level) noexcept
@@ -77,7 +89,7 @@ bool shouldLog(Level level) noexcept
     std::uint8_t cached = g_cachedLevel.load(std::memory_order_relaxed);
     if (cached == LevelUnknown) [[unlikely]] {
         std::lock_guard<std::mutex> lock(g_loggerMutex);
-        refreshCachedLevel();
+        refreshCachedLevelLocked();
         cached = g_cachedLevel.load(std::memory_order_relaxed);
     }
     return static_cast<std::uint8_t>(level) >= cached;
@@ -85,9 +97,13 @@ bool shouldLog(Level level) noexcept
 
 void flush()
 {
-    std::lock_guard<std::mutex> lock(g_loggerMutex);
-    if (g_currentSink) {
-        g_currentSink->flush();
+    std::shared_ptr<ILogSink> sink;
+    {
+        std::lock_guard<std::mutex> lock(g_loggerMutex);
+        sink = g_currentSink;
+    }
+    if (sink) {
+        sink->flush();
     }
 }
 
@@ -96,8 +112,8 @@ void log(Level level, std::string_view message)
     if (!shouldLog(level)) {
         return;
     }
-    std::lock_guard<std::mutex> lock(g_loggerMutex);
-    getActiveSink().log(level, message);
+    auto sink = snapshotActiveSink();
+    sink->log(level, message);
 }
 
 void logStructured(const StructuredLogRecord& record)
@@ -105,8 +121,8 @@ void logStructured(const StructuredLogRecord& record)
     if (!shouldLog(record.level)) {
         return;
     }
-    std::lock_guard<std::mutex> lock(g_loggerMutex);
-    getActiveSink().logStructured(record);
+    auto sink = snapshotActiveSink();
+    sink->logStructured(record);
 }
 
 void trace(std::string_view message)
