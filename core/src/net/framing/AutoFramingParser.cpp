@@ -1,4 +1,8 @@
 #include "core/net/framing/AutoFramingParser.hpp"
+#include "core/net/framing/DelimiterFramingParser.hpp"
+#include "core/net/framing/EnvelopeFramingParser.hpp"
+#include "core/net/framing/LengthFramingParser.hpp"
+#include "core/net/framing/RawChunkFramingParser.hpp"
 #include <algorithm>
 #include <cctype>
 

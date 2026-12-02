@@ -1,15 +1,18 @@
 #pragma once
 
-#include "core/handler/SinkHandler.hpp"
+#include "core/handler/IHandler.hpp"
 
 namespace Proxy::Handler {
 
 /**
  * @brief Test handler that registers an input channel and prints received messages.
  */
-class DummyReceiveHandler : public Core::Handler::SinkHandler {
+class DummyReceiveHandler : public Core::Handler::IHandler {
 public:
-    using Core::Handler::SinkHandler::SinkHandler;
+    explicit DummyReceiveHandler(::Backend::IBackend& backend) noexcept
+        : Core::Handler::IHandler(backend, Core::Handler::TopologySpec::sink())
+    {
+    }
     ~DummyReceiveHandler() override = default;
 
     /**

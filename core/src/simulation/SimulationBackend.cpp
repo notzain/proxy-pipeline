@@ -33,9 +33,9 @@ std::unique_ptr<::Backend::IOutputChannel> SimulationBackend::createOutputChanne
     return ch;
 }
 
-bool SimulationBackend::tracksMessageResults() const noexcept
+Common::Memory::ObserverPtr<::Backend::IMessageObserver> SimulationBackend::messageObserver() noexcept
 {
-    return true;
+    return Common::Memory::ObserverPtr<::Backend::IMessageObserver>(this);
 }
 
 void SimulationBackend::onMessageResult(

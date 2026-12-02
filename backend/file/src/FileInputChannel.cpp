@@ -208,7 +208,7 @@ FileInputChannel::BatchResult FileInputChannel::receiveBatch(
 
                 const auto span = Common::Compat::span<const std::byte>(poolSlot.writable.data(), fileSize);
                 poolSlot.writable = { };
-                ::Backend::Lease lease(ctx, settleFileLease, deleteFileLease);
+                auto lease = ::Backend::Lease::make<FileLeaseContext, &settleFileLease, &deleteFileLease>(ctx);
                 frames[received].assign(span, std::move(lease), ::Backend::PayloadFormat::Enveloped);
                 ++poolUsed;
                 ++received;
@@ -232,7 +232,7 @@ FileInputChannel::BatchResult FileInputChannel::receiveBatch(
                     return failBatch(received, poolUsed, std::make_error_code(std::errc::not_enough_memory));
                 }
 
-                ::Backend::Lease lease(ctx, settleFileLease, deleteFileLease);
+                auto lease = ::Backend::Lease::make<FileLeaseContext, &settleFileLease, &deleteFileLease>(ctx);
                 frames[received].assign(std::move(*mapped), std::move(lease), ::Backend::PayloadFormat::Enveloped);
                 ++received;
             }

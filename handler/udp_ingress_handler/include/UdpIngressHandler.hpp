@@ -1,7 +1,7 @@
 #pragma once
 
 #include "common/compat/Span.hpp"
-#include "core/handler/SourceHandler.hpp"
+#include "core/handler/IHandler.hpp"
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -23,9 +23,12 @@ namespace Proxy::Handler {
  * - Extracts complete datagram payloads without network headers or transport envelopes.
  * - Forwards payloads directly to the registered output channel configured via the active backend.
  */
-class UdpIngressHandler : public Core::Handler::SourceHandler {
+class UdpIngressHandler : public Core::Handler::IHandler {
 public:
-    using Core::Handler::SourceHandler::SourceHandler;
+    explicit UdpIngressHandler(::Backend::IBackend& backend) noexcept
+        : Core::Handler::IHandler(backend, Core::Handler::TopologySpec::source())
+    {
+    }
     ~UdpIngressHandler() override = default;
 
     /**

@@ -2,7 +2,7 @@
 
 #include "Order.hpp"
 #include "common/compat/Span.hpp"
-#include "core/handler/PipelineHandler.hpp"
+#include "core/handler/IHandler.hpp"
 #include <optional>
 #include <string_view>
 
@@ -15,9 +15,12 @@ namespace Proxy::Handler {
  * Messages that satisfy validation criteria are forwarded to the configured output channel.
  * Messages that fail XML deserialization or semantic validation criteria are rejected.
  */
-class OrderValidationHandler : public Core::Handler::PipelineHandler {
+class OrderValidationHandler : public Core::Handler::IHandler {
 public:
-    using Core::Handler::PipelineHandler::PipelineHandler;
+    explicit OrderValidationHandler(::Backend::IBackend& backend) noexcept
+        : Core::Handler::IHandler(backend, Core::Handler::TopologySpec::pipeline())
+    {
+    }
 
     ~OrderValidationHandler() override;
 

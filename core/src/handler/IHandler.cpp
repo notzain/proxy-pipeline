@@ -43,11 +43,12 @@ namespace {
         Common::Compat::span<const Backend::MessageView> messages,
         Common::Compat::span<const ::Backend::MessageResult> results)
     {
-        if (!backend.tracksMessageResults()) {
+        auto observer = backend.messageObserver();
+        if (!observer) {
             return;
         }
         for (std::size_t i = 0; i < messages.size(); ++i) {
-            backend.onMessageResult(channelName, messages[i].rawBuffer(), results[i]);
+            observer->onMessageResult(channelName, messages[i].rawBuffer(), results[i]);
         }
     }
 
@@ -105,7 +106,22 @@ IHandler::IHandler(::Backend::IBackend& backend) noexcept
 {
 }
 
+IHandler::IHandler(::Backend::IBackend& backend, TopologySpec topology) noexcept
+    : m_backend(backend)
+    , m_topology(topology)
+    , m_autoBindChannels(true)
+{
+}
+
 IHandler::~IHandler() = default;
+
+bool IHandler::configureChannels(const Config::Configuration& config)
+{
+    if (!m_autoBindChannels) {
+        return true;
+    }
+    return m_channels.bind(m_backend, config, m_topology);
+}
 
 bool IHandler::configure(const Config::Configuration& config)
 {

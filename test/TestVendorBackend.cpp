@@ -1,5 +1,5 @@
-#include "backend/message/MessageResult.hpp"
 #include "backend/message/EnvelopeEncoder.hpp"
+#include "backend/message/MessageResult.hpp"
 #include "backend/message/MessageView.hpp"
 #include "backend/vendor/VendorBackend.hpp"
 #include "backend/vendor/VendorInputChannel.hpp"
@@ -623,12 +623,15 @@ TEST_CASE("VendorBackend Out-of-Band Lease Ownership & Settlement Lifecycle", "[
             bool* settled;
         } foreignState { &customContext, &customSettled };
 
-        Backend::Lease lease(
-            &foreignState,
+        static const Backend::Lease::Ops kForeignOps {
             [](void* ctx, Backend::Settlement /*outcome*/) noexcept {
                 auto* s = static_cast<ForeignState*>(ctx);
                 *s->settled = true;
-            });
+            },
+            nullptr,
+            nullptr
+        };
+        Backend::Lease lease(&foreignState, &kForeignOps);
 
         const std::string payload = "Foreign Token Payload";
         Backend::MessageView view { Common::Memory::ByteView(payload) };

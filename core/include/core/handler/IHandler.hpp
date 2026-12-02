@@ -18,6 +18,7 @@
 #include "backend/IBackend.hpp"
 #include "backend/message/MessageResult.hpp"
 #include "common/types/Result.hpp"
+#include "core/handler/ChannelBindings.hpp"
 #include "core/handler/HandlerTraits.hpp"
 #include "core/handler/StepAction.hpp"
 
@@ -48,11 +49,19 @@ public:
     using Timeout = std::chrono::milliseconds;
 
     /**
-     * @brief Constructs a handler with its transport backend.
+     * @brief Constructs a handler with its transport backend (manual channel binding).
      *
      * @param backend Backend used to create channels and report message results.
      */
     explicit IHandler(::Backend::IBackend& backend) noexcept;
+
+    /**
+     * @brief Constructs a handler with declarative channel topology bindings.
+     *
+     * @param backend Backend used to create channels and report message results.
+     * @param topology Input/output channel cardinality constraints validated during configure().
+     */
+    IHandler(::Backend::IBackend& backend, TopologySpec topology) noexcept;
 
     /**
      * @brief Virtual destructor for safe polymorphic deletion.
@@ -181,6 +190,32 @@ public:
 
     [[nodiscard]] ::Backend::IBackend& backend() noexcept;
 
+    /// @name Bound channel accessors (populated when configured with a `TopologySpec`)
+    /// @{
+    [[nodiscard]] ChannelBindings& channels() noexcept { return m_channels; }
+    [[nodiscard]] const ChannelBindings& channels() const noexcept { return m_channels; }
+    [[nodiscard]] ::Backend::IInputChannel& inputChannel() noexcept { return m_channels.inputChannel(); }
+    [[nodiscard]] ::Backend::IOutputChannel& outputChannel() noexcept { return m_channels.outputChannel(); }
+    [[nodiscard]] bool hasInputChannel() const noexcept { return m_channels.hasInputChannel(); }
+    [[nodiscard]] bool hasOutputChannel() const noexcept { return m_channels.hasOutputChannel(); }
+    [[nodiscard]] const std::vector<Common::Memory::ObserverPtr<::Backend::IInputChannel>>& inputChannels() const noexcept
+    {
+        return m_channels.inputChannels();
+    }
+    [[nodiscard]] const std::vector<Common::Memory::ObserverPtr<::Backend::IOutputChannel>>& outputChannels() const noexcept
+    {
+        return m_channels.outputChannels();
+    }
+    void setInputChannel(Common::Memory::ObserverPtr<::Backend::IInputChannel> channel) noexcept
+    {
+        m_channels.setInputChannel(channel);
+    }
+    void setOutputChannel(Common::Memory::ObserverPtr<::Backend::IOutputChannel> channel) noexcept
+    {
+        m_channels.setOutputChannel(channel);
+    }
+    /// @}
+
     /**
      * @brief Returns the bound rejection / DLQ output channel, if configured.
      */
@@ -245,16 +280,13 @@ protected:
     /**
      * @brief Channel binding hook invoked during configure().
      *
-     * Topological base classes (PipelineHandler, SinkHandler, etc.) override this to
-     * bind input/output channels automatically. By default, returns true.
+     * When the handler was constructed with a `TopologySpec`, binds `input_channels` and
+     * `output_channels` automatically via `ChannelBindings`. Otherwise returns true.
      *
      * @param config Strongly-typed key-value configuration.
      * @return true If channel configuration succeeded, false otherwise.
      */
-    virtual bool configureChannels(const Config::Configuration& /*config*/)
-    {
-        return true;
-    }
+    virtual bool configureChannels(const Config::Configuration& config);
 
     /**
      * @brief Subclass configuration hook invoked by configure() after channel binding.
@@ -271,6 +303,9 @@ protected:
 
 private:
     ::Backend::IBackend& m_backend;
+    TopologySpec m_topology { };
+    bool m_autoBindChannels { false };
+    ChannelBindings m_channels;
     Common::Memory::ObserverPtr<::Backend::IOutputChannel> m_rejectChannel;
 };
 

@@ -1,8 +1,6 @@
 #include "backend/uds/UdsBackend.hpp"
 #include "backend/uds/UdsInputChannel.hpp"
 #include "backend/uds/UdsOutputChannel.hpp"
-#include "log/ConsoleLogSink.hpp"
-#include "log/Log.hpp"
 #include <fmt/core.h>
 #include <memory>
 #include <utility>
@@ -16,7 +14,6 @@ UdsBackend::~UdsBackend() = default;
 void UdsBackend::configure(const ::Backend::IConfig& config)
 {
     m_socketPath = config.getOr<std::string>("uds.path", "/tmp/proxy_uds.sock");
-    Proxy::Log::init(std::make_unique<Proxy::Log::ConsoleLogSink>());
 }
 
 std::unique_ptr<::Backend::IInputChannel> UdsBackend::createInputChannel(std::string_view name, const ::Backend::IConfig& config)

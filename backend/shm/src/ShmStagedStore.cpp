@@ -346,7 +346,7 @@ namespace {
         if (!ctx) {
             return { };
         }
-        return ::Backend::Lease(ctx, &ShmStagedFileLease::settle, &ShmStagedFileLease::destroy);
+        return ::Backend::Lease::make<ShmStagedFileLease, &ShmStagedFileLease::settle, &ShmStagedFileLease::destroy>(ctx);
     }
 
     bool resolveStagedPayloadSlice(
@@ -584,16 +584,16 @@ std::size_t ShmStagedStore::openFrame(
 bool ShmStagedStore::isStagedRef(const ::Backend::MessageView& message) noexcept
 {
     auto lease = message.token();
-    return lease && lease->settler() == &ShmStagedFileLease::settle;
+    return lease && lease->tryAs<ShmStagedFileLease>() != nullptr;
 }
 
 StagedPassthroughRef ShmStagedStore::tryAcquirePassthrough(const ::Backend::MessageView& message) noexcept
 {
     auto lease = message.token();
-    if (!lease || lease->settler() != &ShmStagedFileLease::settle) {
+    if (!lease) {
         return { };
     }
-    auto* ctx = static_cast<ShmStagedFileLease*>(lease->context());
+    auto ctx = lease->tryAs<ShmStagedFileLease>();
     if (!ctx || ctx->header == nullptr
         || message.payload().data() != ctx->payloadPtr
         || message.payload().size() != ctx->payloadSize) {

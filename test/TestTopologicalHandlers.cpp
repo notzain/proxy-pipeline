@@ -4,11 +4,7 @@
 #include "backend/message/EnvelopeEncoder.hpp"
 #include "backend/message/MessageView.hpp"
 #include "core/config/Configuration.hpp"
-#include "core/handler/FanInHandler.hpp"
-#include "core/handler/FanOutHandler.hpp"
-#include "core/handler/PipelineHandler.hpp"
-#include "core/handler/SinkHandler.hpp"
-#include "core/handler/SourceHandler.hpp"
+#include "core/handler/IHandler.hpp"
 #include "core/simulation/SimulationBackend.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <string>
@@ -16,9 +12,12 @@
 
 namespace {
 
-class TestPipeline : public Core::Handler::PipelineHandler {
+class TestPipeline : public Core::Handler::IHandler {
 public:
-    using PipelineHandler::PipelineHandler;
+    explicit TestPipeline(::Backend::IBackend& backend) noexcept
+        : Core::Handler::IHandler(backend, Core::Handler::TopologySpec::pipeline())
+    {
+    }
 
     Backend::MessageResult onMessageReceived(std::string_view, const Backend::MessageView& message) override
     {
@@ -32,9 +31,12 @@ public:
     bool dropAll { false };
 };
 
-class TestSink : public Core::Handler::SinkHandler {
+class TestSink : public Core::Handler::IHandler {
 public:
-    using SinkHandler::SinkHandler;
+    explicit TestSink(::Backend::IBackend& backend) noexcept
+        : Core::Handler::IHandler(backend, Core::Handler::TopologySpec::sink())
+    {
+    }
 
     Backend::MessageResult onMessageReceived(std::string_view, const Backend::MessageView& message) override
     {
@@ -45,19 +47,28 @@ public:
     std::size_t receivedCount { 0 };
 };
 
-class TestSource : public Core::Handler::SourceHandler {
+class TestSource : public Core::Handler::IHandler {
 public:
-    using SourceHandler::SourceHandler;
+    explicit TestSource(::Backend::IBackend& backend) noexcept
+        : Core::Handler::IHandler(backend, Core::Handler::TopologySpec::source())
+    {
+    }
 };
 
-class TestFanIn : public Core::Handler::FanInHandler {
+class TestFanIn : public Core::Handler::IHandler {
 public:
-    using FanInHandler::FanInHandler;
+    explicit TestFanIn(::Backend::IBackend& backend) noexcept
+        : Core::Handler::IHandler(backend, Core::Handler::TopologySpec::fanIn())
+    {
+    }
 };
 
-class TestFanOut : public Core::Handler::FanOutHandler {
+class TestFanOut : public Core::Handler::IHandler {
 public:
-    using FanOutHandler::FanOutHandler;
+    explicit TestFanOut(::Backend::IBackend& backend) noexcept
+        : Core::Handler::IHandler(backend, Core::Handler::TopologySpec::fanOut())
+    {
+    }
 };
 
 } // namespace

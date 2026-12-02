@@ -1,8 +1,6 @@
 #include "backend/shm/ShmBackend.hpp"
 #include "backend/shm/ShmInputChannel.hpp"
 #include "backend/shm/ShmOutputChannel.hpp"
-#include "log/ConsoleLogSink.hpp"
-#include "log/Log.hpp"
 #include <fmt/core.h>
 #include <memory>
 #include <string>
@@ -17,7 +15,6 @@ ShmBackend::~ShmBackend() = default;
 void ShmBackend::configure(const ::Backend::IConfig& config)
 {
     m_capacity = static_cast<std::size_t>(config.getOr<int>("shm.capacity", 1024));
-    Proxy::Log::init(std::make_unique<Proxy::Log::ConsoleLogSink>());
 }
 
 std::unique_ptr<::Backend::IInputChannel> ShmBackend::createInputChannel(std::string_view name, const ::Backend::IConfig& config)

@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <sys/socket.h>
+#include <sys/types.h>
 #include <thread>
 
 namespace Common::Net {
@@ -50,14 +52,16 @@ namespace {
 
 } // namespace
 
-ssize_t sendConnectedDatagram(
+std::ptrdiff_t sendConnectedDatagram(
     int socketFd,
     std::atomic<bool>& connected,
-    const sockaddr* destAddr,
-    socklen_t destAddrLen,
+    const void* rawDestAddr,
+    std::size_t rawDestAddrLen,
     Common::Compat::span<const std::byte> message,
     bool refreshOnReachabilityError)
 {
+    const auto* destAddr = static_cast<const sockaddr*>(rawDestAddr);
+    const auto destAddrLen = static_cast<socklen_t>(rawDestAddrLen);
     ssize_t sent = -1;
     if (connected.load(std::memory_order_relaxed)) {
         sent = ::send(socketFd, reinterpret_cast<const char*>(message.data()), message.size(), 0);
@@ -89,7 +93,7 @@ ssize_t sendConnectedDatagram(
     return sent;
 }
 
-ssize_t sendConnectedDatagram(
+std::ptrdiff_t sendConnectedDatagram(
     int socketFd,
     std::atomic<bool>& connected,
     const SocketAddress& destAddr,
@@ -105,8 +109,8 @@ ssize_t sendConnectedDatagram(
     return sendConnectedDatagram(
         socketFd,
         connected,
-        reinterpret_cast<const sockaddr*>(&ss),
-        static_cast<socklen_t>(addrLen),
+        &ss,
+        addrLen,
         message,
         refreshOnReachabilityError);
 }

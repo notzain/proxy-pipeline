@@ -4,8 +4,6 @@
 #include "backend/message/MessageView.hpp"
 #include "common/net/SocketAddress.hpp"
 #include "common/net/SocketOps.hpp"
-#include "log/ConsoleLogSink.hpp"
-#include "log/Log.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -78,11 +76,6 @@ void SimBackend::configure(const ::Backend::IConfig& config)
     m_telemetryPort = config.getOr<int>("sim.event_port", 8092);
     m_eventSockPath = config.getOr<std::string>("sim.event_sock", "/tmp/proxy_sim_events.sock");
     m_handlerName = config.getOr<std::string>("sim.handler_name", config.getOr<std::string>("telemetry.prefix", "handler"));
-
-    bool logConsole = config.getOr<bool>("log.console", true);
-    if (logConsole) {
-        Proxy::Log::init(std::make_unique<Proxy::Log::ConsoleLogSink>());
-    }
 }
 
 std::unique_ptr<::Backend::IInputChannel> SimBackend::createInputChannel(
@@ -117,9 +110,9 @@ std::unique_ptr<::Backend::IOutputChannel> SimBackend::createOutputChannel(
         m_handlerName);
 }
 
-bool SimBackend::tracksMessageResults() const noexcept
+Common::Memory::ObserverPtr<::Backend::IMessageObserver> SimBackend::messageObserver() noexcept
 {
-    return true;
+    return Common::Memory::ObserverPtr<::Backend::IMessageObserver>(this);
 }
 
 void SimBackend::onMessageResult(

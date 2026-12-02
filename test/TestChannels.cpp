@@ -673,22 +673,33 @@ TEST_CASE("HandlerRunner stops safely after SIGTERM", "[channel][core][signal]")
     CHECK_FALSE(runner.isRunning());
 }
 
-TEST_CASE("Only one HandlerRunner owns process signal handling", "[channel][core][signal]")
+TEST_CASE("Multiple HandlerRunners subscribe to process signals and stop together", "[channel][core][signal]")
 {
+    struct sigaction previousAction { };
+    REQUIRE(sigaction(SIGINT, nullptr, &previousAction) == 0);
+
     Core::Simulation::SimulationBackend backend;
     TestChainedHandler activeHandler(backend);
     TestChainedHandler secondHandler(backend);
     Core::Handler::HandlerRunner activeRunner(activeHandler);
     Core::Handler::HandlerRunner secondRunner(secondHandler);
     activeRunner.setExecutionModel(Core::Handler::DedicatedThreadModel { });
+    secondRunner.setExecutionModel(Core::Handler::DedicatedThreadModel { });
 
     activeRunner.startAsync();
+    secondRunner.startAsync();
     REQUIRE(activeRunner.isRunning());
-    CHECK_THROWS_AS(secondRunner.startAsync(), std::logic_error);
+    REQUIRE(secondRunner.isRunning());
+
     REQUIRE(std::raise(SIGINT) == 0);
     activeRunner.wait();
+    secondRunner.wait();
 
+    struct sigaction restoredAction { };
+    REQUIRE(sigaction(SIGINT, nullptr, &restoredAction) == 0);
+    CHECK(restoredAction.sa_handler == previousAction.sa_handler);
     CHECK_FALSE(activeRunner.isRunning());
+    CHECK_FALSE(secondRunner.isRunning());
 }
 
 TEST_CASE("Direct output channel multi-dispatch", "[channel][core]")

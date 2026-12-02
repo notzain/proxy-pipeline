@@ -10,6 +10,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
+#include <thread>
 #include <utility>
 
 namespace Core::Handler {
@@ -77,7 +78,6 @@ HandlerRunner::~HandlerRunner()
 {
     stop();
     wait();
-    PosixSignalManager::release(this);
 }
 
 bool HandlerRunner::configure(const Config::Configuration& config)
@@ -245,51 +245,49 @@ void HandlerRunner::startAsync(bool registerSignals)
     m_stopRequested.store(false, std::memory_order_release);
 
     if (registerSignals) {
-        PosixSignalManager::acquire(this);
+        m_signalSubscription = PosixSignalManager::subscribe([this]() {
+            stop();
+        });
     }
     try {
         waitForOutputChannelsReady(registerSignals);
+        if (m_stopRequested.load(std::memory_order_acquire)
+            || (registerSignals && PosixSignalManager::isShutdownRequested())) {
+            m_signalSubscription.reset();
+            return;
+        }
         PROXY_LOG_INFO("Event loop started", Proxy::Log::LogField("inputChannelCount", m_handler.inputChannelCount()));
         m_strategy->start(m_handler);
-        m_shutdownThread = Common::Compat::jthread([this, registerSignals](Common::Compat::stop_token stopToken) {
-            while (!stopToken.stop_requested()) {
-                if (m_stopRequested.load(std::memory_order_acquire)
-                    || (registerSignals && PosixSignalManager::isShutdownRequested())) {
-                    m_strategy->stop();
-                    break;
-                }
-                if (!m_strategy->isRunning()) {
-                    break;
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
-            m_strategy->wait();
-        });
+        if (m_stopRequested.load(std::memory_order_acquire)
+            || (registerSignals && PosixSignalManager::isShutdownRequested())) {
+            m_strategy->stop();
+        }
     } catch (...) {
         m_strategy->stop();
         m_strategy->wait();
-        if (registerSignals) {
-            PosixSignalManager::release(this);
-        }
+        m_signalSubscription.reset();
         throw;
     }
 
-    m_handler.backend().onHandlerStarted();
+    if (auto observer = m_handler.backend().messageObserver()) {
+        observer->onHandlerStarted();
+    }
 }
 
 void HandlerRunner::wait()
 {
-    if (m_shutdownThread.joinable()) {
-        m_shutdownThread.join();
-    } else if (m_strategy) {
+    if (m_strategy) {
         m_strategy->wait();
     }
-    PosixSignalManager::release(this);
+    m_signalSubscription.reset();
 }
 
 void HandlerRunner::stop()
 {
     m_stopRequested.store(true, std::memory_order_release);
+    if (m_strategy) {
+        m_strategy->stop();
+    }
 }
 
 bool HandlerRunner::isRunning() const noexcept

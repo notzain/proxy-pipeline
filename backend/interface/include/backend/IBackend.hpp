@@ -1,12 +1,12 @@
 #pragma once
 
 #include "backend/IConfig.hpp"
+#include "backend/IMessageObserver.hpp"
 #include "backend/channel/ChannelRegistry.hpp"
 #include "backend/channel/IInputChannel.hpp"
 #include "backend/channel/IOutputChannel.hpp"
-#include "backend/message/MessageResult.hpp"
-#include "common/compat/Span.hpp"
 #include "common/memory/BufferPool.hpp"
+#include "common/memory/ObserverPtr.hpp"
 #include <cstddef>
 #include <memory>
 #include <string_view>
@@ -55,31 +55,11 @@ public:
     virtual std::unique_ptr<IOutputChannel> createOutputChannel(std::string_view name, const IConfig& config) = 0;
 
     /**
-     * @brief Indicates whether this backend tracks per-message handler results (e.g. for simulation tracing).
+     * @brief Returns an optional message/lifecycle observer (e.g., for simulation tracing).
      *
-     * @return true If the backend observes onMessageResult() callbacks, false otherwise.
+     * Production backends inherit the default `nullptr` implementation.
      */
-    [[nodiscard]] virtual bool tracksMessageResults() const noexcept;
-
-    /**
-     * @brief Reports the outcome of processing a message in a handler.
-     *
-     * Default implementation is a no-op. Simulation backends override this to emit
-     * accurate trace events with exact handler decisions (Forwarded, Consumed, Dropped).
-     *
-     * @param inputChannel Name of the input channel that received the message.
-     * @param rawMessage Raw wire buffer of the message (envelope + payload).
-     * @param result Strongly-typed outcome returned by the handler.
-     */
-    virtual void onMessageResult(
-        std::string_view inputChannel,
-        Common::Compat::span<const std::byte> rawMessage,
-        const MessageResult& result);
-
-    /**
-     * @brief Invoked by IHandler::startAsync() once all channels are bound and the strategy loop has started.
-     */
-    virtual void onHandlerStarted();
+    [[nodiscard]] virtual Common::Memory::ObserverPtr<IMessageObserver> messageObserver() noexcept;
 
     /**
      * @brief Accesses the authoritative ChannelRegistry owned by this backend.

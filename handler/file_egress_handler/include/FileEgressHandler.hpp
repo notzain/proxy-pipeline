@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/handler/SinkHandler.hpp"
+#include "core/handler/IHandler.hpp"
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -10,9 +10,12 @@ namespace Proxy::Handler {
 /**
  * @brief External egress handler that writes incoming `MessageView` payloads into an output directory.
  */
-class FileEgressHandler : public Core::Handler::SinkHandler {
+class FileEgressHandler : public Core::Handler::IHandler {
 public:
-    using Core::Handler::SinkHandler::SinkHandler;
+    explicit FileEgressHandler(::Backend::IBackend& backend) noexcept
+        : Core::Handler::IHandler(backend, Core::Handler::TopologySpec::sink())
+    {
+    }
     ~FileEgressHandler() override = default;
 
     bool onConfigure(const Core::Config::Configuration& config) override;

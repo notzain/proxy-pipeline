@@ -1,9 +1,8 @@
 #include "core/telemetry/StatsDExporter.hpp"
-#include "common/compat/StringView.hpp"
 #include "common/net/SocketAddress.hpp"
 #include "common/net/SocketOps.hpp"
+#include "core/telemetry/IMetricVisitor.hpp"
 #include "log/Log.hpp"
-#include <charconv>
 #include <cstring>
 #include <fmt/core.h>
 #include <sys/socket.h>
@@ -126,14 +125,8 @@ void StatsDExporter::sendTiming(std::string_view metric, double milliseconds)
     sendRaw(msg);
 }
 
-std::uint64_t StatsDExporter::computeCounterDelta(std::string_view metricKey, std::string_view rawValue)
+std::uint64_t StatsDExporter::computeCounterDelta(std::string_view metricKey, std::uint64_t current)
 {
-    std::uint64_t current = 0;
-    auto [ptr, ec] = std::from_chars(rawValue.data(), rawValue.data() + rawValue.size(), current);
-    if (ec != std::errc() || ptr != rawValue.data() + rawValue.size()) {
-        return 0;
-    }
-
     std::string key(metricKey);
     auto it = m_lastCounterValues.find(key);
     if (it == m_lastCounterValues.end()) {
@@ -154,84 +147,95 @@ void StatsDExporter::flushNow()
 
     std::lock_guard<std::mutex> flushLock(m_flushMutex);
 
-    // Convert Prometheus text representation into StatsD format lines
-    // or serialize directly from registry
-    std::string prom = m_registry.toPrometheus();
-    if (prom.empty()) {
-        return;
-    }
+    struct BatchingVisitor final : IMetricVisitor {
+        StatsDExporter& exporter;
+        std::string datagram;
 
-    // Parse Prometheus format line-by-line and send StatsD metrics
-    std::string_view remaining = prom;
-    std::string currentType = "g";
-
-    while (!remaining.empty()) {
-        auto newlinePos = remaining.find('\n');
-        std::string_view line = (newlinePos == std::string_view::npos) ? remaining : remaining.substr(0, newlinePos);
-        remaining = (newlinePos == std::string_view::npos) ? std::string_view { } : remaining.substr(newlinePos + 1);
-
-        if (line.empty()) {
-            continue;
+        explicit BatchingVisitor(StatsDExporter& exp)
+            : exporter(exp)
+        {
+            datagram.reserve(MaxDatagramBytes);
         }
 
-        if (Common::Compat::starts_with(line, "# TYPE ")) {
-            auto space1 = line.find(' ', 7);
-            if (space1 != std::string_view::npos) {
-                std::string_view type = line.substr(space1 + 1);
-                if (type == "counter") {
-                    currentType = "c";
-                } else if (type == "gauge") {
-                    currentType = "g";
-                } else if (type == "histogram") {
-                    currentType = "ms";
+        void appendLine(std::string_view line)
+        {
+            if (line.empty()) {
+                return;
+            }
+            if (!datagram.empty() && datagram.size() + line.size() > MaxDatagramBytes) {
+                exporter.sendRaw(datagram);
+                datagram.clear();
+            }
+            if (line.size() > MaxDatagramBytes) {
+                exporter.sendRaw(line);
+                return;
+            }
+            datagram.append(line);
+        }
+
+        void flushRemaining()
+        {
+            if (!datagram.empty()) {
+                exporter.sendRaw(datagram);
+                datagram.clear();
+            }
+        }
+
+        void visitCounter(const Counter& counter) override
+        {
+            const std::uint64_t delta = exporter.computeCounterDelta(counter.name(), counter.value());
+            if (delta == 0) {
+                return;
+            }
+            if (!exporter.m_prefix.empty()) {
+                appendLine(fmt::format("{}.{}:{}|c\n", exporter.m_prefix, counter.name(), delta));
+            } else {
+                appendLine(fmt::format("{}:{}|c\n", counter.name(), delta));
+            }
+        }
+
+        void visitGauge(const Gauge& gauge) override
+        {
+            if (!exporter.m_prefix.empty()) {
+                appendLine(fmt::format("{}.{}:{}|g\n", exporter.m_prefix, gauge.name(), gauge.value()));
+            } else {
+                appendLine(fmt::format("{}:{}|g\n", gauge.name(), gauge.value()));
+            }
+        }
+
+        void visitHistogram(const Histogram& histogram) override
+        {
+            const auto snap = histogram.snapshot();
+            const auto& name = histogram.name();
+            const std::string countKey = fmt::format("{}_count", name);
+            const std::uint64_t countDelta = exporter.computeCounterDelta(countKey, snap.count);
+
+            for (const auto& [le, bucketCount] : snap.buckets) {
+                if (!exporter.m_prefix.empty()) {
+                    appendLine(fmt::format("{}.{}.bucket.{:.3f}:{}|g\n", exporter.m_prefix, name, le, bucketCount));
                 } else {
-                    currentType = "g";
+                    appendLine(fmt::format("{}.bucket.{:.3f}:{}|g\n", name, le, bucketCount));
                 }
             }
-            continue;
-        }
-
-        if (Common::Compat::starts_with(line, '#')) {
-            continue;
-        }
-
-        auto spacePos = line.find(' ');
-        if (spacePos == std::string_view::npos) {
-            continue;
-        }
-
-        std::string_view key = line.substr(0, spacePos);
-        std::string_view val = line.substr(spacePos + 1);
-
-        // Filter bucket lines or convert:
-        if (Common::Compat::ends_with(key, "_sum")) {
-            auto base = key.substr(0, key.size() - 4);
-            sendRaw(fmt::format("{}.{}.sum:{}|ms\n", m_prefix, base, val));
-        } else if (Common::Compat::ends_with(key, "_count")) {
-            auto base = key.substr(0, key.size() - 6);
-            const std::uint64_t delta = computeCounterDelta(key, val);
-            if (delta > 0) {
-                sendRaw(fmt::format("{}.{}.count:{}|c\n", m_prefix, base, delta));
-            }
-        } else if (auto bucketPos = key.find("_bucket{le=\""); bucketPos != std::string_view::npos) {
-            auto base = key.substr(0, bucketPos);
-            auto leStart = bucketPos + 12;
-            auto leEnd = key.find('"', leStart);
-            if (leEnd != std::string_view::npos) {
-                auto le = key.substr(leStart, leEnd - leStart);
-                sendRaw(fmt::format("{}.{}.bucket.{}:{}|g\n", m_prefix, base, le, val));
-            }
-        } else if (key.find('{') == std::string_view::npos) {
-            if (currentType == "c") {
-                const std::uint64_t delta = computeCounterDelta(key, val);
-                if (delta > 0) {
-                    sendRaw(fmt::format("{}.{}:{}|c\n", m_prefix, key, delta));
+            if (!exporter.m_prefix.empty()) {
+                appendLine(fmt::format("{}.{}.bucket.+Inf:{}|g\n", exporter.m_prefix, name, snap.count));
+                appendLine(fmt::format("{}.{}.sum:{:.6f}|ms\n", exporter.m_prefix, name, snap.sum));
+                if (countDelta > 0) {
+                    appendLine(fmt::format("{}.{}.count:{}|c\n", exporter.m_prefix, name, countDelta));
                 }
             } else {
-                sendRaw(fmt::format("{}.{}:{}|{}\n", m_prefix, key, val, currentType));
+                appendLine(fmt::format("{}.bucket.+Inf:{}|g\n", name, snap.count));
+                appendLine(fmt::format("{}.sum:{:.6f}|ms\n", name, snap.sum));
+                if (countDelta > 0) {
+                    appendLine(fmt::format("{}.count:{}|c\n", name, countDelta));
+                }
             }
         }
-    }
+    };
+
+    BatchingVisitor visitor(*this);
+    m_registry.visit(visitor);
+    visitor.flushRemaining();
 }
 
 } // namespace Core::Telemetry

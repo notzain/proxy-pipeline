@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/handler/FanOutHandler.hpp"
+#include "core/handler/IHandler.hpp"
 #include <string_view>
 
 namespace Proxy::Handler {
@@ -9,9 +9,12 @@ namespace Proxy::Handler {
  * @brief Split / Fan-out handler that consumes messages from an input channel
  * and forwards each received message to all configured output channels.
  */
-class SplitHandler : public Core::Handler::FanOutHandler {
+class SplitHandler : public Core::Handler::IHandler {
 public:
-    using Core::Handler::FanOutHandler::FanOutHandler;
+    explicit SplitHandler(::Backend::IBackend& backend) noexcept
+        : Core::Handler::IHandler(backend, Core::Handler::TopologySpec::fanOut())
+    {
+    }
     ~SplitHandler() override = default;
 
     /**

@@ -2,7 +2,7 @@
 
 #include "UdpEgressConfig.hpp"
 #include "common/compat/Span.hpp"
-#include "core/handler/SinkHandler.hpp"
+#include "core/handler/IHandler.hpp"
 #include <cstdint>
 #include <memory>
 #include <string_view>
@@ -28,7 +28,7 @@ namespace Proxy::Handler {
  *    recovering the network context stripped at ingress and replying directly to the client.
  * 2. "forward": Transmits to a statically configured upstream destination host:port.
  */
-class UdpEgressHandler : public Core::Handler::SinkHandler {
+class UdpEgressHandler : public Core::Handler::IHandler {
 public:
     explicit UdpEgressHandler(::Backend::IBackend& backend);
     ~UdpEgressHandler() override;

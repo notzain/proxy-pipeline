@@ -49,13 +49,13 @@ void VendorRelayNode::reset() noexcept
     mapping.reset();
     manager.reset();
     pool.reset();
-    consumed = false;
+    consumed.store(false, std::memory_order_release);
 }
 
 void VendorRelayNode::settle(void* ctx, ::Backend::Settlement outcome) noexcept
 {
     auto* n = static_cast<VendorRelayNode*>(ctx);
-    if (!n || n->consumed || !n->manager) {
+    if (!n || n->consumed.load(std::memory_order_acquire) || !n->manager) {
         return;
     }
     const std::uint64_t msgId = n->message.getId();
