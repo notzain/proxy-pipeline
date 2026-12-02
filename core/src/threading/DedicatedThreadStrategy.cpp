@@ -23,6 +23,8 @@ DedicatedThreadStrategy::~DedicatedThreadStrategy()
 
 void DedicatedThreadStrategy::start(Handler::IHandler& handler)
 {
+    m_stopSource = Common::Compat::stop_source { };
+    const auto stopToken = m_stopSource.get_token();
     m_running.store(true, std::memory_order_release);
     constexpr Handler::IHandler::Timeout channelTimeout { 50 };
 
@@ -30,15 +32,15 @@ void DedicatedThreadStrategy::start(Handler::IHandler& handler)
     m_activeChannels.store(channelCount, std::memory_order_release);
     PROXY_LOG_INFO("Starting dedicated thread strategy", channelCount);
 
-    handler.forEachInputChannel([this, &handler, channelTimeout](::Backend::IInputChannel& channel) {
+    handler.forEachInputChannel([this, &handler, channelTimeout, stopToken](::Backend::IInputChannel& channel) {
         auto* channelPtr = &channel;
-        m_workerThreads.emplace_back([this, &handler, channelName = channel.name(), channelPtr, channelTimeout](Common::Compat::stop_token stoken) {
+        m_workerThreads.emplace_back([this, &handler, channelName = channel.name(), channelPtr, channelTimeout, stopToken](Common::Compat::stop_token threadStop) {
             PROXY_LOG_DEBUG("Poller thread started for channel '{channel}'", channelName);
 
             std::array<::Backend::IngressFrame, 128> frames;
             std::size_t invalidEnvelopeCount = 0;
 
-            while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {
+            while (!threadStop.stop_requested() && !stopToken.stop_requested() && m_running.load(std::memory_order_acquire)) {
                 const auto outcome = Detail::pollChannelBatch(*channelPtr, frames, channelTimeout);
                 if (outcome.receivedCount > 0) {
                     Detail::dispatchFrames(
@@ -61,10 +63,10 @@ void DedicatedThreadStrategy::start(Handler::IHandler& handler)
         });
     });
 
-    m_workerThreads.emplace_back([this, &handler](Common::Compat::stop_token stoken) {
+    m_workerThreads.emplace_back([this, &handler, stopToken](Common::Compat::stop_token) {
         StepScheduler::runLoop(
             handler,
-            stoken,
+            stopToken,
             m_running,
             m_serializeHandlerAccess ? &m_handlerMutex : nullptr);
     });
@@ -75,9 +77,7 @@ void DedicatedThreadStrategy::start(Handler::IHandler& handler)
 void DedicatedThreadStrategy::stop()
 {
     m_running.store(false, std::memory_order_release);
-    for (auto& t : m_workerThreads) {
-        t.request_stop();
-    }
+    m_stopSource.request_stop();
 }
 
 void DedicatedThreadStrategy::wait()
@@ -88,6 +88,7 @@ void DedicatedThreadStrategy::wait()
         }
     }
     m_workerThreads.clear();
+    m_running.store(false, std::memory_order_release);
 }
 
 bool DedicatedThreadStrategy::isRunning() const noexcept

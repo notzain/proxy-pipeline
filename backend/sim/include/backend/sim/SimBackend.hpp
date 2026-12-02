@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/IBackend.hpp"
+#include "backend/IMessageObserver.hpp"
 #include "common/compat/Span.hpp"
 #include <cstddef>
 #include <memory>
@@ -15,7 +16,7 @@ namespace Proxy::Backend::Sim {
  * Implements cross-process IPC message channels for multi-process chain simulation
  * with PCAP injection and structured MessageResult telemetry reporting.
  */
-class SimBackend : public ::Backend::IBackend {
+class SimBackend : public ::Backend::IBackend, public ::Backend::IMessageObserver {
 public:
     SimBackend();
     ~SimBackend() override;
@@ -30,7 +31,7 @@ public:
         std::string_view name,
         const ::Backend::IConfig& config) override;
 
-    [[nodiscard]] bool tracksMessageResults() const noexcept override;
+    [[nodiscard]] Common::Memory::ObserverPtr<::Backend::IMessageObserver> messageObserver() noexcept override;
 
     void onMessageResult(
         std::string_view inputChannel,

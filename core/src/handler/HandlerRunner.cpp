@@ -5,24 +5,35 @@
 #include "core/threading/DedicatedThreadStrategy.hpp"
 #include "core/threading/SequentialStrategy.hpp"
 #include "core/threading/ThreadPoolStrategy.hpp"
+#include "log/ConsoleLogSink.hpp"
+#include "log/FileLogSink.hpp"
+#include "log/JsonLogSink.hpp"
 #include "log/Log.hpp"
+#include "log/SocketLogSink.hpp"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
+#include <thread>
 #include <utility>
 
 namespace Core::Handler {
 
 namespace {
 
-    std::optional<Proxy::Log::Level> parseLogLevel(std::string_view levelStr)
+    std::string toLowerAscii(std::string_view input)
     {
         std::string lower;
-        lower.reserve(levelStr.size());
-        for (char c : levelStr) {
+        lower.reserve(input.size());
+        for (char c : input) {
             lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
         }
+        return lower;
+    }
+
+    std::optional<Proxy::Log::Level> parseLogLevel(std::string_view levelStr)
+    {
+        const std::string lower = toLowerAscii(levelStr);
         if (lower == "trace") {
             return Proxy::Log::Level::Trace;
         }
@@ -49,11 +60,7 @@ namespace {
 
     std::optional<Proxy::Log::LogFilenameMode> parseFilenameMode(std::string_view modeStr)
     {
-        std::string lower;
-        lower.reserve(modeStr.size());
-        for (char c : modeStr) {
-            lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-        }
+        const std::string lower = toLowerAscii(modeStr);
         if (lower == "none") {
             return Proxy::Log::LogFilenameMode::None;
         }
@@ -77,7 +84,6 @@ HandlerRunner::~HandlerRunner()
 {
     stop();
     wait();
-    PosixSignalManager::release(this);
 }
 
 bool HandlerRunner::configure(const Config::Configuration& config)
@@ -105,6 +111,33 @@ bool HandlerRunner::configure(const Config::Configuration& config)
 
 void HandlerRunner::configureLogging(const Config::Configuration& config)
 {
+    if (const auto sinkStr = config.get<std::string>("log.sink")) {
+        const std::string sinkType = toLowerAscii(*sinkStr);
+        if (sinkType == "console") {
+            Proxy::Log::init(std::make_unique<Proxy::Log::ConsoleLogSink>());
+        } else if (sinkType == "file") {
+            const std::string path = config.getOr<std::string>("log.path", "proxy.log");
+            const bool mirrorConsole = config.getOr<bool>("log.console", true);
+            Proxy::Log::init(std::make_unique<Proxy::Log::FileLogSink>(path, mirrorConsole));
+        } else if (sinkType == "json") {
+            const std::string path = config.getOr<std::string>("log.path", "");
+            if (!path.empty()) {
+                const bool mirrorConsole = config.getOr<bool>("log.console", false);
+                Proxy::Log::init(std::make_unique<Proxy::Log::JsonLogSink>(path, mirrorConsole));
+            } else {
+                const bool toStderr = config.getOr<bool>("log.stderr", false);
+                Proxy::Log::init(std::make_unique<Proxy::Log::JsonLogSink>(toStderr));
+            }
+        } else if (sinkType == "socket") {
+            const std::string host = config.getOr<std::string>("log.host", "127.0.0.1");
+            const auto port = static_cast<std::uint16_t>(config.getOr<int>("log.port", 9090));
+            const bool mirrorConsole = config.getOr<bool>("log.console", true);
+            Proxy::Log::init(std::make_unique<Proxy::Log::SocketLogSink>(host, port, mirrorConsole));
+        } else {
+            PROXY_LOG_WARN("Unknown log.sink '{}'; keeping active log sink", *sinkStr);
+        }
+    }
+
     if (const auto levelStr = config.get<std::string>("log.level")) {
         if (const auto level = parseLogLevel(*levelStr)) {
             Proxy::Log::setLevel(*level);
@@ -245,51 +278,49 @@ void HandlerRunner::startAsync(bool registerSignals)
     m_stopRequested.store(false, std::memory_order_release);
 
     if (registerSignals) {
-        PosixSignalManager::acquire(this);
+        m_signalSubscription = PosixSignalManager::subscribe([this]() {
+            stop();
+        });
     }
     try {
         waitForOutputChannelsReady(registerSignals);
+        if (m_stopRequested.load(std::memory_order_acquire)
+            || (registerSignals && PosixSignalManager::isShutdownRequested())) {
+            m_signalSubscription.reset();
+            return;
+        }
         PROXY_LOG_INFO("Event loop started", Proxy::Log::LogField("inputChannelCount", m_handler.inputChannelCount()));
         m_strategy->start(m_handler);
-        m_shutdownThread = Common::Compat::jthread([this, registerSignals](Common::Compat::stop_token stopToken) {
-            while (!stopToken.stop_requested()) {
-                if (m_stopRequested.load(std::memory_order_acquire)
-                    || (registerSignals && PosixSignalManager::isShutdownRequested())) {
-                    m_strategy->stop();
-                    break;
-                }
-                if (!m_strategy->isRunning()) {
-                    break;
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
-            m_strategy->wait();
-        });
+        if (m_stopRequested.load(std::memory_order_acquire)
+            || (registerSignals && PosixSignalManager::isShutdownRequested())) {
+            m_strategy->stop();
+        }
     } catch (...) {
         m_strategy->stop();
         m_strategy->wait();
-        if (registerSignals) {
-            PosixSignalManager::release(this);
-        }
+        m_signalSubscription.reset();
         throw;
     }
 
-    m_handler.backend().onHandlerStarted();
+    if (auto observer = m_handler.backend().messageObserver()) {
+        observer->onHandlerStarted();
+    }
 }
 
 void HandlerRunner::wait()
 {
-    if (m_shutdownThread.joinable()) {
-        m_shutdownThread.join();
-    } else if (m_strategy) {
+    if (m_strategy) {
         m_strategy->wait();
     }
-    PosixSignalManager::release(this);
+    m_signalSubscription.reset();
 }
 
 void HandlerRunner::stop()
 {
     m_stopRequested.store(true, std::memory_order_release);
+    if (m_strategy) {
+        m_strategy->stop();
+    }
 }
 
 bool HandlerRunner::isRunning() const noexcept

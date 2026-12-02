@@ -21,20 +21,9 @@ const ChannelRegistry& IBackend::channels() const noexcept
     return *m_channelRegistry;
 }
 
-bool IBackend::tracksMessageResults() const noexcept
+Common::Memory::ObserverPtr<IMessageObserver> IBackend::messageObserver() noexcept
 {
-    return false;
-}
-
-void IBackend::onMessageResult(
-    std::string_view,
-    Common::Compat::span<const std::byte>,
-    const MessageResult&)
-{
-}
-
-void IBackend::onHandlerStarted()
-{
+    return nullptr;
 }
 
 void IBackend::setBufferPool(std::shared_ptr<Common::Memory::BufferPool> pool) noexcept

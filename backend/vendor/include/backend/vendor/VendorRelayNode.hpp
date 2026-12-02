@@ -5,6 +5,7 @@
 #include "common/compat/Span.hpp"
 #include "common/io/MappedFile.hpp"
 #include "common/memory/ObjectPool.hpp"
+#include <atomic>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -23,7 +24,7 @@ struct VendorRelayNode {
     std::shared_ptr<Sdk::VendorManager> manager;
     std::optional<Common::Io::MappedFile> mapping;
     std::shared_ptr<Common::Memory::ObjectPool<VendorRelayNode>> pool;
-    bool consumed { false };
+    std::atomic<bool> consumed { false };
 
     [[nodiscard]] Common::Compat::span<const std::byte> payloadView() const noexcept;
 

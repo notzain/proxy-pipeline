@@ -16,7 +16,7 @@
 namespace Proxy::Handler {
 
 TcpEgressHandler::TcpEgressHandler(::Backend::IBackend& backend)
-    : Core::Handler::SinkHandler(backend)
+    : Core::Handler::IHandler(backend, Core::Handler::TopologySpec::sink())
 {
 }
 

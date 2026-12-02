@@ -4,13 +4,16 @@
 #include "backend/channel/IOutputChannel.hpp"
 #include "backend/message/ProtocolId.hpp"
 #include "common/memory/ObserverPtr.hpp"
-#include "core/handler/FanInHandler.hpp"
+#include "core/handler/IHandler.hpp"
 #include "core/pipeline/InspectionHeader.hpp"
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Proxy::Handler {
@@ -37,9 +40,12 @@ struct PendingGatherEntry {
  * Verifies that all expected splits report successful verdicts before forwarding the packet
  * downstream to egress. Fast-drops packets on inspection rejection and evicts unmerged messages on timeout.
  */
-class GatherHandler : public Core::Handler::FanInHandler {
+class GatherHandler : public Core::Handler::IHandler {
 public:
-    using Core::Handler::FanInHandler::FanInHandler;
+    explicit GatherHandler(::Backend::IBackend& backend) noexcept
+        : Core::Handler::IHandler(backend, Core::Handler::TopologySpec::fanIn())
+    {
+    }
     ~GatherHandler() override = default;
 
     Core::Handler::StepAction step() override;
@@ -53,10 +59,13 @@ protected:
 
 private:
     void evictExpiredEntries();
+    void evictExpiredEntriesLocked(std::chrono::steady_clock::time_point now);
 
     std::mutex m_mutex;
     std::unordered_map<std::uint64_t, PendingGatherEntry> m_pending;
+    std::deque<std::pair<std::chrono::steady_clock::time_point, std::uint64_t>> m_expiryQueue;
     std::chrono::milliseconds m_timeout { 5000 };
+    std::size_t m_maxPending { 65536 };
 };
 
 } // namespace Proxy::Handler

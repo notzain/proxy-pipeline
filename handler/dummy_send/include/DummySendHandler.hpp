@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/handler/SourceHandler.hpp"
+#include "core/handler/IHandler.hpp"
 #include <chrono>
 #include <cstdint>
 #include <string>
@@ -10,9 +10,12 @@ namespace Proxy::Handler {
 /**
  * @brief Test handler that registers an output channel and repeatedly sends a text blob with a delay.
  */
-class DummySendHandler : public Core::Handler::SourceHandler {
+class DummySendHandler : public Core::Handler::IHandler {
 public:
-    using Core::Handler::SourceHandler::SourceHandler;
+    explicit DummySendHandler(::Backend::IBackend& backend) noexcept
+        : Core::Handler::IHandler(backend, Core::Handler::TopologySpec::source())
+    {
+    }
     ~DummySendHandler() override = default;
 
     /**

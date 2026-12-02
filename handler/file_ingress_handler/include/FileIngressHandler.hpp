@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/handler/SourceHandler.hpp"
+#include "core/handler/IHandler.hpp"
 #include <chrono>
 #include <filesystem>
 #include <string>
@@ -11,9 +11,12 @@ namespace Proxy::Handler {
 /**
  * @brief External ingress handler that maps files from a watch directory and emits them as `MessageView` payloads.
  */
-class FileIngressHandler : public Core::Handler::SourceHandler {
+class FileIngressHandler : public Core::Handler::IHandler {
 public:
-    using Core::Handler::SourceHandler::SourceHandler;
+    explicit FileIngressHandler(::Backend::IBackend& backend) noexcept
+        : Core::Handler::IHandler(backend, Core::Handler::TopologySpec::source())
+    {
+    }
     ~FileIngressHandler() override = default;
 
     bool onConfigure(const Core::Config::Configuration& config) override;

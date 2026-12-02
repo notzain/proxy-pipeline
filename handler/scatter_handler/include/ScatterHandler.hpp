@@ -2,7 +2,7 @@
 
 #include "backend/channel/IOutputChannel.hpp"
 #include "common/memory/ObserverPtr.hpp"
-#include "core/handler/FanOutHandler.hpp"
+#include "core/handler/IHandler.hpp"
 #include <atomic>
 #include <cstdint>
 #include <string>
@@ -16,9 +16,12 @@ namespace Proxy::Handler {
  * Assigns a monotonic correlationId and packs an InspectionHeader onto each split
  * so downstream inspection branches can process concurrently.
  */
-class ScatterHandler : public Core::Handler::FanOutHandler {
+class ScatterHandler : public Core::Handler::IHandler {
 public:
-    using Core::Handler::FanOutHandler::FanOutHandler;
+    explicit ScatterHandler(::Backend::IBackend& backend) noexcept
+        : Core::Handler::IHandler(backend, Core::Handler::TopologySpec::fanOut())
+    {
+    }
     ~ScatterHandler() override = default;
 
     Backend::MessageResult onMessageReceived(

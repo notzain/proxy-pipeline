@@ -50,22 +50,24 @@ bool VendorOutputChannel::send(const ::Backend::MessageView& message)
         return false;
     }
 
-    // Inspect the underlying token to verify origin, ownership, and manager compatibility
-    if (auto token = message.token(); token && token->settler() == &VendorRelayNode::settle) {
-        auto* node = static_cast<VendorRelayNode*>(token->context());
-        if (node && !node->consumed && node->manager == m_manager) {
-            const auto nodeSpan = node->payloadView();
-            const auto msgSpan = message.payload();
-            const bool payloadUnmodified = (nodeSpan.data() == msgSpan.data() && nodeSpan.size() == msgSpan.size());
-            if (payloadUnmodified) {
-                // Consuming forward for the same VendorManager:
-                // Send the original message by reference first; only mark consumed if send succeeds!
-                if (!m_sender->send(node->message)) {
-                    return false;
+    // Inspect the underlying token using type-safe Lease::tryAs<VendorRelayNode>()
+    if (auto token = message.token()) {
+        if (auto node = token->tryAs<VendorRelayNode>()) {
+            if (!node->consumed.load(std::memory_order_acquire) && node->manager == m_manager) {
+                const auto nodeSpan = node->payloadView();
+                const auto msgSpan = message.payload();
+                const bool payloadUnmodified = (nodeSpan.data() == msgSpan.data() && nodeSpan.size() == msgSpan.size());
+                if (payloadUnmodified) {
+                    bool expected = false;
+                    if (node->consumed.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+                        if (!m_sender->send(node->message)) {
+                            node->consumed.store(false, std::memory_order_release);
+                            return false;
+                        }
+                        token->disarm();
+                        return true;
+                    }
                 }
-                node->consumed = true;
-                token->disarm();
-                return true;
             }
         }
     }

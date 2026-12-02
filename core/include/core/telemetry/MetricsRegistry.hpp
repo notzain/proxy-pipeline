@@ -4,6 +4,7 @@
 #include "core/telemetry/Counter.hpp"
 #include "core/telemetry/Gauge.hpp"
 #include "core/telemetry/Histogram.hpp"
+#include "core/telemetry/IMetricVisitor.hpp"
 #include <functional>
 #include <map>
 #include <mutex>
@@ -62,6 +63,11 @@ public:
     [[nodiscard]] Counter& ingressResumeEventsCounter() noexcept;
     [[nodiscard]] Histogram& messageProcessingLatencyHistogram() noexcept;
     /// @}
+
+    /**
+     * @brief Visits all active built-in and custom registered metrics under the registry lock.
+     */
+    void visit(IMetricVisitor& visitor) const;
 
     /**
      * @brief Formats all registered metrics into Prometheus exposition text format.

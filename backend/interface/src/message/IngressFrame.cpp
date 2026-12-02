@@ -99,11 +99,12 @@ bool IngressFrame::assignOwned(
         return false;
     }
     const Common::Compat::span<const std::byte> bytes(owned->data(), owned->size());
-    auto settler = [](void*, Settlement) noexcept { };
-    auto deleter = [](void* raw) noexcept {
-        delete static_cast<std::vector<std::byte>*>(raw);
+    static const Lease::Ops kOwnedOps {
+        [](void*, Settlement) noexcept { },
+        [](void* raw) noexcept { delete static_cast<std::vector<std::byte>*>(raw); },
+        nullptr
     };
-    assign(bytes, Lease(owned, settler, deleter), format);
+    assign(bytes, Lease(owned, &kOwnedOps), format);
     return true;
 }
 

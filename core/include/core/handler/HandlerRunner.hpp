@@ -1,15 +1,14 @@
 #pragma once
 
-#include "common/compat/Jthread.hpp"
 #include "core/config/Configuration.hpp"
 #include "core/handler/ExecutionModel.hpp"
 #include "core/handler/IHandler.hpp"
-#include "core/telemetry/StatsDExporter.hpp"
+#include "core/handler/PosixSignalManager.hpp"
+#include "core/telemetry/IMetricsExporter.hpp"
 #include "core/threading/IExecutionStrategy.hpp"
 #include <atomic>
 #include <chrono>
 #include <memory>
-#include <thread>
 
 namespace Core::Handler {
 
@@ -106,10 +105,10 @@ public:
 private:
     IHandler& m_handler;
     std::unique_ptr<Threading::IExecutionStrategy> m_strategy;
-    std::unique_ptr<Telemetry::StatsDExporter> m_telemetryExporter;
+    std::unique_ptr<Telemetry::IMetricsExporter> m_telemetryExporter;
     std::chrono::milliseconds m_readyTimeout { 2000 };
     std::atomic<bool> m_stopRequested { false };
-    Common::Compat::jthread m_shutdownThread;
+    PosixSignalManager::Subscription m_signalSubscription;
 
     void ensureStrategy();
     void waitForOutputChannelsReady(bool registerSignals);

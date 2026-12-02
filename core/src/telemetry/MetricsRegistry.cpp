@@ -133,6 +133,10 @@ Gauge& MetricsRegistry::gauge(std::string_view name, std::string_view help)
 
 Histogram& MetricsRegistry::histogram(std::string_view name, std::string_view help, Common::Compat::span<const double> bucketBounds)
 {
+    if (auto* builtIn = findBuiltInHistogram(name)) {
+        return *builtIn;
+    }
+
     std::lock_guard lock(m_mutex);
     auto it = m_histograms.find(name);
     if (it != m_histograms.end()) {
@@ -214,11 +218,9 @@ void MetricsRegistry::clear()
     m_histograms.clear();
 }
 
-std::string MetricsRegistry::toPrometheus() const
+void MetricsRegistry::visit(IMetricVisitor& visitor) const
 {
     std::lock_guard lock(m_mutex);
-    std::string out;
-    out.reserve(4096);
 
     const std::array<const Counter*, 7> builtInCounters {
         &m_messagesIngressTotal,
@@ -231,27 +233,56 @@ std::string MetricsRegistry::toPrometheus() const
     };
     for (const Counter* c : builtInCounters) {
         if (c->value() > 0) {
-            appendCounterPrometheus(out, *c);
+            visitor.visitCounter(*c);
         }
     }
 
     for (const auto& [_, c] : m_counters) {
-        appendCounterPrometheus(out, c);
+        visitor.visitCounter(c);
     }
 
     for (const auto& [_, g] : m_gauges) {
-        appendGaugePrometheus(out, g);
+        visitor.visitGauge(g);
     }
 
     if (m_messageProcessingDurationUs.count() > 0) {
-        appendHistogramPrometheus(out, m_messageProcessingDurationUs);
+        visitor.visitHistogram(m_messageProcessingDurationUs);
     }
 
     for (const auto& [_, h] : m_histograms) {
-        appendHistogramPrometheus(out, h);
+        visitor.visitHistogram(h);
     }
+}
 
-    return out;
+std::string MetricsRegistry::toPrometheus() const
+{
+    struct PrometheusVisitor final : IMetricVisitor {
+        std::string out;
+
+        PrometheusVisitor()
+        {
+            out.reserve(4096);
+        }
+
+        void visitCounter(const Counter& c) override
+        {
+            appendCounterPrometheus(out, c);
+        }
+
+        void visitGauge(const Gauge& g) override
+        {
+            appendGaugePrometheus(out, g);
+        }
+
+        void visitHistogram(const Histogram& h) override
+        {
+            appendHistogramPrometheus(out, h);
+        }
+    };
+
+    PrometheusVisitor visitor;
+    visit(visitor);
+    return std::move(visitor.out);
 }
 
 } // namespace Core::Telemetry

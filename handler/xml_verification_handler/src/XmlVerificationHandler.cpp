@@ -16,7 +16,7 @@
 namespace Proxy::Handler {
 
 XmlVerificationHandler::XmlVerificationHandler(::Backend::IBackend& backend)
-    : Core::Handler::PipelineHandler(backend)
+    : Core::Handler::IHandler(backend, Core::Handler::TopologySpec::pipeline())
 {
 }
 

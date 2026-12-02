@@ -339,9 +339,29 @@ TEST_CASE("HandlerRunner::configure applies global log.* options for all handler
     CHECK(opts.includeLine);
     CHECK(opts.includeColumn);
 
+    // Verify log.sink selects concrete sinks via HandlerRunner
+    const auto tmpJsonLog = std::filesystem::temp_directory_path() / "proxy_test_runner_json_sink.log";
+    std::filesystem::remove(tmpJsonLog);
+
+    auto sinkCfg = Core::Config::Configuration::fromJson(
+        std::string(R"({"log":{"sink":"json","path":")") + tmpJsonLog.string() + R"(","console":false,"level":"info"}})");
+    REQUIRE(sinkCfg.has_value());
+    REQUIRE(runner.configure(*sinkCfg));
+    PROXY_LOG_INFO("Configured JSON sink test message");
+    Proxy::Log::flush();
+
+    REQUIRE(std::filesystem::exists(tmpJsonLog));
+    {
+        std::ifstream ifs(tmpJsonLog);
+        std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        CHECK(content.find("Configured JSON sink test message") != std::string::npos);
+    }
+
     // Reset global state
+    Proxy::Log::init(std::make_unique<Proxy::Log::ConsoleLogSink>());
     Proxy::Log::setFormatOptions(Proxy::Log::LogFormatOptions { });
     Proxy::Log::setLevel(Proxy::Log::Level::Info);
+    std::filesystem::remove(tmpJsonLog);
 }
 
 TEST_CASE("Proxy::Log sensible defaults omit logger name", "[log]")

@@ -1,5 +1,5 @@
 #include "PortCondition.hpp"
-#include "core/net/UdpMetadata.hpp"
+#include "core/metadata/MetadataCatalog.hpp"
 #include <arpa/inet.h>
 
 namespace Proxy::Handler {
@@ -11,12 +11,23 @@ PortCondition::PortCondition(std::uint16_t port)
 
 bool PortCondition::matches(const Backend::MessageView& message) const noexcept
 {
-    const auto udpMeta = message.getMetadata<Core::Net::UdpMetadata>();
-    if (!udpMeta) {
+    try {
+        const auto field = Core::Metadata::MetadataCatalog::getField(
+            message.protocol(),
+            message.metadata(),
+            "src_port");
+        if (!field) {
+            return false;
+        }
+        const auto rawPort = field->asUInt();
+        if (!rawPort) {
+            return false;
+        }
+        const std::uint16_t clientPort = ntohs(static_cast<std::uint16_t>(*rawPort));
+        return clientPort == m_port;
+    } catch (...) {
         return false;
     }
-    std::uint16_t clientPort = ntohs(udpMeta->srcPort);
-    return clientPort == m_port;
 }
 
 std::unique_ptr<IRouteCondition> PortCondition::clone() const

@@ -3,59 +3,52 @@
 
 namespace Backend {
 
-Lease::Lease(
-    void* context,
-    SettlerFn settler,
-    DeleterFn deleter) noexcept
+Lease::Lease(void* context, const Ops* ops) noexcept
     : m_context(context)
-    , m_settler(settler)
-    , m_deleter(deleter)
+    , m_ops(ops)
+    , m_armed(ops != nullptr && ops->settler != nullptr)
 {
 }
 
 Lease::~Lease() noexcept
 {
-    if (m_context) {
-        if (m_settler) {
-            m_settler(m_context, Settlement::Release);
-            m_settler = nullptr;
-        }
-        if (m_deleter) {
-            m_deleter(m_context);
-            m_deleter = nullptr;
-        }
-        m_context = nullptr;
+    if (m_armed && m_ops != nullptr && m_ops->settler != nullptr) {
+        m_ops->settler(m_context, Settlement::Release);
+    }
+    if (m_ops != nullptr && m_ops->deleter != nullptr) {
+        m_ops->deleter(m_context);
     }
 }
 
 Lease::Lease(Lease&& other) noexcept
     : m_context(std::exchange(other.m_context, nullptr))
-    , m_settler(std::exchange(other.m_settler, nullptr))
-    , m_deleter(std::exchange(other.m_deleter, nullptr))
+    , m_ops(std::exchange(other.m_ops, nullptr))
+    , m_armed(std::exchange(other.m_armed, false))
 {
 }
 
 Lease& Lease::operator=(Lease&& other) noexcept
 {
     if (this != &other) {
-        release();
-        if (m_context && m_deleter) {
-            m_deleter(m_context);
+        if (m_armed && m_ops != nullptr && m_ops->settler != nullptr) {
+            m_ops->settler(m_context, Settlement::Release);
         }
+        if (m_ops != nullptr && m_ops->deleter != nullptr) {
+            m_ops->deleter(m_context);
+        }
+
         m_context = std::exchange(other.m_context, nullptr);
-        m_settler = std::exchange(other.m_settler, nullptr);
-        m_deleter = std::exchange(other.m_deleter, nullptr);
+        m_ops = std::exchange(other.m_ops, nullptr);
+        m_armed = std::exchange(other.m_armed, false);
     }
     return *this;
 }
 
 void Lease::settle(Settlement outcome) noexcept
 {
-    if (m_context && m_settler) {
-        auto* const ctx = m_context;
-        auto const fn = m_settler;
-        m_settler = nullptr;
-        fn(ctx, outcome);
+    if (m_armed && m_ops != nullptr && m_ops->settler != nullptr) {
+        m_armed = false;
+        m_ops->settler(m_context, outcome);
     }
 }
 
@@ -76,27 +69,17 @@ void Lease::release() noexcept
 
 void Lease::disarm() noexcept
 {
-    m_settler = nullptr;
+    m_armed = false;
 }
 
 bool Lease::active() const noexcept
 {
-    return m_context != nullptr && m_settler != nullptr;
+    return m_armed && m_ops != nullptr && m_ops->settler != nullptr;
 }
 
 Lease::operator bool() const noexcept
 {
     return active();
-}
-
-void* Lease::context() const noexcept
-{
-    return m_context;
-}
-
-Lease::SettlerFn Lease::settler() const noexcept
-{
-    return m_settler;
 }
 
 } // namespace Backend

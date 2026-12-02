@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/net/framing/LengthFramingParser.hpp"
+#include "core/net/framing/FramingTypes.hpp"
 #include "core/serialization/TypeTraits.hpp"
 #include <array>
 #include <cstdint>

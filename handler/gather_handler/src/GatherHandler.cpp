@@ -16,10 +16,13 @@ namespace Proxy::Handler {
 bool GatherHandler::onConfigure(const Core::Config::Configuration& config)
 {
     auto timeoutMs = config.getOr<std::int64_t>("gather.timeout_ms", 5000);
-    m_timeout = std::chrono::milliseconds(timeoutMs);
+    m_timeout = std::chrono::milliseconds(std::max<std::int64_t>(1, timeoutMs));
 
-    PROXY_LOG_INFO("Configured with {} input channels, timeout={}ms",
-        inputChannels().size(), timeoutMs);
+    auto maxPending = config.getOr<std::int64_t>("gather.max_pending", 65536);
+    m_maxPending = static_cast<std::size_t>(std::max<std::int64_t>(1, maxPending));
+
+    PROXY_LOG_INFO("Configured with {} input channels, timeout={}ms, max_pending={}",
+        inputChannels().size(), m_timeout.count(), m_maxPending);
     return true;
 }
 
@@ -36,19 +39,26 @@ Core::Handler::StepAction GatherHandler::step()
 void GatherHandler::evictExpiredEntries()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_pending.empty()) {
+    if (m_expiryQueue.empty()) {
         return;
     }
+    evictExpiredEntriesLocked(std::chrono::steady_clock::now());
+}
 
-    const auto now = std::chrono::steady_clock::now();
-    for (auto it = m_pending.begin(); it != m_pending.end();) {
-        if (now - it->second.ingressTime > m_timeout) {
+void GatherHandler::evictExpiredEntriesLocked(std::chrono::steady_clock::time_point now)
+{
+    while (!m_expiryQueue.empty()) {
+        const auto& [ingressTime, corrId] = m_expiryQueue.front();
+        if (now - ingressTime <= m_timeout) {
+            break;
+        }
+        auto it = m_pending.find(corrId);
+        if (it != m_pending.end() && it->second.ingressTime == ingressTime) {
             PROXY_LOG_WARN("Message correlationId={} timed out waiting for splits ({}/{} received); discarding",
                 it->first, std::bitset<32>(it->second.receivedMask).count(), it->second.totalSplits);
-            it = m_pending.erase(it);
-        } else {
-            ++it;
+            m_pending.erase(it);
         }
+        m_expiryQueue.pop_front();
     }
 }
 
@@ -96,6 +106,16 @@ Backend::MessageResult GatherHandler::onMessageReceived(
 
         auto it = m_pending.find(corrId);
         if (it == m_pending.end()) {
+            const auto now = std::chrono::steady_clock::now();
+            if (m_pending.size() >= m_maxPending) {
+                evictExpiredEntriesLocked(now);
+            }
+            if (m_pending.size() >= m_maxPending) {
+                PROXY_LOG_WARN("Pending gather table full (max_pending={}); dropping correlationId={}",
+                    m_maxPending, corrId);
+                return Backend::Dropped { .reason = "Gather pending table full", .errorCode = 503 };
+            }
+
             if (isRejectedSplit) {
                 PROXY_LOG_WARN("Early rejection for correlationId={} on split {}", corrId, splitIdx);
                 if (totalSplits > 1) {
@@ -107,13 +127,14 @@ Backend::MessageResult GatherHandler::onMessageReceived(
                         .requiredMask = requiredMask,
                         .totalSplits = totalSplits,
                         .protocol = message.protocol(),
-                        .ingressTime = std::chrono::steady_clock::now(),
+                        .ingressTime = now,
                         .originalMetadata = { },
                         .payload = { },
                         .hasRejection = true,
                         .rejectionErrorCode = header.errorCode
                     };
                     m_pending.emplace(corrId, std::move(tombstone));
+                    m_expiryQueue.emplace_back(now, corrId);
                 }
                 return Backend::Dropped { .reason = "Inspection split reported rejection", .errorCode = dropErrorCode };
             }
@@ -126,13 +147,14 @@ Backend::MessageResult GatherHandler::onMessageReceived(
                 .requiredMask = requiredMask,
                 .totalSplits = totalSplits,
                 .protocol = message.protocol(), // Preserve original untouched protocol!
-                .ingressTime = std::chrono::steady_clock::now(),
+                .ingressTime = now,
                 .originalMetadata = std::vector<std::byte>(origMetaSpan.begin(), origMetaSpan.end()),
                 .payload = std::vector<std::byte>(message.payload().begin(), message.payload().end()),
                 .hasRejection = false,
                 .rejectionErrorCode = 0
             };
             it = m_pending.emplace(corrId, std::move(entry)).first;
+            m_expiryQueue.emplace_back(now, corrId);
         }
 
         auto& entry = it->second;

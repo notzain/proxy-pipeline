@@ -1,7 +1,7 @@
 #pragma once
 
 #include "common/compat/Span.hpp"
-#include "core/handler/PipelineHandler.hpp"
+#include "core/handler/IHandler.hpp"
 #include <atomic>
 #include <cstddef>
 #include <memory>
@@ -21,7 +21,7 @@ class XmlSchemaValidator;
  * Messages that satisfy the schema are forwarded to the configured output channel.
  * Messages that fail schema validation or contain malformed XML are rejected/discarded.
  */
-class XmlVerificationHandler : public Core::Handler::PipelineHandler {
+class XmlVerificationHandler : public Core::Handler::IHandler {
 public:
     explicit XmlVerificationHandler(::Backend::IBackend& backend);
 

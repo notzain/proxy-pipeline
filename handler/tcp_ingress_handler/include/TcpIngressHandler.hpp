@@ -1,7 +1,7 @@
 #pragma once
 
 #include "common/compat/Span.hpp"
-#include "core/handler/SourceHandler.hpp"
+#include "core/handler/IHandler.hpp"
 #include <string_view>
 
 namespace Backend {
@@ -16,9 +16,12 @@ namespace Proxy::Handler {
  * frames them into discrete application messages, and pushes them into
  * the internal pipeline transport backend (e.g. Shared Memory, Unix Domain Sockets).
  */
-class TcpIngressHandler : public Core::Handler::SourceHandler {
+class TcpIngressHandler : public Core::Handler::IHandler {
 public:
-    using Core::Handler::SourceHandler::SourceHandler;
+    explicit TcpIngressHandler(::Backend::IBackend& backend) noexcept
+        : Core::Handler::IHandler(backend, Core::Handler::TopologySpec::source())
+    {
+    }
     ~TcpIngressHandler() override = default;
 
     /**

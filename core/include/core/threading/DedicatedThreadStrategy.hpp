@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common/compat/Jthread.hpp"
+#include "common/compat/StopToken.hpp"
 #include "core/threading/IExecutionStrategy.hpp"
 #include <atomic>
 #include <mutex>
@@ -31,6 +32,7 @@ private:
     std::mutex m_handlerMutex;
     std::atomic<bool> m_running { false };
     std::atomic<std::size_t> m_activeChannels { 0 };
+    Common::Compat::stop_source m_stopSource;
     std::vector<Common::Compat::jthread> m_workerThreads;
 };
 

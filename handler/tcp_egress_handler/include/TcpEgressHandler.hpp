@@ -2,7 +2,7 @@
 
 #include "TcpEgressConfig.hpp"
 #include "common/compat/Span.hpp"
-#include "core/handler/SinkHandler.hpp"
+#include "core/handler/IHandler.hpp"
 #include <memory>
 #include <string_view>
 
@@ -32,7 +32,7 @@ namespace Proxy::Handler {
  * - "raw": Raw streaming chunk passthrough.
  * - "envelope": Emits native Backend::EnvelopeHeader for Proxy-to-Proxy WAN bridges.
  */
-class TcpEgressHandler : public Core::Handler::SinkHandler {
+class TcpEgressHandler : public Core::Handler::IHandler {
 public:
     explicit TcpEgressHandler(::Backend::IBackend& backend);
     ~TcpEgressHandler() override;

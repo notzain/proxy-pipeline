@@ -41,13 +41,16 @@ TEST_CASE("IngressFrame MappedFileFrameBacking exposes file contents and settles
         Backend::Settlement* outcome;
     } ctx { &settled, &observedOutcome };
 
-    Backend::Lease lease(
-        &ctx,
+    static const Backend::Lease::Ops kOps {
         [](void* raw, Backend::Settlement outcome) noexcept {
             auto* c = static_cast<Ctx*>(raw);
             *c->settled = true;
             *c->outcome = outcome;
-        });
+        },
+        nullptr,
+        nullptr
+    };
+    Backend::Lease lease(&ctx, &kOps);
 
     Backend::IngressFrame frame;
     frame.assign(std::move(*mapped), std::move(lease), Backend::PayloadFormat::Raw);

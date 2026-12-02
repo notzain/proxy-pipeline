@@ -1,8 +1,6 @@
 #include "backend/socket/SocketBackend.hpp"
 #include "backend/socket/SocketInputChannel.hpp"
 #include "backend/socket/SocketOutputChannel.hpp"
-#include "log/Log.hpp"
-#include "log/SocketLogSink.hpp"
 #include <fmt/core.h>
 #include <memory>
 #include <utility>
@@ -17,11 +15,6 @@ void SocketBackend::configure(const ::Backend::IConfig& config)
 {
     m_host = config.getOr<std::string>("socket.host", "0.0.0.0");
     m_port = config.getOr<std::uint16_t>("socket.port", 9123);
-
-    std::string logHost = config.getOr<std::string>("socket.log_host", m_host == "0.0.0.0" ? "127.0.0.1" : m_host);
-    std::uint16_t logPort = config.getOr<std::uint16_t>("socket.log_port", 9090);
-    bool logConsole = config.getOr<bool>("log.console", true);
-    Proxy::Log::init(std::make_unique<Proxy::Log::SocketLogSink>(logHost, logPort, logConsole));
 }
 
 std::unique_ptr<::Backend::IInputChannel> SocketBackend::createInputChannel(std::string_view name, const ::Backend::IConfig& config)

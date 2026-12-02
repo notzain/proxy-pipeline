@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/IBackend.hpp"
+#include "backend/IMessageObserver.hpp"
 #include "common/memory/ObserverPtr.hpp"
 #include "core/simulation/MockInputChannel.hpp"
 #include "core/simulation/MockOutputChannel.hpp"
@@ -29,7 +30,7 @@ struct RecordedMessageResult {
 /**
  * @brief Concrete simulation backend for instantiating MockInputChannel and MockOutputChannel endpoints.
  */
-class SimulationBackend : public ::Backend::IBackend {
+class SimulationBackend : public ::Backend::IBackend, public ::Backend::IMessageObserver {
 public:
     explicit SimulationBackend(const SimulationClock* clock = nullptr);
     ~SimulationBackend() override;
@@ -44,7 +45,7 @@ public:
         std::string_view name,
         const ::Backend::IConfig& config) override;
 
-    [[nodiscard]] bool tracksMessageResults() const noexcept override;
+    [[nodiscard]] Common::Memory::ObserverPtr<::Backend::IMessageObserver> messageObserver() noexcept override;
 
     void onMessageResult(
         std::string_view inputChannel,

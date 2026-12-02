@@ -10,6 +10,8 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <shared_mutex>
+#include <type_traits>
 #include <unordered_map>
 
 namespace Core::Metadata {
@@ -34,6 +36,7 @@ public:
     {
         static_assert(Backend::MetadataTraits<T>::isRegistered, "Metadata type T must specialize Backend::MetadataTraits<T>");
         static_assert(Serialization::ReflectedType<T>, "Metadata type T must specialize Core::Serialization::TypeTraits<T>");
+        static_assert(std::is_trivially_copyable_v<T>, "Metadata type T must be trivially copyable for wire memcpy");
 
         registerFn(Backend::MetadataTraits<T>::protocol, [](Common::Compat::span<const std::byte> bytes) -> std::optional<Serialization::Ir::Value> {
             if (bytes.size() < sizeof(T)) {
@@ -111,21 +114,25 @@ public:
 
 private:
     MetadataCatalog();
+    mutable std::shared_mutex m_mutex;
     std::unordered_map<Backend::ProtocolId, ToIrFn> m_converters;
     std::unordered_map<Backend::ProtocolId, FieldExtractorFn> m_fieldExtractors;
 };
 
 } // namespace Core::Metadata
 
+#define PROXY_DETAIL_CONCAT_IMPL(a, b) a##b
+#define PROXY_DETAIL_CONCAT(a, b) PROXY_DETAIL_CONCAT_IMPL(a, b)
+
 /**
  * @brief Decentralized auto-registration macro for metadata structs.
  *
  * Place in any compilation unit (.cpp) where a metadata struct and its TypeTraits are defined.
  */
-#define PROXY_REGISTER_METADATA(Type)                                \
-    namespace {                                                      \
-        const bool _proxy_reg_val_##__LINE__ = []() {                \
-            ::Core::Metadata::MetadataCatalog::registerType<Type>(); \
-            return true;                                             \
-        }();                                                         \
+#define PROXY_REGISTER_METADATA(Type)                                      \
+    namespace {                                                            \
+        const bool PROXY_DETAIL_CONCAT(_proxy_reg_val_, __LINE__) = []() { \
+            ::Core::Metadata::MetadataCatalog::registerType<Type>();       \
+            return true;                                                   \
+        }();                                                               \
     }

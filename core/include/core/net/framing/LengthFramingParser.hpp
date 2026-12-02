@@ -1,35 +1,10 @@
 #pragma once
 
+#include "core/net/framing/FramingTypes.hpp"
 #include "core/net/framing/IFramingParser.hpp"
-#include "core/serialization/TypeTraits.hpp"
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
-
-namespace Core::Net::Framing {
-
-enum class Endianness {
-    Big,
-    Little
-};
-
-} // namespace Core::Net::Framing
-
-namespace Core::Serialization {
-
-template <>
-struct EnumTraits<Core::Net::Framing::Endianness> {
-    static constexpr auto entries()
-    {
-        return std::array {
-            Core::Serialization::enumEntry("big", Core::Net::Framing::Endianness::Big),
-            Core::Serialization::enumEntry("little", Core::Net::Framing::Endianness::Little)
-        };
-    }
-};
-
-} // namespace Core::Serialization
 
 namespace Core::Net::Framing {
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "SimEventEmitter.hpp"
 #include "backend/channel/IOutputChannel.hpp"
 #include <cstdint>
 #include <string>
@@ -27,16 +28,12 @@ public:
     std::size_t sendBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages) override;
 
 private:
-    void emitEvent(Common::Compat::span<const std::byte> message, std::string_view status);
-
     std::string m_channelName;
     std::string m_destSocketPath;
-    std::string m_eventHost;
-    int m_eventPort { 8092 };
     std::string m_handlerName;
 
     int m_clientFd { -1 };
-    int m_eventFd { -1 };
+    SimEventEmitter m_eventEmitter;
 };
 
 } // namespace Proxy::Backend::Sim

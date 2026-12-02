@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/handler/FanInHandler.hpp"
+#include "core/handler/IHandler.hpp"
 #include <string>
 #include <string_view>
 #include <vector>
@@ -11,9 +11,12 @@ namespace Proxy::Handler {
  * @brief Merge / Fan-in handler that consumes messages from multiple input channels
  * and redirects each incoming message to a single output channel.
  */
-class MergeHandler : public Core::Handler::FanInHandler {
+class MergeHandler : public Core::Handler::IHandler {
 public:
-    using Core::Handler::FanInHandler::FanInHandler;
+    explicit MergeHandler(::Backend::IBackend& backend) noexcept
+        : Core::Handler::IHandler(backend, Core::Handler::TopologySpec::fanIn())
+    {
+    }
     ~MergeHandler() override = default;
 
     /**

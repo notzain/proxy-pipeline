@@ -73,7 +73,7 @@ Common::Net::BatchResult VendorInputChannel::receiveBatch(
         }
 
         node->manager = m_manager;
-        node->consumed = false;
+        node->consumed.store(false, std::memory_order_relaxed);
 
         if (!node->preparePayload()) {
             m_manager->drop(node->message);
@@ -82,10 +82,8 @@ Common::Net::BatchResult VendorInputChannel::receiveBatch(
 
         node->pool = m_relayPool;
         const auto view = node->payloadView();
-        ::Backend::Lease lease(
-            node.release(),
-            &VendorRelayNode::settle,
-            &VendorRelayNode::recycle);
+        auto lease = ::Backend::Lease::make<VendorRelayNode, &VendorRelayNode::settle, &VendorRelayNode::recycle>(
+            node.release());
 
         frame.assign(view, std::move(lease), ::Backend::PayloadFormat::Raw);
         ++count;

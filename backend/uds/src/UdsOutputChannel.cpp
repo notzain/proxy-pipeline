@@ -94,10 +94,10 @@ bool UdsOutputChannel::send(Common::Compat::span<const std::byte> message)
         }
     }
 
-    const ssize_t sent = Common::Net::sendConnectedDatagram(
+    const std::ptrdiff_t sent = Common::Net::sendConnectedDatagram(
         m_socketFd,
         m_connected,
-        reinterpret_cast<const sockaddr*>(&m_destAddr),
+        &m_destAddr,
         sizeof(m_destAddr),
         message,
         false);

@@ -1,23 +1,31 @@
 #pragma once
 
 #include "common/io/UniqueFd.hpp"
+#include "core/telemetry/IMetricsExporter.hpp"
 #include "core/telemetry/MetricsRegistry.hpp"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 
 namespace Core::Telemetry {
 
 /**
- * @brief Exporter sending telemetry metrics as StatsD UDP datagrams over the network.
+ * @brief Exporter sending telemetry metrics as batched StatsD UDP datagrams over the network.
+ *
+ * Uses `MetricsRegistry::visit()` directly and packs multiple StatsD metric lines into
+ * MTU-safe UDP datagrams (up to `MaxDatagramBytes` per packet) to avoid per-metric syscalls.
  */
-class StatsDExporter {
+class StatsDExporter : public IMetricsExporter {
 public:
+    static constexpr std::size_t MaxDatagramBytes = 1400;
+
     /**
      * @brief Constructs exporter for target StatsD / DogStatsD agent.
      *
@@ -32,27 +40,25 @@ public:
         std::string prefix = "proxy",
         MetricsRegistry& registry = MetricsRegistry::instance());
 
-    ~StatsDExporter();
+    ~StatsDExporter() override;
 
     StatsDExporter(const StatsDExporter&) = delete;
     StatsDExporter& operator=(const StatsDExporter&) = delete;
 
     /**
      * @brief Starts periodic flushing thread.
-     *
-     * @param interval Flush interval.
      */
-    void start(std::chrono::milliseconds interval = std::chrono::seconds(1));
+    void start(std::chrono::milliseconds interval = std::chrono::seconds(1)) override;
 
     /**
      * @brief Stops periodic flushing thread.
      */
-    void stop();
+    void stop() override;
 
     /**
-     * @brief Immediately serializes and transmits current registry metrics over UDP.
+     * @brief Immediately serializes and transmits current registry metrics in batched UDP datagrams.
      */
-    void flushNow();
+    void flushNow() override;
 
     /**
      * @brief Sends a standalone metric directly to StatsD without registering.
@@ -78,7 +84,7 @@ private:
 
     void initSocket();
     void sendRaw(std::string_view payload);
-    std::uint64_t computeCounterDelta(std::string_view metricKey, std::string_view rawValue);
+    std::uint64_t computeCounterDelta(std::string_view metricKey, std::uint64_t current);
 };
 
 } // namespace Core::Telemetry
