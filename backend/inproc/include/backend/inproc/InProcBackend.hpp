@@ -23,8 +23,8 @@ public:
 
     InProcBackend(const InProcBackend&) = delete;
     InProcBackend& operator=(const InProcBackend&) = delete;
-    InProcBackend(InProcBackend&&) noexcept;
-    InProcBackend& operator=(InProcBackend&&) noexcept;
+    InProcBackend(InProcBackend&&) = delete;
+    InProcBackend& operator=(InProcBackend&&) = delete;
 
     void configure(const ::Backend::IConfig& config) override;
 

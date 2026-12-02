@@ -3,6 +3,7 @@
 #include "common/net/SocketAddress.hpp"
 #include "common/net/SocketOps.hpp"
 #include "log/Log.hpp"
+#include <charconv>
 #include <cstring>
 #include <fmt/core.h>
 #include <sys/socket.h>
@@ -56,20 +57,29 @@ void StatsDExporter::start(std::chrono::milliseconds interval)
     }
 
     m_worker = std::thread([this, interval]() {
+        std::unique_lock<std::mutex> lock(m_stopMutex);
         while (m_running.load(std::memory_order_relaxed)) {
-            std::this_thread::sleep_for(interval);
-            if (m_running.load(std::memory_order_relaxed)) {
-                flushNow();
+            if (m_stopCv.wait_for(lock, interval, [this]() {
+                    return !m_running.load(std::memory_order_relaxed);
+                })) {
+                break;
             }
+            lock.unlock();
+            flushNow();
+            lock.lock();
         }
     });
 }
 
 void StatsDExporter::stop()
 {
-    if (!m_running.exchange(false)) {
-        return;
+    {
+        std::lock_guard<std::mutex> lock(m_stopMutex);
+        if (!m_running.exchange(false)) {
+            return;
+        }
     }
+    m_stopCv.notify_all();
     if (m_worker.joinable()) {
         m_worker.join();
     }
@@ -116,11 +126,33 @@ void StatsDExporter::sendTiming(std::string_view metric, double milliseconds)
     sendRaw(msg);
 }
 
+std::uint64_t StatsDExporter::computeCounterDelta(std::string_view metricKey, std::string_view rawValue)
+{
+    std::uint64_t current = 0;
+    auto [ptr, ec] = std::from_chars(rawValue.data(), rawValue.data() + rawValue.size(), current);
+    if (ec != std::errc() || ptr != rawValue.data() + rawValue.size()) {
+        return 0;
+    }
+
+    std::string key(metricKey);
+    auto it = m_lastCounterValues.find(key);
+    if (it == m_lastCounterValues.end()) {
+        m_lastCounterValues.emplace(std::move(key), current);
+        return current;
+    }
+
+    const std::uint64_t prev = it->second;
+    it->second = current;
+    return (current >= prev) ? (current - prev) : current;
+}
+
 void StatsDExporter::flushNow()
 {
     if (!m_socketFd) {
         return;
     }
+
+    std::lock_guard<std::mutex> flushLock(m_flushMutex);
 
     // Convert Prometheus text representation into StatsD format lines
     // or serialize directly from registry
@@ -177,7 +209,10 @@ void StatsDExporter::flushNow()
             sendRaw(fmt::format("{}.{}.sum:{}|ms\n", m_prefix, base, val));
         } else if (Common::Compat::ends_with(key, "_count")) {
             auto base = key.substr(0, key.size() - 6);
-            sendRaw(fmt::format("{}.{}.count:{}|c\n", m_prefix, base, val));
+            const std::uint64_t delta = computeCounterDelta(key, val);
+            if (delta > 0) {
+                sendRaw(fmt::format("{}.{}.count:{}|c\n", m_prefix, base, delta));
+            }
         } else if (auto bucketPos = key.find("_bucket{le=\""); bucketPos != std::string_view::npos) {
             auto base = key.substr(0, bucketPos);
             auto leStart = bucketPos + 12;
@@ -187,7 +222,14 @@ void StatsDExporter::flushNow()
                 sendRaw(fmt::format("{}.{}.bucket.{}:{}|g\n", m_prefix, base, le, val));
             }
         } else if (key.find('{') == std::string_view::npos) {
-            sendRaw(fmt::format("{}.{}:{}|{}\n", m_prefix, key, val, currentType));
+            if (currentType == "c") {
+                const std::uint64_t delta = computeCounterDelta(key, val);
+                if (delta > 0) {
+                    sendRaw(fmt::format("{}.{}:{}|c\n", m_prefix, key, delta));
+                }
+            } else {
+                sendRaw(fmt::format("{}.{}:{}|{}\n", m_prefix, key, val, currentType));
+            }
         }
     }
 }

@@ -72,7 +72,7 @@ std::optional<Proxy::Model::Order> LibXml2OrderParser::parseDom(Common::Compat::
                 hasItem = true;
             } else if (xmlStrcmp(cur->name, reinterpret_cast<const xmlChar*>("quantity")) == 0) {
                 auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), quantity);
-                if (ec == std::errc()) {
+                if (ec == std::errc() && ptr == val.data() + val.size()) {
                     hasQuantity = true;
                 }
             }
@@ -149,7 +149,7 @@ std::optional<Proxy::Model::Order> LibXml2OrderParser::parseReader(Common::Compa
                     if (val) {
                         std::string_view sv(reinterpret_cast<const char*>(val));
                         auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), quantity);
-                        if (ec == std::errc()) {
+                        if (ec == std::errc() && ptr == sv.data() + sv.size()) {
                             hasQuantity = true;
                         }
                         xmlFree(val);
@@ -220,7 +220,7 @@ std::optional<Proxy::Model::Order> LibXml2OrderParser::parseReused(Common::Compa
                 hasItem = true;
             } else if (xmlStrcmp(cur->name, reinterpret_cast<const xmlChar*>("quantity")) == 0) {
                 auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), quantity);
-                if (ec == std::errc()) {
+                if (ec == std::errc() && ptr == val.data() + val.size()) {
                     hasQuantity = true;
                 }
             }

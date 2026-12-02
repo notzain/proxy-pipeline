@@ -69,12 +69,60 @@ inline void atomic_notify_all(AtomicT& a) noexcept
  *   broadcasting to prevent lost wakeups on hash collisions (similar to libc++ global table fallback).
  */
 
+#include <condition_variable>
+#include <mutex>
+
+namespace Common::Compat::detail {
+
+struct AtomicWaitTable {
+    static constexpr std::size_t TableSize = 64;
+    struct Entry {
+        alignas(64) std::mutex mutex;
+        std::condition_variable cv;
+    };
+    Entry entries[TableSize];
+
+    static Entry& get_entry(const void* addr) noexcept
+    {
+        static AtomicWaitTable table;
+        std::uintptr_t val = reinterpret_cast<std::uintptr_t>(addr);
+        std::size_t idx = (val >> 6) % TableSize;
+        return table.entries[idx];
+    }
+};
+
+template <typename AtomicT, typename ValT>
+inline void table_atomic_wait(const AtomicT& a, ValT oldVal, std::memory_order order) noexcept
+{
+    if (a.load(order) != oldVal) {
+        return;
+    }
+    auto& entry = AtomicWaitTable::get_entry(&a);
+    std::unique_lock<std::mutex> lock(entry.mutex);
+    while (a.load(order) == oldVal) {
+        entry.cv.wait(lock);
+    }
+}
+
+template <typename AtomicT>
+inline void table_atomic_notify(AtomicT& a) noexcept
+{
+    auto& entry = AtomicWaitTable::get_entry(&a);
+    {
+        std::lock_guard<std::mutex> lock(entry.mutex);
+    }
+    entry.cv.notify_all();
+}
+
+} // namespace Common::Compat::detail
+
 #if defined(__APPLE__)
 extern "C" {
 int __ulock_wait(std::uint32_t operation, void* addr, std::uint64_t value, std::uint32_t timeout);
 int __ulock_wake(std::uint32_t operation, void* addr, std::uint64_t wake_value);
 }
 #define PROXY_ULOCK_COMPARE_AND_WAIT 1
+#define PROXY_ULOCK_COMPARE_AND_WAIT64 5
 #define PROXY_ULOCK_WAKE_ALL 0x00000100
 
 namespace Common::Compat {
@@ -82,27 +130,43 @@ namespace Common::Compat {
 template <typename AtomicT, typename ValT>
 inline void atomic_wait(const AtomicT& a, ValT oldVal, std::memory_order order = std::memory_order_seq_cst) noexcept
 {
-    static_assert(sizeof(ValT) <= sizeof(std::uint64_t), "atomic_wait requires scalar value fitting uint64_t");
-    void* addr = const_cast<void*>(static_cast<const void*>(&a));
-    while (a.load(order) == oldVal) {
-        // __ulock_wait takes a 64-bit value to compare against address contents.
-        // If *addr == oldVal, the thread sleeps until woken by __ulock_wake.
-        __ulock_wait(PROXY_ULOCK_COMPARE_AND_WAIT, addr, static_cast<std::uint64_t>(oldVal), 0);
+    if constexpr (sizeof(AtomicT) == sizeof(std::uint32_t) && sizeof(ValT) == sizeof(std::uint32_t)) {
+        void* addr = const_cast<void*>(static_cast<const void*>(&a));
+        while (a.load(order) == oldVal) {
+            __ulock_wait(PROXY_ULOCK_COMPARE_AND_WAIT, addr, static_cast<std::uint32_t>(oldVal), 0);
+        }
+    } else if constexpr (sizeof(AtomicT) == sizeof(std::uint64_t) && sizeof(ValT) == sizeof(std::uint64_t)) {
+        void* addr = const_cast<void*>(static_cast<const void*>(&a));
+        while (a.load(order) == oldVal) {
+            __ulock_wait(PROXY_ULOCK_COMPARE_AND_WAIT64, addr, static_cast<std::uint64_t>(oldVal), 0);
+        }
+    } else {
+        detail::table_atomic_wait(a, oldVal, order);
     }
 }
 
 template <typename AtomicT>
 inline void atomic_notify_one(AtomicT& a) noexcept
 {
-    void* addr = static_cast<void*>(&a);
-    __ulock_wake(PROXY_ULOCK_COMPARE_AND_WAIT, addr, 0);
+    if constexpr (sizeof(AtomicT) == sizeof(std::uint32_t)) {
+        __ulock_wake(PROXY_ULOCK_COMPARE_AND_WAIT, static_cast<void*>(&a), 0);
+    } else if constexpr (sizeof(AtomicT) == sizeof(std::uint64_t)) {
+        __ulock_wake(PROXY_ULOCK_COMPARE_AND_WAIT64, static_cast<void*>(&a), 0);
+    } else {
+        detail::table_atomic_notify(a);
+    }
 }
 
 template <typename AtomicT>
 inline void atomic_notify_all(AtomicT& a) noexcept
 {
-    void* addr = static_cast<void*>(&a);
-    __ulock_wake(PROXY_ULOCK_COMPARE_AND_WAIT | PROXY_ULOCK_WAKE_ALL, addr, 0);
+    if constexpr (sizeof(AtomicT) == sizeof(std::uint32_t)) {
+        __ulock_wake(PROXY_ULOCK_COMPARE_AND_WAIT | PROXY_ULOCK_WAKE_ALL, static_cast<void*>(&a), 0);
+    } else if constexpr (sizeof(AtomicT) == sizeof(std::uint64_t)) {
+        __ulock_wake(PROXY_ULOCK_COMPARE_AND_WAIT64 | PROXY_ULOCK_WAKE_ALL, static_cast<void*>(&a), 0);
+    } else {
+        detail::table_atomic_notify(a);
+    }
 }
 
 } // namespace Common::Compat
@@ -118,25 +182,34 @@ namespace Common::Compat {
 template <typename AtomicT, typename ValT>
 inline void atomic_wait(const AtomicT& a, ValT oldVal, std::memory_order order = std::memory_order_seq_cst) noexcept
 {
-    static_assert(sizeof(ValT) <= sizeof(int), "Linux futex requires 32-bit scalar value");
-    void* addr = const_cast<void*>(static_cast<const void*>(&a));
-    while (a.load(order) == oldVal) {
-        syscall(SYS_futex, addr, FUTEX_WAIT_PRIVATE, static_cast<int>(oldVal), nullptr, nullptr, 0);
+    if constexpr (sizeof(AtomicT) == sizeof(std::uint32_t) && sizeof(ValT) == sizeof(std::uint32_t)) {
+        void* addr = const_cast<void*>(static_cast<const void*>(&a));
+        while (a.load(order) == oldVal) {
+            syscall(SYS_futex, addr, FUTEX_WAIT_PRIVATE, static_cast<std::uint32_t>(oldVal), nullptr, nullptr, 0);
+        }
+    } else {
+        detail::table_atomic_wait(a, oldVal, order);
     }
 }
 
 template <typename AtomicT>
 inline void atomic_notify_one(AtomicT& a) noexcept
 {
-    void* addr = static_cast<void*>(&a);
-    syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+    if constexpr (sizeof(AtomicT) == sizeof(std::uint32_t)) {
+        syscall(SYS_futex, static_cast<void*>(&a), FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+    } else {
+        detail::table_atomic_notify(a);
+    }
 }
 
 template <typename AtomicT>
 inline void atomic_notify_all(AtomicT& a) noexcept
 {
-    void* addr = static_cast<void*>(&a);
-    syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE, INT32_MAX, nullptr, nullptr, 0);
+    if constexpr (sizeof(AtomicT) == sizeof(std::uint32_t)) {
+        syscall(SYS_futex, static_cast<void*>(&a), FUTEX_WAKE_PRIVATE, INT32_MAX, nullptr, nullptr, 0);
+    } else {
+        detail::table_atomic_notify(a);
+    }
 }
 
 } // namespace Common::Compat
@@ -172,64 +245,24 @@ inline void atomic_notify_all(AtomicT& a) noexcept
 
 #else
 
-// Generic striped condition variable table fallback for unknown OS targets
-#include <condition_variable>
-#include <mutex>
-
 namespace Common::Compat {
-
-namespace detail {
-
-    struct AtomicWaitTable {
-        static constexpr std::size_t TableSize = 64;
-        struct Entry {
-            alignas(64) std::mutex mutex;
-            std::condition_variable cv;
-        };
-        Entry entries[TableSize];
-
-        static Entry& get_entry(const void* addr) noexcept
-        {
-            static AtomicWaitTable table;
-            std::uintptr_t val = reinterpret_cast<std::uintptr_t>(addr);
-            std::size_t idx = (val >> 6) % TableSize;
-            return table.entries[idx];
-        }
-    };
-
-} // namespace detail
 
 template <typename AtomicT, typename ValT>
 inline void atomic_wait(const AtomicT& a, ValT oldVal, std::memory_order order = std::memory_order_seq_cst) noexcept
 {
-    if (a.load(order) != oldVal) {
-        return;
-    }
-    auto& entry = detail::AtomicWaitTable::get_entry(&a);
-    std::unique_lock<std::mutex> lock(entry.mutex);
-    while (a.load(order) == oldVal) {
-        entry.cv.wait(lock);
-    }
+    detail::table_atomic_wait(a, oldVal, order);
 }
 
 template <typename AtomicT>
 inline void atomic_notify_one(AtomicT& a) noexcept
 {
-    auto& entry = detail::AtomicWaitTable::get_entry(&a);
-    {
-        std::lock_guard<std::mutex> lock(entry.mutex);
-    }
-    entry.cv.notify_all();
+    detail::table_atomic_notify(a);
 }
 
 template <typename AtomicT>
 inline void atomic_notify_all(AtomicT& a) noexcept
 {
-    auto& entry = detail::AtomicWaitTable::get_entry(&a);
-    {
-        std::lock_guard<std::mutex> lock(entry.mutex);
-    }
-    entry.cv.notify_all();
+    detail::table_atomic_notify(a);
 }
 
 } // namespace Common::Compat

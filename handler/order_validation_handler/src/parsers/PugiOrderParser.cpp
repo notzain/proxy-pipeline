@@ -42,7 +42,7 @@ std::optional<Proxy::Model::OrderView> PugiOrderParser::parseDirect(Common::Comp
 
     std::uint32_t qty = 0;
     auto [ptr, ec] = std::from_chars(qtyStr.data(), qtyStr.data() + qtyStr.size(), qty);
-    if (ec != std::errc()) {
+    if (ec != std::errc() || ptr != qtyStr.data() + qtyStr.size()) {
         return std::nullopt;
     }
 

@@ -36,7 +36,7 @@ public:
 
     ChannelRegistry(const ChannelRegistry&) = delete;
     ChannelRegistry& operator=(const ChannelRegistry&) = delete;
-    ChannelRegistry(ChannelRegistry&&) noexcept = default;
+    ChannelRegistry(ChannelRegistry&&) = delete;
     ChannelRegistry& operator=(ChannelRegistry&&) = delete;
 
     // --- Direct Channel Binding ---

@@ -7,6 +7,7 @@
 #include "core/pipeline/InspectionView.hpp"
 #include "log/Log.hpp"
 #include <algorithm>
+#include <bitset>
 #include <string>
 #include <vector>
 
@@ -43,7 +44,7 @@ void GatherHandler::evictExpiredEntries()
     for (auto it = m_pending.begin(); it != m_pending.end();) {
         if (now - it->second.ingressTime > m_timeout) {
             PROXY_LOG_WARN("Message correlationId={} timed out waiting for splits ({}/{} received); discarding",
-                it->first, __builtin_popcount(it->second.receivedMask), it->second.totalSplits);
+                it->first, std::bitset<32>(it->second.receivedMask).count(), it->second.totalSplits);
             it = m_pending.erase(it);
         } else {
             ++it;
@@ -68,6 +69,17 @@ Backend::MessageResult GatherHandler::onMessageReceived(
     const auto splitIdx = header.splitIndex;
     const auto totalSplits = header.totalSplits;
 
+    if (totalSplits == 0 || totalSplits > 32 || splitIdx >= totalSplits) {
+        PROXY_LOG_WARN("Invalid inspection split bounds ({}/{}) for correlationId={} on channel '{}'; dropping",
+            splitIdx, totalSplits, corrId, channelName);
+        return Backend::Dropped { .reason = "Invalid inspection split index or totalSplits", .errorCode = 400 };
+    }
+
+    const std::uint32_t splitBit = 1u << splitIdx;
+    const std::uint32_t requiredMask = (totalSplits == 32) ? 0xFFFFFFFFu : ((1u << totalSplits) - 1u);
+    const bool isRejectedSplit = (header.verdict == Core::Pipeline::InspectionVerdict::Reject
+        || header.verdict == Core::Pipeline::InspectionVerdict::Error);
+
     PROXY_LOG_DEBUG("Received split {}/{} for correlationId={} on channel '{}' with verdict={}",
         splitIdx, totalSplits, corrId, channelName, static_cast<int>(header.verdict));
 
@@ -77,15 +89,33 @@ Backend::MessageResult GatherHandler::onMessageReceived(
     bool shouldForward = false;
     bool shouldDropFast = false;
     std::string dropReason;
+    int dropErrorCode = static_cast<int>(header.errorCode);
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
 
         auto it = m_pending.find(corrId);
         if (it == m_pending.end()) {
-            if (header.verdict == Core::Pipeline::InspectionVerdict::Reject || header.verdict == Core::Pipeline::InspectionVerdict::Error) {
+            if (isRejectedSplit) {
                 PROXY_LOG_WARN("Early rejection for correlationId={} on split {}", corrId, splitIdx);
-                return Backend::Dropped { .reason = "Inspection split reported rejection", .errorCode = static_cast<int>(header.errorCode) };
+                if (totalSplits > 1) {
+                    // Record a lightweight tombstone so late-arriving sibling splits are dropped
+                    // immediately without re-allocating payload buffers.
+                    PendingGatherEntry tombstone {
+                        .correlationId = corrId,
+                        .receivedMask = splitBit,
+                        .requiredMask = requiredMask,
+                        .totalSplits = totalSplits,
+                        .protocol = message.protocol(),
+                        .ingressTime = std::chrono::steady_clock::now(),
+                        .originalMetadata = { },
+                        .payload = { },
+                        .hasRejection = true,
+                        .rejectionErrorCode = header.errorCode
+                    };
+                    m_pending.emplace(corrId, std::move(tombstone));
+                }
+                return Backend::Dropped { .reason = "Inspection split reported rejection", .errorCode = dropErrorCode };
             }
 
             auto origMetaSpan = inspView.extractMetadata();
@@ -93,7 +123,7 @@ Backend::MessageResult GatherHandler::onMessageReceived(
             PendingGatherEntry entry {
                 .correlationId = corrId,
                 .receivedMask = 0,
-                .requiredMask = (totalSplits >= 32) ? 0xFFFFFFFF : ((1u << totalSplits) - 1),
+                .requiredMask = requiredMask,
                 .totalSplits = totalSplits,
                 .protocol = message.protocol(), // Preserve original untouched protocol!
                 .ingressTime = std::chrono::steady_clock::now(),
@@ -106,28 +136,33 @@ Backend::MessageResult GatherHandler::onMessageReceived(
         }
 
         auto& entry = it->second;
+        entry.receivedMask |= splitBit;
 
-        if (header.verdict == Core::Pipeline::InspectionVerdict::Reject || header.verdict == Core::Pipeline::InspectionVerdict::Error) {
-            entry.hasRejection = true;
-            entry.rejectionErrorCode = header.errorCode;
+        if (entry.hasRejection || isRejectedSplit) {
+            if (!entry.hasRejection) {
+                entry.hasRejection = true;
+                entry.rejectionErrorCode = header.errorCode;
+                entry.payload = { };
+                entry.originalMetadata = { };
+            }
+            dropErrorCode = static_cast<int>(entry.rejectionErrorCode);
             shouldDropFast = true;
             dropReason = "Inspection split reported rejection";
-            m_pending.erase(it);
-        } else {
-            entry.receivedMask |= (1u << splitIdx);
             if (entry.receivedMask == entry.requiredMask) {
-                shouldForward = true;
-                completedPayload = std::move(entry.payload);
-                completedMetadata = std::move(entry.originalMetadata);
-                originalProtocol = entry.protocol;
                 m_pending.erase(it);
             }
+        } else if (entry.receivedMask == entry.requiredMask) {
+            shouldForward = true;
+            completedPayload = std::move(entry.payload);
+            completedMetadata = std::move(entry.originalMetadata);
+            originalProtocol = entry.protocol;
+            m_pending.erase(it);
         }
     }
 
     if (shouldDropFast) {
         PROXY_LOG_WARN("Dropping correlationId={} due to inspector failure/rejection", corrId);
-        return Backend::Dropped { .reason = dropReason, .errorCode = static_cast<int>(header.errorCode) };
+        return Backend::Dropped { .reason = dropReason, .errorCode = dropErrorCode };
     }
 
     if (!shouldForward) {

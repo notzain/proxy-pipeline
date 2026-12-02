@@ -22,7 +22,7 @@ struct VendorRelayNode {
     Sdk::VendorMessage message;
     std::shared_ptr<Sdk::VendorManager> manager;
     std::optional<Common::Io::MappedFile> mapping;
-    Common::Memory::ObjectPool<VendorRelayNode>* pool { nullptr };
+    std::shared_ptr<Common::Memory::ObjectPool<VendorRelayNode>> pool;
     bool consumed { false };
 
     [[nodiscard]] Common::Compat::span<const std::byte> payloadView() const noexcept;

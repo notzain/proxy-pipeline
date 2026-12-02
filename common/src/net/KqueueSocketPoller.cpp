@@ -29,34 +29,19 @@ namespace {
 } // namespace
 
 KqueueSocketPoller::KqueueSocketPoller()
+    : m_kqueueFd(::kqueue())
 {
-    m_kqueueFd = ::kqueue();
 }
 
-KqueueSocketPoller::~KqueueSocketPoller()
+void KqueueSocketPoller::detachPreviousSocket(int nextSocketFd) noexcept
 {
-    if (m_kqueueFd >= 0) {
-        ::close(m_kqueueFd);
-        m_kqueueFd = -1;
+    if (!m_kqueueFd || m_lastSocketFd < 0 || m_lastSocketFd == nextSocketFd) {
+        return;
     }
-}
-
-bool KqueueSocketPoller::registerSocket(int socketFd)
-{
-    if (m_kqueueFd < 0) {
-        return false;
-    }
-    if (socketFd == m_registeredSocketFd) {
-        return true;
-    }
-
-    struct kevent change { };
-    EV_SET(&change, socketFd, EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, nullptr);
-    if (::kevent(m_kqueueFd, &change, 1, nullptr, 0, nullptr) < 0) {
-        return false;
-    }
-    m_registeredSocketFd = socketFd;
-    return true;
+    struct kevent remove { };
+    EV_SET(&remove, m_lastSocketFd, EVFILT_READ, EV_DELETE, 0, 0, nullptr);
+    (void)::kevent(m_kqueueFd.get(), &remove, 1, nullptr, 0, nullptr);
+    m_lastSocketFd = -1;
 }
 
 BytesResult KqueueSocketPoller::receive(
@@ -65,7 +50,7 @@ BytesResult KqueueSocketPoller::receive(
     Timeout timeout,
     SocketAddress* outSourceAddress)
 {
-    if (m_kqueueFd < 0 || socketFd < 0) {
+    if (!m_kqueueFd || socketFd < 0) {
         return BytesResult::err(ReceiveClosed { });
     }
     if (destination.empty()) {
@@ -100,14 +85,16 @@ BytesResult KqueueSocketPoller::receive(
     if (result.isOk() || !result.unwrapErr().is<ReceiveTimeout>() || timeout.count() <= 0) {
         return result;
     }
-    if (!registerSocket(socketFd)) {
-        return BytesResult::err(ReceiveFailure { std::error_code(errno, std::generic_category()) });
-    }
+    detachPreviousSocket(socketFd);
+    m_lastSocketFd = socketFd;
+
+    struct kevent change { };
+    EV_SET(&change, socketFd, EVFILT_READ, EV_ADD | EV_ENABLE | EV_ONESHOT, 0, 0, nullptr);
 
     auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(timeout).count();
     struct timespec waitTime { milliseconds / 1000, (milliseconds % 1000) * 1000000L };
     struct kevent events[8] { };
-    int eventCount = ::kevent(m_kqueueFd, nullptr, 0, events, 8, &waitTime);
+    int eventCount = ::kevent(m_kqueueFd.get(), &change, 1, events, 8, &waitTime);
     if (eventCount < 0) {
         return receiveError(errno);
     }
@@ -137,7 +124,7 @@ BatchResult KqueueSocketPoller::receiveBatch(
     Timeout timeout,
     Common::Compat::span<SocketAddress> outSourceAddresses)
 {
-    if (m_kqueueFd < 0 || socketFd < 0) {
+    if (!m_kqueueFd || socketFd < 0) {
         return BatchResult::err({ 0, ReceiveClosed { } });
     }
     if (slots.empty()) {
@@ -198,14 +185,16 @@ BatchResult KqueueSocketPoller::receiveBatch(
             : BatchResult::err({ 0, ReceiveTimeout { } });
     }
 
-    if (!registerSocket(socketFd)) {
-        return BatchResult::err({ 0, ReceiveFailure { std::error_code(errno, std::generic_category()) } });
-    }
+    detachPreviousSocket(socketFd);
+    m_lastSocketFd = socketFd;
+
+    struct kevent change { };
+    EV_SET(&change, socketFd, EVFILT_READ, EV_ADD | EV_ENABLE | EV_ONESHOT, 0, 0, nullptr);
 
     auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(timeout).count();
     struct timespec waitTime { milliseconds / 1000, (milliseconds % 1000) * 1000000L };
     struct kevent events[8] { };
-    int eventCount = ::kevent(m_kqueueFd, nullptr, 0, events, 8, &waitTime);
+    int eventCount = ::kevent(m_kqueueFd.get(), &change, 1, events, 8, &waitTime);
     if (eventCount < 0) {
         if (errno == EBADF || errno == ENOTSOCK) {
             return BatchResult::err({ 0, ReceiveClosed { } });

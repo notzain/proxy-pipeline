@@ -12,6 +12,7 @@
 #include "core/config/ConfigItem.hpp"
 #include "core/config/ConfigSection.hpp"
 #include "core/config/Configuration.hpp"
+#include "log/Log.hpp"
 #include <fmt/format.h>
 #include <memory>
 #include <string>
@@ -97,9 +98,18 @@ struct RouteRuleConfig {
     {
         std::unique_ptr<IRouteCondition> condition;
 
-        // If an inline expression string (expr) is present, parse it
+        RouteAction action = (actionType == RouteActionType::Reject)
+            ? RouteAction::reject(rejectReason, rejectErrorCode)
+            : RouteAction::forward(target);
+
+        // If an inline expression string (expr) is present, parse it.
+        // Never silently fall back to a catch-all TextCondition on parse failure.
         if (!expr.empty()) {
             condition = ConditionExpressionParser::parse(expr);
+            if (!condition) {
+                PROXY_LOG_ERROR("Failed to parse route rule '{}' expression '{}'; rule disabled", name, expr);
+                return RouteRule(nullptr, std::move(action));
+            }
         }
 
         // If a Lua script snippet is specified, create LuaCondition
@@ -107,7 +117,7 @@ struct RouteRuleConfig {
             condition = std::make_unique<LuaCondition>(script.empty() ? pattern : script);
         }
 
-        // Fallback to legacy/individual fields if expr was omitted or failed
+        // Fallback to legacy/individual fields if expr was omitted
         if (!condition) {
             if (type == "prefix") {
                 condition = std::make_unique<TextCondition>(pattern, TextMatchMode::Prefix, 1);
@@ -130,10 +140,6 @@ struct RouteRuleConfig {
                 condition = std::make_unique<TextCondition>(pattern, TextMatchMode::Contains, times > 0 ? static_cast<std::size_t>(times) : 1);
             }
         }
-
-        RouteAction action = (actionType == RouteActionType::Reject)
-            ? RouteAction::reject(rejectReason, rejectErrorCode)
-            : RouteAction::forward(target);
 
         return RouteRule(std::move(condition), std::move(action));
     }

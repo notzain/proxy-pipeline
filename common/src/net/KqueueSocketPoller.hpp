@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "common/io/UniqueFd.hpp"
 #include "common/net/ISocketPoller.hpp"
 
 namespace Common::Net {
@@ -12,7 +13,12 @@ namespace Common::Net {
 class KqueueSocketPoller : public ISocketPoller {
 public:
     KqueueSocketPoller();
-    ~KqueueSocketPoller() override;
+    ~KqueueSocketPoller() override = default;
+
+    KqueueSocketPoller(const KqueueSocketPoller&) = delete;
+    KqueueSocketPoller& operator=(const KqueueSocketPoller&) = delete;
+    KqueueSocketPoller(KqueueSocketPoller&&) = delete;
+    KqueueSocketPoller& operator=(KqueueSocketPoller&&) = delete;
 
     BytesResult receive(
         int socketFd,
@@ -26,10 +32,10 @@ public:
         Common::Compat::span<SocketAddress> outSourceAddresses = { }) override;
 
 private:
-    int m_kqueueFd { -1 };
-    int m_registeredSocketFd { -1 };
+    Common::Io::UniqueFd m_kqueueFd;
+    int m_lastSocketFd { -1 };
 
-    bool registerSocket(int socketFd);
+    void detachPreviousSocket(int nextSocketFd) noexcept;
 };
 
 } // namespace Common::Net

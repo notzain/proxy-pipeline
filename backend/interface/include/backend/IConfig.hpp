@@ -13,7 +13,6 @@ namespace Backend {
 namespace Detail {
 
     std::optional<std::string> parseString(std::string_view str);
-    std::optional<std::string_view> parseStringView(std::string_view str);
     std::optional<bool> parseBool(std::string_view str);
 
     std::optional<int8_t> parseInt8(std::string_view str);
@@ -29,7 +28,7 @@ namespace Detail {
     std::optional<double> parseDouble(std::string_view str);
 
     template <typename T>
-    inline constexpr bool isParsableScalarV = std::is_same_v<Common::Compat::remove_cvref_t<T>, std::string> || std::is_same_v<Common::Compat::remove_cvref_t<T>, std::string_view> || std::is_same_v<Common::Compat::remove_cvref_t<T>, bool> || std::is_integral_v<Common::Compat::remove_cvref_t<T>> || std::is_floating_point_v<Common::Compat::remove_cvref_t<T>>;
+    inline constexpr bool isParsableScalarV = std::is_same_v<Common::Compat::remove_cvref_t<T>, std::string> || std::is_same_v<Common::Compat::remove_cvref_t<T>, bool> || std::is_integral_v<Common::Compat::remove_cvref_t<T>> || std::is_floating_point_v<Common::Compat::remove_cvref_t<T>>;
 
     template <typename T>
     std::optional<T> parseValue(std::string_view str)
@@ -38,25 +37,59 @@ namespace Detail {
         if constexpr (std::is_same_v<CleanT, std::string>) {
             return parseString(str);
         } else if constexpr (std::is_same_v<CleanT, std::string_view>) {
-            return parseStringView(str);
+            static_assert(sizeof(CleanT) == 0, "IConfig::get<std::string_view>() would return a dangling view; use std::string");
         } else if constexpr (std::is_same_v<CleanT, bool>) {
             return parseBool(str);
-        } else if constexpr (std::is_same_v<CleanT, int8_t>) {
-            return parseInt8(str);
-        } else if constexpr (std::is_same_v<CleanT, uint8_t>) {
-            return parseUint8(str);
-        } else if constexpr (std::is_same_v<CleanT, int16_t>) {
-            return parseInt16(str);
-        } else if constexpr (std::is_same_v<CleanT, uint16_t>) {
-            return parseUint16(str);
-        } else if constexpr (std::is_same_v<CleanT, int32_t>) {
-            return parseInt32(str);
-        } else if constexpr (std::is_same_v<CleanT, uint32_t>) {
-            return parseUint32(str);
-        } else if constexpr (std::is_same_v<CleanT, int64_t>) {
-            return parseInt64(str);
-        } else if constexpr (std::is_same_v<CleanT, uint64_t>) {
-            return parseUint64(str);
+        } else if constexpr (std::is_integral_v<CleanT>) {
+            if constexpr (std::is_signed_v<CleanT>) {
+                if constexpr (sizeof(CleanT) == 1) {
+                    if (auto v = parseInt8(str)) {
+                        return static_cast<CleanT>(*v);
+                    }
+                    return std::nullopt;
+                } else if constexpr (sizeof(CleanT) == 2) {
+                    if (auto v = parseInt16(str)) {
+                        return static_cast<CleanT>(*v);
+                    }
+                    return std::nullopt;
+                } else if constexpr (sizeof(CleanT) == 4) {
+                    if (auto v = parseInt32(str)) {
+                        return static_cast<CleanT>(*v);
+                    }
+                    return std::nullopt;
+                } else if constexpr (sizeof(CleanT) == 8) {
+                    if (auto v = parseInt64(str)) {
+                        return static_cast<CleanT>(*v);
+                    }
+                    return std::nullopt;
+                } else {
+                    static_assert(sizeof(CleanT) == 0, "Unsupported signed integral width");
+                }
+            } else {
+                if constexpr (sizeof(CleanT) == 1) {
+                    if (auto v = parseUint8(str)) {
+                        return static_cast<CleanT>(*v);
+                    }
+                    return std::nullopt;
+                } else if constexpr (sizeof(CleanT) == 2) {
+                    if (auto v = parseUint16(str)) {
+                        return static_cast<CleanT>(*v);
+                    }
+                    return std::nullopt;
+                } else if constexpr (sizeof(CleanT) == 4) {
+                    if (auto v = parseUint32(str)) {
+                        return static_cast<CleanT>(*v);
+                    }
+                    return std::nullopt;
+                } else if constexpr (sizeof(CleanT) == 8) {
+                    if (auto v = parseUint64(str)) {
+                        return static_cast<CleanT>(*v);
+                    }
+                    return std::nullopt;
+                } else {
+                    static_assert(sizeof(CleanT) == 0, "Unsupported unsigned integral width");
+                }
+            }
         } else if constexpr (std::is_same_v<CleanT, float>) {
             return parseFloat(str);
         } else if constexpr (std::is_same_v<CleanT, double>) {
@@ -90,7 +123,7 @@ public:
      * @return true If present.
      * @return false Otherwise.
      */
-    [[nodiscard]] virtual bool has(std::string_view key) const noexcept
+    [[nodiscard]] virtual bool has(std::string_view key) const
     {
         return getString(key).has_value();
     }

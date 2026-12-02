@@ -45,8 +45,10 @@ bool VendorRelayNode::preparePayload() noexcept
 
 void VendorRelayNode::reset() noexcept
 {
+    message = Sdk::VendorMessage { };
     mapping.reset();
     manager.reset();
+    pool.reset();
     consumed = false;
 }
 
@@ -77,11 +79,12 @@ void VendorRelayNode::recycle(void* ctx) noexcept
         return;
     }
 
+    auto poolRef = std::move(n->pool);
     n->reset();
 
     std::unique_ptr<VendorRelayNode> node(n);
-    if (node->pool) {
-        node->pool->release(std::move(node));
+    if (poolRef) {
+        poolRef->release(std::move(node));
     }
 }
 

@@ -5,6 +5,7 @@
 #include "core/config/EmbeddedFile.hpp"
 #include "log/Log.hpp"
 
+#include <atomic>
 #include <libxml/parser.h>
 #include <libxml/xmlschemas.h>
 
@@ -15,6 +16,12 @@ extern "C" void xmlSilentErrorCallback(void*, const char*, ...)
 
 extern "C" void xmlSilentWarningCallback(void*, const char*, ...)
 {
+}
+
+std::uint64_t nextSchemaId() noexcept
+{
+    static std::atomic<std::uint64_t> counter { 1 };
+    return counter.fetch_add(1, std::memory_order_relaxed);
 }
 } // namespace
 
@@ -39,14 +46,16 @@ XmlSchemaValidator::XmlSchemaValidator(const std::filesystem::path& schemaPath)
         return;
     }
 
-    m_schema = xmlSchemaParse(parserCtxt);
+    xmlSchemaPtr rawSchema = xmlSchemaParse(parserCtxt);
     xmlSchemaFreeParserCtxt(parserCtxt);
 
-    if (!m_schema) {
+    if (!rawSchema) {
         PROXY_LOG_ERROR("Failed to parse XSD schema from '{}'", schemaPath.string());
         return;
     }
 
+    m_schema = std::shared_ptr<struct _xmlSchema>(rawSchema, &xmlSchemaFree);
+    m_schemaId = nextSchemaId();
     m_loaded = true;
     PROXY_LOG_INFO("Loaded and compiled XSD schema: {}", schemaPath.string());
 }
@@ -68,43 +77,38 @@ XmlSchemaValidator::XmlSchemaValidator(std::string_view schemaContent)
         return;
     }
 
-    m_schema = xmlSchemaParse(parserCtxt);
+    xmlSchemaPtr rawSchema = xmlSchemaParse(parserCtxt);
     xmlSchemaFreeParserCtxt(parserCtxt);
 
-    if (!m_schema) {
+    if (!rawSchema) {
         PROXY_LOG_ERROR("Failed to parse in-memory XSD schema");
         return;
     }
 
+    m_schema = std::shared_ptr<struct _xmlSchema>(rawSchema, &xmlSchemaFree);
+    m_schemaId = nextSchemaId();
     m_loaded = true;
     PROXY_LOG_INFO("Loaded and compiled in-memory XSD schema ({} bytes)", schemaContent.size());
 }
 
-XmlSchemaValidator::~XmlSchemaValidator()
-{
-    if (m_schema) {
-        xmlSchemaFree(m_schema);
-        m_schema = nullptr;
-    }
-}
+XmlSchemaValidator::~XmlSchemaValidator() = default;
 
 XmlSchemaValidator::XmlSchemaValidator(XmlSchemaValidator&& other) noexcept
-    : m_schema(other.m_schema)
+    : m_schema(std::move(other.m_schema))
+    , m_schemaId(other.m_schemaId)
     , m_loaded(other.m_loaded)
 {
-    other.m_schema = nullptr;
+    other.m_schemaId = 0;
     other.m_loaded = false;
 }
 
 XmlSchemaValidator& XmlSchemaValidator::operator=(XmlSchemaValidator&& other) noexcept
 {
     if (this != &other) {
-        if (m_schema) {
-            xmlSchemaFree(m_schema);
-        }
-        m_schema = other.m_schema;
+        m_schema = std::move(other.m_schema);
+        m_schemaId = other.m_schemaId;
         m_loaded = other.m_loaded;
-        other.m_schema = nullptr;
+        other.m_schemaId = 0;
         other.m_loaded = false;
     }
     return *this;
@@ -135,8 +139,11 @@ bool XmlSchemaValidator::validate(Common::Compat::span<const std::byte> xmlData)
 
     // Thread-local push parser & validation contexts: streams SAX events directly into
     // libxml2's XSD validator via xmlSchemaSAXPlug without constructing a DOM tree.
+    // Retains a shared_ptr to the schema and keys by monotonic schema ID so validCtxt
+    // never outlives its xmlSchemaPtr and is immune to pointer-reuse ABA.
     static thread_local struct ThreadLocalContexts {
-        xmlSchemaPtr cachedSchema { nullptr };
+        std::shared_ptr<struct _xmlSchema> cachedSchema;
+        std::uint64_t cachedSchemaId { 0 };
         xmlSchemaValidCtxtPtr validCtxt { nullptr };
         xmlParserCtxtPtr parserCtxt { nullptr };
         xmlSAXHandlerPtr defaultSax { nullptr };
@@ -164,16 +171,20 @@ bool XmlSchemaValidator::validate(Common::Compat::span<const std::byte> xmlData)
             }
             if (validCtxt) {
                 xmlSchemaFreeValidCtxt(validCtxt);
+                validCtxt = nullptr;
             }
+            cachedSchema.reset();
         }
     } tl;
 
-    if (tl.cachedSchema != m_schema || !tl.validCtxt) {
+    if (tl.cachedSchemaId != m_schemaId || !tl.validCtxt) {
         if (tl.validCtxt) {
             xmlSchemaFreeValidCtxt(tl.validCtxt);
+            tl.validCtxt = nullptr;
         }
-        tl.validCtxt = xmlSchemaNewValidCtxt(m_schema);
         tl.cachedSchema = m_schema;
+        tl.cachedSchemaId = m_schemaId;
+        tl.validCtxt = xmlSchemaNewValidCtxt(tl.cachedSchema.get());
         if (tl.validCtxt) {
             xmlSchemaSetValidErrors(tl.validCtxt, xmlSilentErrorCallback, xmlSilentWarningCallback, nullptr);
         }

@@ -425,6 +425,9 @@ private:
     detail::StopState* m_state { nullptr };
 };
 
+template <typename Callback>
+stop_callback(stop_token, Callback) -> stop_callback<Callback>;
+
 } // namespace Common::Compat
 
 #endif

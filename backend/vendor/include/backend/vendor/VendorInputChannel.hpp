@@ -53,7 +53,7 @@ public:
 private:
     std::shared_ptr<Sdk::VendorManager> m_manager;
     std::shared_ptr<Sdk::VendorReceiver> m_receiver;
-    Common::Memory::ObjectPool<VendorRelayNode> m_relayPool;
+    std::shared_ptr<Common::Memory::ObjectPool<VendorRelayNode>> m_relayPool;
 };
 
 } // namespace Backend::Vendor

@@ -2,6 +2,7 @@
 #include "core/metadata/MetadataCatalog.hpp"
 #include "log/Log.hpp"
 #include <arpa/inet.h>
+#include <mutex>
 #include <string_view>
 
 #if defined(PROXY_HAS_LUA) && PROXY_HAS_LUA
@@ -11,6 +12,26 @@
 namespace Proxy::Handler {
 
 namespace {
+
+    constexpr int MaxLuaInstructions = 100000;
+
+    void luaInstructionLimitHook(lua_State* L, lua_Debug*)
+    {
+        luaL_error(L, "Lua route condition exceeded instruction limit");
+    }
+
+    struct ScopedLuaCleanup {
+        lua_State* L;
+        sol::table& msg;
+        sol::table& metaTable;
+
+        ~ScopedLuaCleanup()
+        {
+            lua_sethook(L, nullptr, 0, 0);
+            metaTable[sol::metatable_key] = sol::lua_nil;
+            msg[sol::metatable_key] = sol::lua_nil;
+        }
+    };
 
     /**
      * @brief Recursively converts an intermediate representation Value into a Lua object.
@@ -60,6 +81,7 @@ namespace {
 
 struct LuaCondition::Impl {
     std::string script;
+    mutable std::mutex mutex;
     sol::state lua;
     sol::function func;
     bool valid { false };
@@ -68,6 +90,12 @@ struct LuaCondition::Impl {
         : script(std::move(scriptCode))
     {
         lua.open_libraries(sol::lib::base, sol::lib::string, sol::lib::math, sol::lib::table);
+        // Sandbox: remove filesystem/code-loading/GC primitives from base library.
+        lua["dofile"] = sol::lua_nil;
+        lua["loadfile"] = sol::lua_nil;
+        lua["load"] = sol::lua_nil;
+        lua["loadstring"] = sol::lua_nil;
+        lua["collectgarbage"] = sol::lua_nil;
 
         // Wrap the snippet into a function taking `msg` if not already defining one
         std::string wrappedScript;
@@ -135,6 +163,8 @@ bool LuaCondition::matches(const Backend::MessageView& message) const noexcept
         return false;
     }
 
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+
     try {
         sol::table msg = m_impl->lua.create_table();
         auto payload = message.payload();
@@ -196,6 +226,10 @@ bool LuaCondition::matches(const Backend::MessageView& message) const noexcept
             return sol::make_object(self.lua_state(), sol::lua_nil);
         };
         msg[sol::metatable_key] = msgMetatable;
+
+        lua_State* L = m_impl->lua.lua_state();
+        lua_sethook(L, &luaInstructionLimitHook, LUA_MASKCOUNT, MaxLuaInstructions);
+        ScopedLuaCleanup cleanup { L, msg, metaTable };
 
         sol::protected_function_result result = m_impl->func(msg);
         if (!result.valid()) {
