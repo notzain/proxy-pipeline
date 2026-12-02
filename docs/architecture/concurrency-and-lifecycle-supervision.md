@@ -19,7 +19,7 @@ classDiagram
         +configure(config) bool
         +onMessageReceived(channel, message) MessageResult
         +onBatchReceived(channel, messages, outResults) void
-        +step() void
+        +step() StepAction
     }
 
     class HandlerRunner {

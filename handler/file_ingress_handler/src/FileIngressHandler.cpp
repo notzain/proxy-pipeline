@@ -22,7 +22,6 @@ bool FileIngressHandler::onConfigure(const Core::Config::Configuration& config)
     m_deleteSource = config.getOr<bool>("file.delete_source", true);
     m_pollInterval = std::chrono::milliseconds(
         std::max(1, config.getOr<int>("file.poll_interval_ms", 50)));
-    m_lastPollTime = std::chrono::steady_clock::now() - m_pollInterval;
 
     std::error_code ec;
     std::filesystem::create_directories(m_watchDir, ec);
@@ -36,15 +35,10 @@ bool FileIngressHandler::onConfigure(const Core::Config::Configuration& config)
     return true;
 }
 
-void FileIngressHandler::step()
+Core::Handler::StepAction FileIngressHandler::step()
 {
-    const auto now = std::chrono::steady_clock::now();
-    if (now - m_lastPollTime < m_pollInterval) {
-        return;
-    }
-    m_lastPollTime = now;
-
     processWatchDirectory();
+    return Core::Handler::RepeatAfter(m_pollInterval);
 }
 
 void FileIngressHandler::processWatchDirectory()

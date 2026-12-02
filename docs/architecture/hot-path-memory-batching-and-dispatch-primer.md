@@ -115,8 +115,8 @@ Proxy provides three `IExecutionStrategy` implementations (`core/src/threading/`
 
 | Strategy | Thread Model | When to Use |
 | :--- | :--- | :--- |
-| **`SequentialStrategy`** | 1 thread loops over all input channels, dispatches batches, and calls `handler.step()`. | Simplest, deterministic, zero cross-thread synchronization. Great when I/O + handling fit on 1 core. |
-| **`DedicatedThreadStrategy`** | 1 poller thread per `IInputChannel` (each calling `dispatchFrames` directly) + 1 `step()` thread. | Multiple fast input channels where handler work is light and doesn't need a worker pool. |
+| **`SequentialStrategy`** | 1 thread loops over all input channels, dispatches batches, and schedules `handler.step()` inline via `StepAction` (clamping poll timeouts to the next due deadline). | Simplest, deterministic, zero cross-thread synchronization. Great when I/O + handling fit on 1 core. |
+| **`DedicatedThreadStrategy`** | 1 poller thread per `IInputChannel` (each calling `dispatchFrames` directly) + 1 `StepScheduler` thread (exits immediately if `step()` returns `RepeatNever`). | Multiple fast input channels where handler work is light and doesn't need a worker pool. |
 | **`ThreadPoolStrategy`** | `C` poller threads (1 per input channel) push `IngressFrame`s into lock-free queues; `W` worker threads pop and run `dispatchFrames`. | CPU-heavy handlers (e.g., XML XSD validation) that would otherwise stall socket/SHM polling. |
 
 ### Why Have Queues Between Pollers and Workers?

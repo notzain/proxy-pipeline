@@ -19,6 +19,7 @@
 #include "backend/message/MessageResult.hpp"
 #include "common/types/Result.hpp"
 #include "core/handler/HandlerTraits.hpp"
+#include "core/handler/StepAction.hpp"
 
 namespace Backend {
 class IConfig;
@@ -167,13 +168,16 @@ public:
     // --- Periodic Processing Hook ---
 
     /**
-     * @brief Periodic step callback executed on each iteration of the event loop.
+     * @brief Periodic step callback executed by the handler's execution strategy.
      *
-     * Handlers that need to perform background work, periodic sending, etc., can override this.
+     * Handlers that need to perform background work, periodic sending, etc., can override this
+     * and return a `StepAction` (`RepeatNow`, `RepeatAfter`, `RepeatEvery`, or `RepeatNever`)
+     * controlling when `step()` should next be invoked. Defaults to `RepeatNever`.
+     *
      * In parallel execution models this may overlap message callbacks unless handler access
      * serialization is enabled.
      */
-    virtual void step();
+    virtual StepAction step();
 
     [[nodiscard]] ::Backend::IBackend& backend() noexcept;
 

@@ -1,5 +1,6 @@
 #include "core/threading/DedicatedThreadStrategy.hpp"
 #include "MessageDispatcher.hpp"
+#include "StepScheduler.hpp"
 #include "backend/message/IngressFrame.hpp"
 #include "common/compat/Span.hpp"
 #include "core/handler/IHandler.hpp"
@@ -56,15 +57,11 @@ void DedicatedThreadStrategy::start(Handler::IHandler& handler)
     });
 
     m_workerThreads.emplace_back([this, &handler](Common::Compat::stop_token stoken) {
-        while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {
-            if (m_serializeHandlerAccess) {
-                std::lock_guard lock(m_handlerMutex);
-                handler.step();
-            } else {
-                handler.step();
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
+        StepScheduler::runLoop(
+            handler,
+            stoken,
+            m_running,
+            m_serializeHandlerAccess ? &m_handlerMutex : nullptr);
     });
 
     PROXY_LOG_INFO("Dedicated worker threads active", Proxy::Log::LogField("workerCount", m_workerThreads.size()));

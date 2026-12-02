@@ -1,5 +1,6 @@
 #include "core/threading/SequentialStrategy.hpp"
 #include "MessageDispatcher.hpp"
+#include "StepScheduler.hpp"
 #include "backend/message/IngressFrame.hpp"
 #include "common/compat/Span.hpp"
 #include "core/handler/IHandler.hpp"
@@ -7,7 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <thread>
+#include <optional>
 
 namespace Core::Threading {
 
@@ -34,37 +35,68 @@ void SequentialStrategy::start(Handler::IHandler& handler)
     m_workerThread = Common::Compat::jthread([this, &handler, channelCount, batchLimit, channelTimeout](Common::Compat::stop_token stoken) {
         std::array<::Backend::IngressFrame, DefaultMaxBatchSize> frames;
         std::size_t invalidEnvelopeCount = 0;
+        std::optional<StepScheduler::Clock::time_point> nextStepDeadline = StepScheduler::Clock::now();
 
         while (!stoken.stop_requested() && m_running.load(std::memory_order_acquire)) {
-            handler.forEachInputChannel([&](::Backend::IInputChannel& channel) {
+            if (channelCount > 0) {
+                handler.forEachInputChannel([&](::Backend::IInputChannel& channel) {
+                    if (stoken.stop_requested() || !m_running.load(std::memory_order_acquire)) {
+                        return;
+                    }
+
+                    auto pollTimeout = channelTimeout;
+                    if (nextStepDeadline.has_value()) {
+                        const auto now = StepScheduler::Clock::now();
+                        if (*nextStepDeadline <= now) {
+                            pollTimeout = Handler::IHandler::Timeout { 0 };
+                        } else {
+                            const auto remaining = std::chrono::duration_cast<Handler::IHandler::Timeout>(*nextStepDeadline - now);
+                            pollTimeout = std::min(channelTimeout, std::max(Handler::IHandler::Timeout { 1 }, remaining));
+                        }
+                    }
+
+                    const auto outcome = Detail::pollChannelBatch(
+                        channel,
+                        Common::Compat::span<::Backend::IngressFrame>(frames.data(), batchLimit),
+                        pollTimeout);
+
+                    if (outcome.receivedCount > 0) {
+                        Detail::dispatchFrames(
+                            handler,
+                            channel.name(),
+                            Common::Compat::span<const ::Backend::IngressFrame>(frames.data(), outcome.receivedCount),
+                            invalidEnvelopeCount,
+                            nullptr);
+                    }
+
+                    if (!outcome.keepRunning) {
+                        m_running.store(false, std::memory_order_release);
+                    }
+                });
+
+                if (nextStepDeadline.has_value()
+                    && !stoken.stop_requested()
+                    && m_running.load(std::memory_order_acquire)
+                    && StepScheduler::Clock::now() >= *nextStepDeadline) {
+                    const auto stepStart = StepScheduler::Clock::now();
+                    const auto action = handler.step();
+                    const auto stepEnd = StepScheduler::Clock::now();
+                    nextStepDeadline = StepScheduler::computeNextDeadline(action, stepStart, stepEnd);
+                }
+            } else {
+                if (!nextStepDeadline.has_value()) {
+                    StepScheduler::waitForStop(stoken, m_running);
+                    break;
+                }
+                StepScheduler::waitUntil(*nextStepDeadline, stoken, m_running);
                 if (stoken.stop_requested() || !m_running.load(std::memory_order_acquire)) {
-                    return;
+                    break;
                 }
-
-                const auto outcome = Detail::pollChannelBatch(
-                    channel,
-                    Common::Compat::span<::Backend::IngressFrame>(frames.data(), batchLimit),
-                    channelTimeout);
-
-                if (outcome.receivedCount > 0) {
-                    Detail::dispatchFrames(
-                        handler,
-                        channel.name(),
-                        Common::Compat::span<const ::Backend::IngressFrame>(frames.data(), outcome.receivedCount),
-                        invalidEnvelopeCount,
-                        nullptr);
-                }
-
-                if (!outcome.keepRunning) {
-                    m_running.store(false, std::memory_order_release);
-                }
-            });
-
-            if (channelCount == 0) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                const auto stepStart = StepScheduler::Clock::now();
+                const auto action = handler.step();
+                const auto stepEnd = StepScheduler::Clock::now();
+                nextStepDeadline = StepScheduler::computeNextDeadline(action, stepStart, stepEnd);
             }
-
-            handler.step();
         }
         PROXY_LOG_INFO("Loop stopped.");
     });

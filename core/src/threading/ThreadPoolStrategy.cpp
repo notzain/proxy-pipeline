@@ -1,5 +1,6 @@
 #include "core/threading/ThreadPoolStrategy.hpp"
 #include "MessageDispatcher.hpp"
+#include "StepScheduler.hpp"
 #include "backend/IBackend.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/compat/CpuPause.hpp"
@@ -434,15 +435,11 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
 
     // 3. Launch background periodic step() thread
     m_stepThread = Common::Compat::jthread([this, &handler](Common::Compat::stop_token stopToken) {
-        while (!stopToken.stop_requested() && m_running.load(std::memory_order_acquire)) {
-            if (m_serializeHandlerAccess) {
-                std::lock_guard lock(m_handlerMutex);
-                handler.step();
-            } else {
-                handler.step();
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
+        StepScheduler::runLoop(
+            handler,
+            stopToken,
+            m_running,
+            m_serializeHandlerAccess ? &m_handlerMutex : nullptr);
     });
 
     PROXY_LOG_INFO("Thread pool active.");

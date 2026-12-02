@@ -29,9 +29,16 @@
       "type": "integer",
       "label": "Emission Interval (ms)",
       "default": 1000,
-      "min": 1,
+      "min": 0,
       "max": 86400000,
-      "description": "Interval between generated messages in milliseconds."
+      "description": "Interval between generated messages in milliseconds (0 for maximum throughput)."
+    },
+    "dummy.count": {
+      "type": "integer",
+      "label": "Message Count",
+      "default": 0,
+      "min": 0,
+      "description": "Maximum number of messages to emit (0 for unlimited)."
     }
   }
 }

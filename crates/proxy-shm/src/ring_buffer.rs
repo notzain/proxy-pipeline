@@ -14,17 +14,32 @@ use std::time::{Duration, Instant};
 use tracing::info;
 
 pub const SHM_MAGIC: u32 = 0x5052_5859; // 'PRXY'
-pub const SHM_VERSION: u32 = 4;
+pub const SHM_VERSION: u32 = 6;
 pub const DEFAULT_CAPACITY: usize = 1024;
 pub const SLOT_PAYLOAD_SIZE: usize = 1976;
 pub const SLOT_SIZE: usize = 2048;
 pub const DEFAULT_SLAB_CAPACITY: usize = 64;
+pub const MAX_AUTO_SLAB_CAPACITY: usize = 1024;
 pub const DEFAULT_SLAB_BLOCK_SIZE: usize = 65664;
 pub const INVALID_SLAB_INDEX: u32 = u32::MAX;
 pub const SLOT_FLAG_INLINE: u32 = 0;
 pub const SLOT_FLAG_INDIRECT: u32 = 1;
 pub const SLOT_FLAG_STAGED_FILE: u32 = 2;
+pub const SLOT_FLAG_ABANDONED: u32 = 3;
+pub const SLOT_FLAG_STORAGE_MASK: u32 = 0xFF;
+pub const SLOT_FLAG_FORMAT_RAW: u32 = 1 << 8;
 pub const HEADER_SIZE: usize = std::mem::size_of::<RawShmHeader>();
+
+pub const fn compute_slab_capacity(ring_capacity: usize) -> usize {
+    let scaled = ring_capacity / 16;
+    if scaled < DEFAULT_SLAB_CAPACITY {
+        DEFAULT_SLAB_CAPACITY
+    } else if scaled > MAX_AUTO_SLAB_CAPACITY {
+        MAX_AUTO_SLAB_CAPACITY
+    } else {
+        scaled
+    }
+}
 
 #[repr(C)]
 pub struct ShmMeta {
@@ -36,7 +51,7 @@ pub struct ShmMeta {
     pub slab_block_size: u32,
 }
 
-/// Control block matching C++ `ShmHeader` (v4).
+/// Control block matching C++ `ShmHeader` (v6).
 #[repr(C, align(64))]
 pub struct RawShmHeader {
     pub meta: CacheAligned<ShmMeta>,
@@ -51,12 +66,8 @@ const _: () = assert!(std::mem::offset_of!(RawShmHeader, write_index) == 64);
 const _: () = assert!(std::mem::offset_of!(RawShmHeader, read_index) == 128);
 const _: () = assert!(std::mem::offset_of!(RawShmHeader, slab_head) == 192);
 const _: () = assert!(std::mem::offset_of!(RawShmHeader, not_empty_sync) == 256);
-
-#[cfg(not(target_os = "linux"))]
-const _: () = assert!(std::mem::size_of::<RawShmHeader>() == 640);
-
-#[cfg(target_os = "linux")]
-const _: () = assert!(std::mem::size_of::<RawShmHeader>() == 384);
+const _: () = assert!(std::mem::offset_of!(RawShmHeader, not_full_sync) == 384);
+const _: () = assert!(std::mem::size_of::<RawShmHeader>() == 512);
 
 #[repr(C, align(64))]
 struct ShmSlot {
@@ -171,7 +182,7 @@ impl Settler for ShmSlotLease {
             .store(self.release_sequence, Ordering::Release);
         if self.notify_not_full {
             unsafe {
-                ShmSignaler::notify_one(self.shared.not_full_sync());
+                ShmSignaler::notify_one_if_waiting(self.shared.not_full_sync());
             }
         }
     }
@@ -193,10 +204,11 @@ impl ShmRingBuffer {
         }
 
         let path = path.as_ref().to_path_buf();
+        let default_slab_cap = compute_slab_capacity(capacity);
         let slots_end = HEADER_SIZE + (capacity * SLOT_SIZE);
-        let slab_next_bytes = DEFAULT_SLAB_CAPACITY * 4;
+        let slab_next_bytes = default_slab_cap * 4;
         let slab_storage_offset = (slots_end + slab_next_bytes + 63) & !63usize;
-        let file_size = slab_storage_offset + (DEFAULT_SLAB_CAPACITY * DEFAULT_SLAB_BLOCK_SIZE);
+        let file_size = slab_storage_offset + (default_slab_cap * DEFAULT_SLAB_BLOCK_SIZE);
 
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -243,8 +255,8 @@ impl ShmRingBuffer {
                     slot.flags = SLOT_FLAG_INLINE;
                 }
             }
-            for i in 0..DEFAULT_SLAB_CAPACITY {
-                let next_val = if i + 1 < DEFAULT_SLAB_CAPACITY {
+            for i in 0..default_slab_cap {
+                let next_val = if i + 1 < default_slab_cap {
                     (i + 1) as u32
                 } else {
                     INVALID_SLAB_INDEX
@@ -258,7 +270,7 @@ impl ShmRingBuffer {
             header.meta.version = SHM_VERSION;
             header.meta.capacity = capacity as u32;
             header.meta.slot_payload_size = SLOT_PAYLOAD_SIZE as u32;
-            header.meta.slab_capacity = DEFAULT_SLAB_CAPACITY as u32;
+            header.meta.slab_capacity = default_slab_cap as u32;
             header.meta.slab_block_size = DEFAULT_SLAB_BLOCK_SIZE as u32;
             header.write_index.store(0, Ordering::Release);
             header.read_index.store(0, Ordering::Release);
@@ -269,7 +281,7 @@ impl ShmRingBuffer {
             }
             std::sync::atomic::fence(Ordering::Release);
             header.meta.magic = SHM_MAGIC;
-            (capacity, DEFAULT_SLAB_CAPACITY, DEFAULT_SLAB_BLOCK_SIZE)
+            (capacity, default_slab_cap, DEFAULT_SLAB_BLOCK_SIZE)
         } else {
             let header = unsafe { &*(mmap.as_ptr() as *const RawShmHeader) };
             if header.meta.magic != SHM_MAGIC {
@@ -394,6 +406,7 @@ impl ShmRingBuffer {
                     unsafe {
                         let slot_mut = self.shared.slot_mut(slot_idx);
                         slot_mut.len = total_len as u32;
+                        slot_mut.flags = SLOT_FLAG_INLINE;
                         let mut offset = 0usize;
                         for b in bufs {
                             let n = b.len();
@@ -485,6 +498,7 @@ impl ShmRingBuffer {
                     unsafe {
                         let slot_mut = self.shared.slot_mut(slot_idx);
                         slot_mut.len = frame.len() as u32;
+                        slot_mut.flags = SLOT_FLAG_INLINE;
                         slot_mut.payload[..frame.len()].copy_from_slice(frame);
                         slot_mut.seq.store(p + 1, Ordering::Release);
                     }
@@ -519,13 +533,30 @@ impl ShmRingBuffer {
                     let was_full = w.saturating_sub(pos) >= self.capacity as u64;
                     let len = slot.len as usize;
                     let flags = slot.flags;
+                    let storage_flag = flags & SLOT_FLAG_STORAGE_MASK;
 
-                    let (payload_ptr, slab_index) = if flags == SLOT_FLAG_INLINE {
+                    if storage_flag == SLOT_FLAG_ABANDONED {
+                        slot.seq
+                            .store(pos + (self.capacity as u64), Ordering::Release);
+                        if was_full {
+                            unsafe { ShmSignaler::notify_one_if_waiting(self.not_full_sync()) };
+                        }
+                        pos = header.read_index.load(Ordering::Relaxed);
+                        continue;
+                    }
+
+                    let format = if (flags & SLOT_FLAG_FORMAT_RAW) != 0 {
+                        PayloadFormat::Raw
+                    } else {
+                        PayloadFormat::Enveloped
+                    };
+
+                    let (payload_ptr, slab_index) = if storage_flag == SLOT_FLAG_INLINE {
                         if len > SLOT_PAYLOAD_SIZE {
                             slot.seq
                                 .store(pos + (self.capacity as u64), Ordering::Release);
                             if was_full {
-                                unsafe { ShmSignaler::notify_one(self.not_full_sync()) };
+                                unsafe { ShmSignaler::notify_one_if_waiting(self.not_full_sync()) };
                             }
                             return Err(ChannelError::BufferTooSmall {
                                 capacity: SLOT_PAYLOAD_SIZE,
@@ -533,7 +564,7 @@ impl ShmRingBuffer {
                             });
                         }
                         (slot.payload.as_ptr(), INVALID_SLAB_INDEX)
-                    } else if flags == SLOT_FLAG_INDIRECT {
+                    } else if storage_flag == SLOT_FLAG_INDIRECT {
                         let idx = u32::from_le_bytes([
                             slot.payload[0],
                             slot.payload[1],
@@ -544,7 +575,7 @@ impl ShmRingBuffer {
                             slot.seq
                                 .store(pos + (self.capacity as u64), Ordering::Release);
                             if was_full {
-                                unsafe { ShmSignaler::notify_one(self.not_full_sync()) };
+                                unsafe { ShmSignaler::notify_one_if_waiting(self.not_full_sync()) };
                             }
                             return Err(ChannelError::BufferTooSmall {
                                 capacity: self.shared.slab_block_size,
@@ -552,13 +583,13 @@ impl ShmRingBuffer {
                             });
                         }
                         (self.shared.slab_block_ptr(idx), idx)
-                    } else if flags == SLOT_FLAG_STAGED_FILE {
+                    } else if storage_flag == SLOT_FLAG_STAGED_FILE {
                         const HDR_SIZE: usize = 16;
                         if len < HDR_SIZE {
                             slot.seq
                                 .store(pos + (self.capacity as u64), Ordering::Release);
                             if was_full {
-                                unsafe { ShmSignaler::notify_one(self.not_full_sync()) };
+                                unsafe { ShmSignaler::notify_one_if_waiting(self.not_full_sync()) };
                             }
                             return Err(ChannelError::BufferTooSmall {
                                 capacity: SLOT_PAYLOAD_SIZE,
@@ -576,7 +607,7 @@ impl ShmRingBuffer {
                             slot.seq
                                 .store(pos + (self.capacity as u64), Ordering::Release);
                             if was_full {
-                                unsafe { ShmSignaler::notify_one(self.not_full_sync()) };
+                                unsafe { ShmSignaler::notify_one_if_waiting(self.not_full_sync()) };
                             }
                             return Err(ChannelError::BufferTooSmall {
                                 capacity: SLOT_PAYLOAD_SIZE,
@@ -589,7 +620,7 @@ impl ShmRingBuffer {
                                 slot.seq
                                     .store(pos + (self.capacity as u64), Ordering::Release);
                                 if was_full {
-                                    unsafe { ShmSignaler::notify_one(self.not_full_sync()) };
+                                    unsafe { ShmSignaler::notify_one_if_waiting(self.not_full_sync()) };
                                 }
                                 return Err(ChannelError::Io(std::io::Error::new(
                                     std::io::ErrorKind::InvalidData,
@@ -600,7 +631,7 @@ impl ShmRingBuffer {
                         slot.seq
                             .store(pos + (self.capacity as u64), Ordering::Release);
                         if was_full {
-                            unsafe { ShmSignaler::notify_one(self.not_full_sync()) };
+                            unsafe { ShmSignaler::notify_one_if_waiting(self.not_full_sync()) };
                         }
 
                         const FILE_HDR_SIZE: usize = 64;
@@ -706,7 +737,7 @@ impl ShmRingBuffer {
                         slot.seq
                             .store(pos + (self.capacity as u64), Ordering::Release);
                         if was_full {
-                            unsafe { ShmSignaler::notify_one(self.not_full_sync()) };
+                            unsafe { ShmSignaler::notify_one_if_waiting(self.not_full_sync()) };
                         }
                         return Err(ChannelError::BufferTooSmall {
                             capacity: SLOT_PAYLOAD_SIZE,
@@ -722,7 +753,7 @@ impl ShmRingBuffer {
                         notify_not_full: was_full,
                     });
                     unsafe {
-                        frame.assign_raw_parts(payload_ptr, len, lease, PayloadFormat::Enveloped);
+                        frame.assign_raw_parts(payload_ptr, len, lease, format);
                     }
                     return Ok(Some(len));
                 }
@@ -799,10 +830,22 @@ impl InputChannel for ShmInputChannel {
                         return Err(ChannelError::Timeout);
                     }
                     let wait_dur = (deadline - now).min(Duration::from_millis(10));
-                    unsafe { ShmSignaler::wait(self.ring.not_empty_sync(), wait_dur) };
-
-                    if self.ring.pop_frame(&mut frames[0])?.is_some() {
-                        break;
+                    let mut pop_res = Ok(None);
+                    let signaled = unsafe {
+                        ShmSignaler::wait_until(
+                            self.ring.not_empty_sync(),
+                            || {
+                                pop_res = self.ring.pop_frame(&mut frames[0]);
+                                matches!(pop_res, Ok(Some(_)) | Err(_))
+                            },
+                            wait_dur,
+                        )
+                    };
+                    match pop_res {
+                        Ok(Some(_)) => break,
+                        Ok(None) if signaled => break,
+                        Ok(None) => {}
+                        Err(e) => return Err(e),
                     }
                 }
             }
@@ -854,9 +897,7 @@ impl ShmOutputChannel {
             let mut was_empty = false;
             match op(&mut was_empty) {
                 Ok(n) => {
-                    if was_empty {
-                        unsafe { ShmSignaler::notify_one(self.ring.not_empty_sync()) };
-                    }
+                    unsafe { ShmSignaler::notify_one_if_waiting(self.ring.not_empty_sync()) };
                     return Ok(n);
                 }
                 Err(ChannelError::Timeout) if start.elapsed() < max_wait => {
@@ -865,9 +906,31 @@ impl ShmOutputChannel {
                     } else if retry < 256 {
                         std::thread::yield_now();
                     } else {
-                        unsafe {
-                            ShmSignaler::wait(self.ring.not_full_sync(), Duration::from_millis(2))
+                        let mut op_res = Err(ChannelError::Timeout);
+                        let ok = unsafe {
+                            ShmSignaler::wait_until(
+                                self.ring.not_full_sync(),
+                                || {
+                                    let mut empty = false;
+                                    op_res = op(&mut empty);
+                                    !matches!(op_res, Err(ChannelError::Timeout))
+                                },
+                                Duration::from_millis(2),
+                            )
                         };
+                        if ok {
+                            match op_res {
+                                Ok(n) => {
+                                    unsafe {
+                                        ShmSignaler::notify_one_if_waiting(
+                                            self.ring.not_empty_sync(),
+                                        )
+                                    };
+                                    return Ok(n);
+                                }
+                                Err(e) => return Err(e),
+                            }
+                        }
                     }
                     retry += 1;
                 }

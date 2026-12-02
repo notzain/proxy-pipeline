@@ -317,13 +317,14 @@ public:
         return Backend::Consumed { };
     }
 
-    void step() override
+    Core::Handler::StepAction step() override
     {
         if (m_stepStarted && m_firstStep.exchange(false, std::memory_order_relaxed)) {
             recordWork(std::chrono::milliseconds(20), m_stepStarted);
-            return;
+            return Core::Handler::RepeatAfter(std::chrono::milliseconds(10));
         }
         recordWork(std::chrono::milliseconds(1));
+        return Core::Handler::RepeatAfter(std::chrono::milliseconds(10));
     }
 
     [[nodiscard]] std::size_t maxConcurrentCalls() const noexcept

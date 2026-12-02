@@ -12,14 +12,12 @@ use tracing::error;
 /// Single-threaded sequential execution strategy.
 pub struct SequentialStrategy {
     poll_timeout: Duration,
-    step_interval: Duration,
 }
 
 impl Default for SequentialStrategy {
     fn default() -> Self {
         Self {
             poll_timeout: Duration::from_millis(10),
-            step_interval: Duration::from_millis(50),
         }
     }
 }
@@ -37,11 +35,34 @@ impl SequentialStrategy {
         const BATCH_SIZE: usize = 64;
 
         let mut frames: [IngressFrame; BATCH_SIZE] = std::array::from_fn(|_| IngressFrame::empty());
-        let mut last_step = Instant::now();
+        let mut next_step_deadline = Some(Instant::now());
         let mut invalid_envelope_count: u64 = 0;
         let dlq = reject_channel.as_deref();
 
         while running.load(Ordering::Relaxed) {
+            if input_channels.is_empty() {
+                match next_step_deadline {
+                    Some(deadline) => {
+                        crate::threading::step_scheduler::wait_until(deadline, running.as_ref());
+                        if !running.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let step_start = Instant::now();
+                        let action = handler.step();
+                        let step_end = Instant::now();
+                        next_step_deadline =
+                            crate::threading::step_scheduler::compute_next_deadline(
+                                action, step_start, step_end,
+                            );
+                    }
+                    None => {
+                        crate::threading::step_scheduler::wait_for_stop(running.as_ref());
+                        break;
+                    }
+                }
+                continue;
+            }
+
             for channel in &mut input_channels {
                 if !running.load(Ordering::Relaxed) {
                     break;
@@ -51,7 +72,19 @@ impl SequentialStrategy {
                     continue;
                 }
 
-                match channel.receive_batch(&mut frames, Some(self.poll_timeout)) {
+                let poll_timeout = match next_step_deadline {
+                    Some(deadline) => {
+                        let now = Instant::now();
+                        if deadline <= now {
+                            Duration::ZERO
+                        } else {
+                            self.poll_timeout.min(deadline - now)
+                        }
+                    }
+                    None => self.poll_timeout,
+                };
+
+                match channel.receive_batch(&mut frames, Some(poll_timeout)) {
                     Ok(n) if n > 0 => {
                         let count = n.min(BATCH_SIZE);
                         dispatch_frames(
@@ -71,9 +104,15 @@ impl SequentialStrategy {
                 }
             }
 
-            if last_step.elapsed() >= self.step_interval {
-                handler.step();
-                last_step = Instant::now();
+            if let Some(deadline) = next_step_deadline {
+                if running.load(Ordering::Relaxed) && Instant::now() >= deadline {
+                    let step_start = Instant::now();
+                    let action = handler.step();
+                    let step_end = Instant::now();
+                    next_step_deadline = crate::threading::step_scheduler::compute_next_deadline(
+                        action, step_start, step_end,
+                    );
+                }
             }
         }
 

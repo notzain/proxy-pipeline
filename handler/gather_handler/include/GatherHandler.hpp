@@ -42,7 +42,7 @@ public:
     using Core::Handler::FanInHandler::FanInHandler;
     ~GatherHandler() override = default;
 
-    void step() override;
+    Core::Handler::StepAction step() override;
 
     Backend::MessageResult onMessageReceived(
         std::string_view channelName,
