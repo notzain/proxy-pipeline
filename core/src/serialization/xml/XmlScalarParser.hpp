@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/serialization/ir/Value.hpp"
+#include <charconv>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
@@ -38,17 +39,33 @@ inline Ir::Value parseScalarValue(std::string_view text, bool inPlace)
         return val;
     }
 
-    char* endPtr = nullptr;
-    const long long ival = std::strtoll(text.data(), &endPtr, 10);
-    if (endPtr == text.data() + text.size()) {
-        val.raw() = static_cast<std::int64_t>(ival);
-        return val;
-    }
+    if (!text.empty()) {
+        std::int64_t ival = 0;
+        const auto [intPtr, intEc] = std::from_chars(text.data(), text.data() + text.size(), ival);
+        if (intEc == std::errc() && intPtr == text.data() + text.size()) {
+            val.raw() = ival;
+            return val;
+        }
 
-    const double dval = std::strtod(text.data(), &endPtr);
-    if (endPtr == text.data() + text.size()) {
-        val.raw() = dval;
-        return val;
+        // Null-terminate safely before calling std::strtod (text is a non-NUL string_view).
+        char stackBuf[64];
+        std::string heapBuf;
+        const char* cstr = nullptr;
+        if (text.size() < sizeof(stackBuf)) {
+            std::copy(text.begin(), text.end(), stackBuf);
+            stackBuf[text.size()] = '\0';
+            cstr = stackBuf;
+        } else {
+            heapBuf.assign(text);
+            cstr = heapBuf.c_str();
+        }
+
+        char* endPtr = nullptr;
+        const double dval = std::strtod(cstr, &endPtr);
+        if (endPtr == cstr + text.size()) {
+            val.raw() = dval;
+            return val;
+        }
     }
 
     if (inPlace) {

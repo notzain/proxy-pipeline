@@ -1,7 +1,6 @@
 #include "core/telemetry/Histogram.hpp"
 #include "common/compat/BitCast.hpp"
 #include <algorithm>
-#include <bit>
 #include <cmath>
 
 namespace Core::Telemetry {

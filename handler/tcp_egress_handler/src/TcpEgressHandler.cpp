@@ -24,20 +24,20 @@ TcpEgressHandler::~TcpEgressHandler() = default;
 
 bool TcpEgressHandler::onConfigure(const Core::Config::Configuration& config)
 {
-    if (!m_config.load(config)) {
+    if (!config.loadInto(m_config, "egress")) {
         PROXY_LOG_ERROR("TcpEgressHandler: Configuration loading failed due to invalid parameter types");
         return false;
     }
 
-    const auto framingMode = m_config.framing.value();
+    const auto framingMode = m_config.framing;
     if (framingMode == TcpEgressFramingMode::LengthPrefixed) {
         m_encoder = std::make_unique<Core::Net::Framing::LengthFramingEncoder>(Core::Net::Framing::LengthFramingConfig {
-            .lengthBytes = static_cast<std::size_t>(m_config.lengthBytes.value()),
-            .endianness = m_config.lengthEndian.value(),
-            .lengthIncludesPrefix = m_config.lengthIncludesPrefix.value() });
+            .lengthBytes = static_cast<std::size_t>(m_config.lengthBytes),
+            .endianness = m_config.lengthEndian,
+            .lengthIncludesPrefix = m_config.lengthIncludesPrefix });
     } else if (framingMode == TcpEgressFramingMode::Delimiter) {
         m_encoder = std::make_unique<Core::Net::Framing::DelimiterFramingEncoder>(Core::Net::Framing::DelimiterFramingConfig {
-            .delimiter = m_config.delimiter.value() });
+            .delimiter = m_config.delimiter });
     } else if (framingMode == TcpEgressFramingMode::Envelope) {
         m_encoder = std::make_unique<Core::Net::Framing::EnvelopeFramingEncoder>();
     } else {
@@ -46,14 +46,14 @@ bool TcpEgressHandler::onConfigure(const Core::Config::Configuration& config)
     }
 
     PROXY_LOG_INFO("TcpEgressHandler: Initializing TCP egress channel on '{}:{}' [framing: '{}']",
-        m_config.destHost.value(), m_config.destPort.value(), framingMode);
+        m_config.destHost, m_config.destPort, framingMode);
 
     m_tcpOut = std::make_unique<Core::Net::TcpOutputChannel>(
         "tcp_network_egress",
-        m_config.destHost.value(),
-        static_cast<std::uint16_t>(m_config.destPort.value()),
+        m_config.destHost,
+        static_cast<std::uint16_t>(m_config.destPort),
         std::move(m_encoder),
-        static_cast<std::size_t>(m_config.bufferSize.value()));
+        static_cast<std::size_t>(m_config.bufferSize));
 
     return true;
 }
@@ -61,17 +61,18 @@ bool TcpEgressHandler::onConfigure(const Core::Config::Configuration& config)
 Backend::MessageResult TcpEgressHandler::onMessageReceived(std::string_view channelName, const Backend::MessageView& message)
 {
     if (!m_tcpOut) {
-        return Backend::Consumed { };
+        return Backend::Dropped { .reason = "TCP output channel not initialized", .errorCode = 500 };
     }
 
     auto payload = message.payload();
 
     PROXY_LOG_DEBUG("TcpEgressHandler: Channel '{}': Emitting {} payload bytes to {}:{}",
-        channelName, payload.size(), m_config.destHost.value(), m_config.destPort.value());
+        channelName, payload.size(), m_config.destHost, m_config.destPort);
 
     if (!m_tcpOut->send(payload)) {
         PROXY_LOG_WARN("TcpEgressHandler: Failed to transmit TCP payload to {}:{}",
-            m_config.destHost.value(), m_config.destPort.value());
+            m_config.destHost, m_config.destPort);
+        return Backend::Dropped { .reason = "Failed to transmit TCP payload", .errorCode = 502 };
     }
 
     return Backend::Consumed { };
@@ -83,20 +84,31 @@ void TcpEgressHandler::onBatchReceived(
     Common::Compat::span<Backend::MessageResult> outResults)
 {
     const auto count = std::min(messages.size(), outResults.size());
-    for (std::size_t i = 0; i < count; ++i) {
-        outResults[i] = Backend::Consumed { };
+    if (count == 0) {
+        return;
     }
-    if (!m_tcpOut || messages.empty()) {
+    if (!m_tcpOut) {
+        for (std::size_t i = 0; i < count; ++i) {
+            outResults[i] = Backend::Dropped { .reason = "TCP output channel not initialized", .errorCode = 500 };
+        }
         return;
     }
 
     PROXY_LOG_DEBUG("TcpEgressHandler: Channel '{}': Emitting batch of {} messages to {}:{}",
-        channelName, messages.size(), m_config.destHost.value(), m_config.destPort.value());
+        channelName, count, m_config.destHost, m_config.destPort);
 
-    for (const auto& msg : messages) {
-        if (!m_tcpOut->send(msg.payload())) {
-            PROXY_LOG_WARN("TcpEgressHandler: Batch transmit encountered send failure");
-            break;
+    bool failed = false;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (failed) {
+            outResults[i] = Backend::Dropped { .reason = "Batch aborted after TCP send failure", .errorCode = 502 };
+            continue;
+        }
+        if (m_tcpOut->send(messages[i].payload())) {
+            outResults[i] = Backend::Consumed { };
+        } else {
+            PROXY_LOG_WARN("TcpEgressHandler: Batch transmit encountered send failure at index {}", i);
+            outResults[i] = Backend::Dropped { .reason = "Failed to transmit TCP payload", .errorCode = 502 };
+            failed = true;
         }
     }
 }

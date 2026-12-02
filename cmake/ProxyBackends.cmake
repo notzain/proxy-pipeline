@@ -122,6 +122,17 @@ function(proxy_add_handler_all_backends handler_base_name)
     message(FATAL_ERROR "No backends registered before defining handler '${handler_base_name}'!")
   endif()
 
+  # Compile handler sources once into an OBJECT library and link against each backend.
+  # Handlers are strictly transport-agnostic (no backend #ifdefs), so this avoids
+  # recompiling every handler N times across N backends.
+  set(obj_target "${handler_base_name}_obj")
+  add_library(${obj_target} OBJECT ${ARG_SOURCES})
+  if(ARG_INCLUDE_DIRS)
+    target_include_directories(${obj_target} PRIVATE ${ARG_INCLUDE_DIRS})
+  endif()
+  target_link_libraries(${obj_target} PRIVATE core ${ARG_EXTRA_LIBS})
+  target_compile_features(${obj_target} PRIVATE cxx_std_${CMAKE_CXX_STANDARD})
+
   math(EXPR last_idx "${num_backends} - 1")
   foreach(idx RANGE ${last_idx})
     list(GET backend_targets ${idx} backend_target)
@@ -129,11 +140,7 @@ function(proxy_add_handler_all_backends handler_base_name)
 
     set(target_exec "${handler_base_name}_${backend_name}")
 
-    add_executable(${target_exec} ${ARG_SOURCES})
-
-    if(ARG_INCLUDE_DIRS)
-      target_include_directories(${target_exec} PRIVATE ${ARG_INCLUDE_DIRS})
-    endif()
+    add_executable(${target_exec} $<TARGET_OBJECTS:${obj_target}>)
 
     target_link_libraries(${target_exec} PRIVATE core ${backend_target} ${ARG_EXTRA_LIBS})
     target_compile_features(${target_exec} PRIVATE cxx_std_${CMAKE_CXX_STANDARD})

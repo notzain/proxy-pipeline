@@ -99,31 +99,39 @@ bool MappedFile::write(
     const std::string& path,
     Common::Compat::span<const std::byte> data) noexcept
 {
-    int openFlags = O_RDWR | O_CREAT | O_TRUNC;
+    // Write to a sibling temporary file via POSIX ::write() and atomically rename into place.
+    // Avoids SIGBUS on ENOSPC (which mmap+memcpy triggers) and preserves any existing target on failure.
+    const std::string tmpPath = path + ".tmp." + std::to_string(::getpid());
+    int openFlags = O_WRONLY | O_CREAT | O_TRUNC;
 #ifdef O_CLOEXEC
     openFlags |= O_CLOEXEC;
 #endif
-    UniqueFd fd(::open(path.c_str(), openFlags, S_IRUSR | S_IWUSR));
+    UniqueFd fd(::open(tmpPath.c_str(), openFlags, S_IRUSR | S_IWUSR));
     if (!fd.isValid()) {
         return false;
     }
-    if (data.empty()) {
-        return true;
+
+    const std::byte* cursor = data.data();
+    std::size_t remaining = data.size();
+    while (remaining > 0) {
+        const ssize_t written = ::write(fd.get(), cursor, remaining);
+        if (written < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            fd.reset();
+            ::unlink(tmpPath.c_str());
+            return false;
+        }
+        cursor += written;
+        remaining -= static_cast<std::size_t>(written);
     }
 
-    if (::ftruncate(fd.get(), static_cast<off_t>(data.size())) != 0) {
-        ::unlink(path.c_str());
+    fd.reset();
+    if (::rename(tmpPath.c_str(), path.c_str()) != 0) {
+        ::unlink(tmpPath.c_str());
         return false;
     }
-
-    void* mapped = ::mmap(nullptr, data.size(), PROT_READ | PROT_WRITE, MAP_SHARED, fd.get(), 0);
-    if (mapped == MAP_FAILED) {
-        ::unlink(path.c_str());
-        return false;
-    }
-
-    std::memcpy(mapped, data.data(), data.size());
-    ::munmap(mapped, data.size());
     return true;
 }
 

@@ -1,12 +1,11 @@
 #pragma once
 
-#include "core/config/ConfigItem.hpp"
-#include "core/config/ConfigSection.hpp"
 #include "core/net/framing/LengthFramingParser.hpp"
 #include "core/serialization/TypeTraits.hpp"
 #include <array>
 #include <cstdint>
 #include <string>
+#include <tuple>
 
 namespace Proxy::Handler {
 
@@ -22,17 +21,17 @@ enum class TcpEgressFramingMode {
 };
 
 /**
- * @brief Strongly-typed configuration section for TcpEgressHandler.
+ * @brief Strongly-typed configuration for TcpEgressHandler.
  */
-struct TcpEgressConfig : public Core::Config::ConfigSection {
-    Core::Config::ConfigItem<std::string> destHost { this, "egress.dest_host", "127.0.0.1" };
-    Core::Config::ConfigItem<int> destPort { this, "egress.dest_port", 9200 };
-    Core::Config::ConfigItem<TcpEgressFramingMode> framing { this, "egress.framing", TcpEgressFramingMode::Preserve };
-    Core::Config::ConfigItem<std::string> delimiter { this, "egress.delimiter", "\n" };
-    Core::Config::ConfigItem<int> lengthBytes { this, "egress.length_bytes", 4 };
-    Core::Config::ConfigItem<Core::Net::Framing::Endianness> lengthEndian { this, "egress.length_endian", Core::Net::Framing::Endianness::Big };
-    Core::Config::ConfigItem<bool> lengthIncludesPrefix { this, "egress.length_includes_prefix", false };
-    Core::Config::ConfigItem<int> bufferSize { this, "egress.buffer_size", 8 * 1024 * 1024 };
+struct TcpEgressConfig {
+    std::string destHost { "127.0.0.1" };
+    int destPort { 9200 };
+    TcpEgressFramingMode framing { TcpEgressFramingMode::Preserve };
+    std::string delimiter { "\n" };
+    int lengthBytes { 4 };
+    Core::Net::Framing::Endianness lengthEndian { Core::Net::Framing::Endianness::Big };
+    bool lengthIncludesPrefix { false };
+    int bufferSize { 8 * 1024 * 1024 };
 };
 
 } // namespace Proxy::Handler
@@ -50,6 +49,22 @@ struct EnumTraits<Proxy::Handler::TcpEgressFramingMode> {
             Core::Serialization::enumEntry("raw", Proxy::Handler::TcpEgressFramingMode::Raw),
             Core::Serialization::enumEntry("envelope", Proxy::Handler::TcpEgressFramingMode::Envelope)
         };
+    }
+};
+
+template <>
+struct TypeTraits<Proxy::Handler::TcpEgressConfig> {
+    static constexpr auto fields()
+    {
+        return std::make_tuple(
+            Core::Serialization::field("dest_host", &Proxy::Handler::TcpEgressConfig::destHost),
+            Core::Serialization::field("dest_port", &Proxy::Handler::TcpEgressConfig::destPort),
+            Core::Serialization::field("framing", &Proxy::Handler::TcpEgressConfig::framing),
+            Core::Serialization::field("delimiter", &Proxy::Handler::TcpEgressConfig::delimiter),
+            Core::Serialization::field("length_bytes", &Proxy::Handler::TcpEgressConfig::lengthBytes),
+            Core::Serialization::field("length_endian", &Proxy::Handler::TcpEgressConfig::lengthEndian),
+            Core::Serialization::field("length_includes_prefix", &Proxy::Handler::TcpEgressConfig::lengthIncludesPrefix),
+            Core::Serialization::field("buffer_size", &Proxy::Handler::TcpEgressConfig::bufferSize));
     }
 };
 

@@ -14,11 +14,6 @@ if(PROXY_ENABLE_LIBXML2)
     list(APPEND TEST_EXTRA_LIBS LibXml2::LibXml2)
 endif()
 
-if(PROXY_ENABLE_XERCES)
-    find_package(XercesC REQUIRED)
-    list(APPEND TEST_EXTRA_LIBS XercesC::XercesC)
-endif()
-
 if(PROXY_ENABLE_LUA)
     find_package(lua REQUIRED)
     find_package(sol2 REQUIRED)
@@ -35,9 +30,6 @@ add_executable(proxy_tests
     "${CMAKE_SOURCE_DIR}/handler/xml_verification_handler/src/XmlVerificationHandler.cpp"
     "${CMAKE_SOURCE_DIR}/handler/xml_verification_handler/src/XmlSchemaValidator.cpp"
     "${CMAKE_SOURCE_DIR}/handler/order_validation_handler/src/OrderValidationHandler.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/order_validation_handler/src/parsers/LibXml2OrderParser.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/order_validation_handler/src/parsers/PugiOrderParser.cpp"
-    "${CMAKE_SOURCE_DIR}/handler/order_validation_handler/src/parsers/XercesOrderParser.cpp"
     "${CMAKE_SOURCE_DIR}/handler/order_validation_handler/src/validation/OrderValidator.cpp"
     "${CMAKE_SOURCE_DIR}/handler/udp_ingress_handler/src/UdpIngressHandler.cpp"
     "${CMAKE_SOURCE_DIR}/handler/udp_egress_handler/src/UdpEgressHandler.cpp"
@@ -77,6 +69,7 @@ target_include_directories(proxy_tests PRIVATE
 
 target_link_libraries(proxy_tests PRIVATE
     core
+    core-simulation
     common
     backend-socket
     backend-uds

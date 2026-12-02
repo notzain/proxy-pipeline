@@ -34,6 +34,6 @@ output_channels = ["orders_verified"]
 # Consumer / Sink: Consumes validated orders from SHM and prints them to stdout.
 [[handlers]]
 name = "verified_order_printer"
-type = "print_handler"
+type = "dummy_receive"
 input_channels = ["orders_verified"]
 

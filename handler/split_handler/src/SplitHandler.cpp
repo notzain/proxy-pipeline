@@ -11,7 +11,7 @@ namespace Proxy::Handler {
 
 Backend::MessageResult SplitHandler::onMessageReceived(std::string_view channelName, const Backend::MessageView& message)
 {
-    PROXY_LOG_INFO("Channel '{}' received message ({} bytes payload), splitting to output channels...",
+    PROXY_LOG_DEBUG("Channel '{}' received message ({} bytes payload), splitting to output channels...",
         channelName, message.payload().size());
     std::size_t forwarded = 0;
     for (auto outChan : outputChannels()) {

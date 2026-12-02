@@ -1,11 +1,10 @@
 #pragma once
 
-#include "core/config/ConfigItem.hpp"
-#include "core/config/ConfigSection.hpp"
 #include "core/serialization/TypeTraits.hpp"
 #include <array>
 #include <cstdint>
 #include <string>
+#include <tuple>
 
 namespace Proxy::Handler {
 
@@ -18,12 +17,12 @@ enum class UdpEgressMode {
 };
 
 /**
- * @brief Strongly-typed configuration section for UdpEgressHandler.
+ * @brief Strongly-typed configuration for UdpEgressHandler.
  */
-struct UdpEgressConfig : public Core::Config::ConfigSection {
-    Core::Config::ConfigItem<UdpEgressMode> mode { this, "egress.mode", UdpEgressMode::ReplyToOrigin };
-    Core::Config::ConfigItem<std::string> destHost { this, "egress.dest_host", "127.0.0.1" };
-    Core::Config::ConfigItem<int> destPort { this, "egress.dest_port", 9200 };
+struct UdpEgressConfig {
+    UdpEgressMode mode { UdpEgressMode::ReplyToOrigin };
+    std::string destHost { "127.0.0.1" };
+    int destPort { 9200 };
 };
 
 } // namespace Proxy::Handler
@@ -38,6 +37,17 @@ struct EnumTraits<Proxy::Handler::UdpEgressMode> {
             Core::Serialization::enumEntry("reply_to_origin", Proxy::Handler::UdpEgressMode::ReplyToOrigin),
             Core::Serialization::enumEntry("forward", Proxy::Handler::UdpEgressMode::Forward)
         };
+    }
+};
+
+template <>
+struct TypeTraits<Proxy::Handler::UdpEgressConfig> {
+    static constexpr auto fields()
+    {
+        return std::make_tuple(
+            Core::Serialization::field("mode", &Proxy::Handler::UdpEgressConfig::mode),
+            Core::Serialization::field("dest_host", &Proxy::Handler::UdpEgressConfig::destHost),
+            Core::Serialization::field("dest_port", &Proxy::Handler::UdpEgressConfig::destPort));
     }
 };
 

@@ -147,6 +147,15 @@ public:
     void reject() const noexcept;
 
     /**
+     * @brief Settles an indexed batch of frames, coalescing `PooledFrameBacking` releases
+     *        into a single `BufferPool::releaseBatch()` call per pool to minimize atomic contention.
+     */
+    static void settleBatch(
+        Common::Compat::span<const IngressFrame> frames,
+        Common::Compat::span<const std::size_t> indices,
+        Common::Compat::span<const Settlement> outcomes) noexcept;
+
+    /**
      * @brief Returns the populated read-only byte span.
      */
     [[nodiscard]] Common::Compat::span<const std::byte> payload() const noexcept;

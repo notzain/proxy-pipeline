@@ -29,7 +29,9 @@ public:
     explicit InProcRing(std::shared_ptr<Common::Memory::BufferPool> pool = nullptr);
     ~InProcRing();
 
-    bool push(Common::Compat::span<const std::byte> message);
+    bool push(
+        Common::Compat::span<const std::byte> message,
+        ::Backend::PayloadFormat format = ::Backend::PayloadFormat::Enveloped);
     std::size_t pushBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages);
 
     /**
@@ -46,7 +48,9 @@ public:
     [[nodiscard]] bool empty() const noexcept;
 
 private:
-    [[nodiscard]] ::Backend::IngressFrame makeFrame(Common::Compat::span<const std::byte> message) const;
+    [[nodiscard]] ::Backend::IngressFrame makeFrame(
+        Common::Compat::span<const std::byte> message,
+        ::Backend::PayloadFormat format) const;
 
     // Declared before m_queue so any remaining pooled IngressFrames are destroyed
     // (returning their blocks) while m_pool is still alive.

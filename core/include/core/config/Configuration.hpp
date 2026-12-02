@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/IConfig.hpp"
+#include "core/serialization/EnumFormat.hpp"
 #include "core/serialization/TypeTraits.hpp"
 #include "core/serialization/ir/Converter.hpp"
 #include "core/serialization/ir/Value.hpp"
@@ -84,16 +85,79 @@ public:
         return get<T>(path).value_or(fallback);
     }
 
+    /**
+     * @brief Populates a reflected config struct from this configuration (or a sub-path),
+     * preserving default member values for omitted keys while failing if any present key
+     * cannot be converted to its target field type.
+     */
+    template <typename T>
+    [[nodiscard]] bool loadInto(T& target, std::string_view path = "") const
+    {
+        static_assert(Core::Serialization::ReflectedType<T>,
+            "Configuration::loadInto<T> requires a Core::Serialization::TypeTraits<T> specialization");
+
+        const Configuration* source = this;
+        std::optional<Configuration> sub;
+        if (!path.empty()) {
+            sub = get(path);
+            if (!sub) {
+                return true;
+            }
+            source = &(*sub);
+        }
+
+        bool allOk = true;
+        constexpr auto fieldTuple = Core::Serialization::TypeTraits<T>::fields();
+        std::apply([&](const auto&... fieldDesc) {
+            auto loadField = [&](const auto& desc) {
+                if (!source->has(desc.name)) {
+                    return;
+                }
+                using MemberType = Common::Compat::remove_cvref_t<decltype(target.*(desc.memberPtr))>;
+                if constexpr (Core::Serialization::ReflectedType<MemberType>) {
+                    if (!source->loadInto(target.*(desc.memberPtr), desc.name)) {
+                        allOk = false;
+                    }
+                } else {
+                    auto parsed = source->get<MemberType>(desc.name);
+                    if (parsed.has_value()) {
+                        target.*(desc.memberPtr) = std::move(*parsed);
+                    } else {
+                        allOk = false;
+                    }
+                }
+            };
+            (loadField(fieldDesc), ...);
+        },
+            fieldTuple);
+
+        return allOk;
+    }
+
+    template <typename T>
+    [[nodiscard]] std::optional<T> load(std::string_view path = "") const
+    {
+        T target { };
+        if (!loadInto(target, path)) {
+            return std::nullopt;
+        }
+        return target;
+    }
+
     // --- Programmatic Mutation (For Builders and Tests) ---
     void set(std::string key, std::string value);
     void set(std::string key, std::vector<std::string> values);
 
 private:
     Configuration(std::shared_ptr<const Core::Serialization::Ir::Value> root,
-        const Core::Serialization::Ir::Value* node);
+        const Core::Serialization::Ir::Value* node,
+        std::string nodePath = "");
+
+    void setValue(std::string_view key, Core::Serialization::Ir::Value value);
 
     std::shared_ptr<const Core::Serialization::Ir::Value> m_root;
     const Core::Serialization::Ir::Value* m_node { nullptr };
+    std::string m_nodePath;
 };
 
 // Modern alias

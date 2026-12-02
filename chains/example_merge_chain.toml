@@ -42,7 +42,7 @@ output_channels = ["file_merged_sink"]
 # Receiver printing all merged messages
 [[handlers]]
 name = "collector_print"
-type = "print_handler"
+type = "dummy_receive"
 input_channels = ["file_merged_sink"]
 
 

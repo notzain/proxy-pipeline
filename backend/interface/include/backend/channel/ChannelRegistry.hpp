@@ -8,10 +8,12 @@
 #include <cstddef>
 #include <initializer_list>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace Backend {
@@ -133,6 +135,8 @@ private:
     std::vector<std::unique_ptr<IInputChannel>> m_inputChannels;
     std::vector<std::unique_ptr<IOutputChannel>> m_outputChannels;
     std::unordered_map<std::string, std::vector<IInputChannel*>> m_routes;
+    std::mutex m_backpressureMutex;
+    std::unordered_map<IInputChannel*, std::unordered_set<std::string>> m_throttledOutputsByInput;
 };
 
 } // namespace Backend

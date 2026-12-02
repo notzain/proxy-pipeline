@@ -27,7 +27,7 @@ output_channels = ["raw_tcp_stream"]
 
 [[handlers]]
 name = "stream_logger"
-type = "print_handler"
+type = "dummy_receive"
 input_channels = ["raw_tcp_stream"]
 output_channels = ["processed_stream"]
 

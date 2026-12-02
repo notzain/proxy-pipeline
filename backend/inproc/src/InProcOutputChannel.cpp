@@ -23,14 +23,17 @@ bool InProcOutputChannel::send(Common::Compat::span<const std::byte> message)
 
 bool InProcOutputChannel::send(const ::Backend::MessageView& message)
 {
+    if (!m_ring) {
+        return false;
+    }
     if (message.isEnveloped()) {
-        return send(message.rawBuffer());
+        return m_ring->push(message.rawBuffer(), ::Backend::PayloadFormat::Enveloped);
     }
     const std::size_t envelopeBytes = sizeof(::Backend::EnvelopeHeader) + message.metadata().size() + message.payload().size();
     if (envelopeBytes <= Common::Memory::BufferPool::DefaultBlockSize) {
         return ::Backend::IOutputChannel::send(message);
     }
-    return send(message.payload());
+    return m_ring->push(message.payload(), ::Backend::PayloadFormat::Raw);
 }
 
 ::Backend::ChannelSendStatus InProcOutputChannel::sendWithStatus(const ::Backend::MessageView& message)

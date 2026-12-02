@@ -87,7 +87,7 @@ JsonLogSink::JsonLogSink(bool toStderr)
     m_impl->logger = std::make_shared<spdlog::logger>("json_console", sink);
     m_impl->logger->set_pattern("%v");
     m_impl->logger->set_level(spdlog::level::info);
-    m_impl->logger->flush_on(spdlog::level::debug);
+    m_impl->logger->flush_on(spdlog::level::err);
 }
 
 JsonLogSink::JsonLogSink(const std::string& filepath, bool mirrorToConsole)
@@ -101,7 +101,7 @@ JsonLogSink::JsonLogSink(const std::string& filepath, bool mirrorToConsole)
     m_impl->logger = std::make_shared<spdlog::logger>("json_file", sinks.begin(), sinks.end());
     m_impl->logger->set_pattern("%v");
     m_impl->logger->set_level(spdlog::level::info);
-    m_impl->logger->flush_on(spdlog::level::debug);
+    m_impl->logger->flush_on(spdlog::level::err);
 }
 
 JsonLogSink::~JsonLogSink() = default;
@@ -122,10 +122,13 @@ void JsonLogSink::logStructured(const StructuredLogRecord& record)
     fmt::memory_buffer buf;
 
     // ISO8601 UTC timestamp format: YYYY-MM-DDTHH:MM:SS.mmmZ
+    // Floor to whole seconds so fmt v12 does not emit sub-second digits twice.
+    const auto wholeSeconds = std::chrono::floor<std::chrono::seconds>(now);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - wholeSeconds).count();
     fmt::format_to(std::back_inserter(buf),
         "{{\"timestamp\":\"{:%Y-%m-%dT%H:%M:%S}.{:03d}Z\",\"level\":\"{}\"",
-        now,
-        static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000),
+        wholeSeconds,
+        static_cast<int>(ms),
         levelToString(record.level));
 
     const auto opts = getFormatOptions();

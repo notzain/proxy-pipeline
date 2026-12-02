@@ -21,7 +21,7 @@ output_channels = ["raw_udp_stream"]
 
 [[handlers]]
 name = "stream_logger"
-type = "print_handler"
+type = "dummy_receive"
 input_channels = ["raw_udp_stream"]
 output_channels = ["processed_udp_stream"]
 

@@ -159,7 +159,7 @@ class FrontendRunnerTests(unittest.TestCase):
         with urlopen(f"{self.base_url}/api/schemas") as resp:
             self.assertEqual(resp.status, 200)
             schemas = json.loads(resp.read().decode("utf-8"))
-            self.assertIn("print_handler", schemas)
+            self.assertIn("dummy_receive", schemas)
 
         with urlopen(f"{self.base_url}/api/metrics") as resp:
             self.assertEqual(resp.status, 200)

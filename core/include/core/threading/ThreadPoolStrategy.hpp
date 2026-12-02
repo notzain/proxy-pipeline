@@ -66,13 +66,12 @@ private:
     const bool m_serializeHandlerAccess;
     std::mutex m_handlerMutex;
     std::atomic<bool> m_running { false };
+    std::atomic<std::size_t> m_activeChannels { 0 };
 
     using FrameQueue = Common::Queue::BlockingConcurrentQueue<::Backend::IngressFrame>;
     std::vector<std::unique_ptr<FrameQueue>> m_workerQueues;
-    std::vector<std::unique_ptr<Common::Net::FlowController>> m_workerFlowControllers;
 
     std::unique_ptr<FrameQueue> m_sharedQueue;
-    std::unique_ptr<Common::Net::FlowController> m_sharedFlowController;
     std::vector<std::string> m_channelNames;
 
     std::vector<Common::Compat::jthread> m_channelThreads;

@@ -46,7 +46,7 @@ class TopologyProjectionTests(unittest.TestCase):
                 },
                 {
                     "name": "priority_sink",
-                    "type": "print_handler",
+                    "type": "dummy_receive",
                     "input_channel": "priority",
                 },
             ],

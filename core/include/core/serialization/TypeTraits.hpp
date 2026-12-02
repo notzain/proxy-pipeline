@@ -142,3 +142,18 @@ template <typename EnumType>
 }
 
 } // namespace Core::Serialization
+
+namespace Proxy::Log {
+
+template <typename T, typename Enable>
+struct FieldTraits;
+
+template <typename T>
+struct FieldTraits<T, std::enable_if_t<::Core::Serialization::HasFields<T>>> {
+    static constexpr auto fields()
+    {
+        return ::Core::Serialization::TypeTraits<Common::Compat::remove_cvref_t<T>>::fields();
+    }
+};
+
+} // namespace Proxy::Log

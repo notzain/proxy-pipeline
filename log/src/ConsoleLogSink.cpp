@@ -17,7 +17,7 @@ ConsoleLogSink::ConsoleLogSink()
     m_impl->logger = std::make_shared<spdlog::logger>("console", sink);
     Detail::applyDefaultSpdlogPattern(*m_impl->logger);
     m_impl->logger->set_level(spdlog::level::info);
-    m_impl->logger->flush_on(spdlog::level::debug);
+    m_impl->logger->flush_on(spdlog::level::err);
 }
 
 ConsoleLogSink::~ConsoleLogSink() = default;

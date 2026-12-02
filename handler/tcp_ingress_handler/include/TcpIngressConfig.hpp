@@ -1,12 +1,11 @@
 #pragma once
 
-#include "core/config/ConfigItem.hpp"
-#include "core/config/ConfigSection.hpp"
 #include "core/net/framing/LengthFramingParser.hpp"
 #include "core/serialization/TypeTraits.hpp"
 #include <array>
 #include <cstdint>
 #include <string>
+#include <tuple>
 
 namespace Proxy::Handler {
 
@@ -22,19 +21,19 @@ enum class TcpIngressFramingMode {
 };
 
 /**
- * @brief Strongly-typed configuration section for TcpIngressHandler.
+ * @brief Strongly-typed configuration for TcpIngressHandler.
  */
-struct TcpIngressConfig : public Core::Config::ConfigSection {
-    Core::Config::ConfigItem<std::string> host { this, "ingress.host", "0.0.0.0" };
-    Core::Config::ConfigItem<int> port { this, "ingress.port", 9000 };
-    Core::Config::ConfigItem<int> bufferSize { this, "ingress.buffer_size", 8 * 1024 * 1024 };
-    Core::Config::ConfigItem<TcpIngressFramingMode> framing { this, "ingress.framing", TcpIngressFramingMode::Auto };
-    Core::Config::ConfigItem<int> lengthBytes { this, "ingress.length_bytes", 4 };
-    Core::Config::ConfigItem<Core::Net::Framing::Endianness> lengthEndian { this, "ingress.length_endian", Core::Net::Framing::Endianness::Big };
-    Core::Config::ConfigItem<bool> lengthIncludesPrefix { this, "ingress.length_includes_prefix", false };
-    Core::Config::ConfigItem<std::string> delimiter { this, "ingress.delimiter", "\n" };
-    Core::Config::ConfigItem<bool> stripDelimiter { this, "ingress.strip_delimiter", true };
-    Core::Config::ConfigItem<int> maxFrameSize { this, "ingress.max_frame_size", 16 * 1024 * 1024 };
+struct TcpIngressConfig {
+    std::string host { "0.0.0.0" };
+    int port { 9000 };
+    int bufferSize { 8 * 1024 * 1024 };
+    TcpIngressFramingMode framing { TcpIngressFramingMode::Auto };
+    int lengthBytes { 4 };
+    Core::Net::Framing::Endianness lengthEndian { Core::Net::Framing::Endianness::Big };
+    bool lengthIncludesPrefix { false };
+    std::string delimiter { "\n" };
+    bool stripDelimiter { true };
+    int maxFrameSize { 16 * 1024 * 1024 };
 };
 
 } // namespace Proxy::Handler
@@ -52,6 +51,24 @@ struct EnumTraits<Proxy::Handler::TcpIngressFramingMode> {
             Core::Serialization::enumEntry("raw", Proxy::Handler::TcpIngressFramingMode::Raw),
             Core::Serialization::enumEntry("envelope", Proxy::Handler::TcpIngressFramingMode::Envelope)
         };
+    }
+};
+
+template <>
+struct TypeTraits<Proxy::Handler::TcpIngressConfig> {
+    static constexpr auto fields()
+    {
+        return std::make_tuple(
+            Core::Serialization::field("host", &Proxy::Handler::TcpIngressConfig::host),
+            Core::Serialization::field("port", &Proxy::Handler::TcpIngressConfig::port),
+            Core::Serialization::field("buffer_size", &Proxy::Handler::TcpIngressConfig::bufferSize),
+            Core::Serialization::field("framing", &Proxy::Handler::TcpIngressConfig::framing),
+            Core::Serialization::field("length_bytes", &Proxy::Handler::TcpIngressConfig::lengthBytes),
+            Core::Serialization::field("length_endian", &Proxy::Handler::TcpIngressConfig::lengthEndian),
+            Core::Serialization::field("length_includes_prefix", &Proxy::Handler::TcpIngressConfig::lengthIncludesPrefix),
+            Core::Serialization::field("delimiter", &Proxy::Handler::TcpIngressConfig::delimiter),
+            Core::Serialization::field("strip_delimiter", &Proxy::Handler::TcpIngressConfig::stripDelimiter),
+            Core::Serialization::field("max_frame_size", &Proxy::Handler::TcpIngressConfig::maxFrameSize));
     }
 };
 

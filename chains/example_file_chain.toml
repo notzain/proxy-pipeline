@@ -35,6 +35,6 @@ input_channels = ["file_receiver_branch"]
 
 [[handlers]]
 name = "printer_1"
-type = "print_handler"
+type = "dummy_receive"
 input_channels = ["file_printer_branch"]
 

@@ -25,7 +25,7 @@ SocketLogSink::SocketLogSink(std::string host, std::uint16_t port, bool alsoLogT
     m_impl->logger = std::make_shared<spdlog::logger>("socket", sinks.begin(), sinks.end());
     Detail::applyDefaultSpdlogPattern(*m_impl->logger);
     m_impl->logger->set_level(spdlog::level::info);
-    m_impl->logger->flush_on(spdlog::level::debug);
+    m_impl->logger->flush_on(spdlog::level::err);
 }
 
 SocketLogSink::~SocketLogSink() = default;

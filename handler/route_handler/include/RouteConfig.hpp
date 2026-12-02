@@ -9,8 +9,6 @@
 #include "RouteAction.hpp"
 #include "RouteRule.hpp"
 #include "TextCondition.hpp"
-#include "core/config/ConfigItem.hpp"
-#include "core/config/ConfigSection.hpp"
 #include "core/config/Configuration.hpp"
 #include "log/Log.hpp"
 #include <fmt/format.h>
@@ -146,11 +144,11 @@ struct RouteRuleConfig {
 };
 
 /**
- * @brief Strongly-typed configuration section for RouteHandler.
+ * @brief Strongly-typed configuration for RouteHandler.
  */
-struct RouteHandlerConfig : public Core::Config::ConfigSection {
-    Core::Config::ConfigItem<std::string> defaultOutputChannel { this, "route.default_output", "" };
-    Core::Config::ConfigItem<std::string> rulesCsv { this, "route.rules", "" };
+struct RouteHandlerConfig {
+    std::string defaultOutputChannel;
+    std::string rulesCsv;
 
     std::vector<RouteRuleConfig> rules;
 
@@ -159,9 +157,8 @@ struct RouteHandlerConfig : public Core::Config::ConfigSection {
      */
     bool loadRules(const Core::Config::Configuration& config)
     {
-        if (!load(config)) {
-            return false;
-        }
+        defaultOutputChannel = config.getOr<std::string>("route.default_output", "");
+        rulesCsv = config.getOr<std::string>("route.rules", "");
 
         rules.clear();
 
@@ -207,7 +204,7 @@ struct RouteHandlerConfig : public Core::Config::ConfigSection {
         }
 
         // Fallback for comma-separated rule list if provided
-        std::string_view namesView(rulesCsv.value());
+        std::string_view namesView(rulesCsv);
         std::size_t start = 0;
 
         while (start < namesView.size()) {
