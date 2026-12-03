@@ -11,8 +11,12 @@ class BackendUdsConan(ConanFile):
     package_type = "library"
 
     settings = "os", "arch", "compiler", "build_type"
-    options = {"shared": [True, False], "fPIC": [True, False]}
-    default_options = {"shared": False, "fPIC": True}
+    options = {
+        "shared": [True, False],
+        "fPIC": [True, False],
+        "mode": ["stream", "dgram"],
+    }
+    default_options = {"shared": False, "fPIC": True, "mode": "stream"}
 
     exports_sources = "CMakeLists.txt", "src/*", "include/*"
 
@@ -35,6 +39,7 @@ class BackendUdsConan(ConanFile):
         deps = CMakeDeps(self)
         deps.generate()
         tc = CMakeToolchain(self)
+        tc.variables["PROXY_UDS_MODE"] = str(self.options.mode)
         tc.generate()
 
     def build(self):

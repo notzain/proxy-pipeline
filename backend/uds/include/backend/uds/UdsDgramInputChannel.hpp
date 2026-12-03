@@ -13,15 +13,15 @@ using Common::Net::BatchResult;
 using Common::Net::BytesResult;
 
 /**
- * @brief Input channel for receiving datagrams on a bound Unix Domain Socket.
+ * @brief Input channel receiving datagrams on a bound `SOCK_DGRAM` Unix Domain Socket.
  */
-class UdsInputChannel : public ::Backend::IInputChannel {
+class UdsDgramInputChannel : public ::Backend::IInputChannel {
 public:
-    UdsInputChannel(
+    UdsDgramInputChannel(
         std::string name,
         std::string socketPath,
         std::shared_ptr<Common::Memory::BufferPool> pool = nullptr);
-    ~UdsInputChannel() override;
+    ~UdsDgramInputChannel() override;
 
     BatchResult receiveBatch(
         Common::Compat::span<::Backend::IngressFrame> frames,

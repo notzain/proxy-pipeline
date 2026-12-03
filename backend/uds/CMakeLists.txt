@@ -17,6 +17,17 @@ file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS
 
 add_library(backend-uds ${SOURCES})
 
+set(PROXY_UDS_MODE "stream" CACHE STRING "UDS transport mode: 'stream' (SOCK_STREAM) or 'dgram' (SOCK_DGRAM)")
+set_property(CACHE PROXY_UDS_MODE PROPERTY STRINGS "stream" "dgram")
+string(TOLOWER "${PROXY_UDS_MODE}" _proxy_uds_mode_lower)
+if(_proxy_uds_mode_lower STREQUAL "stream")
+  target_compile_definitions(backend-uds PRIVATE PROXY_UDS_USE_STREAM=1)
+elseif(_proxy_uds_mode_lower STREQUAL "dgram")
+  target_compile_definitions(backend-uds PRIVATE PROXY_UDS_USE_STREAM=0)
+else()
+  message(FATAL_ERROR "Invalid PROXY_UDS_MODE='${PROXY_UDS_MODE}'. Expected 'stream' or 'dgram'.")
+endif()
+
 target_include_directories(backend-uds
     PUBLIC
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
