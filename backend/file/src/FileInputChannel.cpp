@@ -30,6 +30,12 @@ namespace {
         bool hasPoolBlock { false };
     };
 
+    std::string_view describeFileLease(const void* raw) noexcept
+    {
+        const auto* const ctx = static_cast<const FileLeaseContext*>(raw);
+        return (ctx != nullptr && ctx->hasPoolBlock) ? "file:pooled" : "file:mmap";
+    }
+
     void settleFileLease(void* raw, ::Backend::Settlement outcome) noexcept
     {
         auto* const ctx = static_cast<FileLeaseContext*>(raw);
@@ -208,7 +214,7 @@ FileInputChannel::BatchResult FileInputChannel::receiveBatch(
 
                 const auto span = Common::Compat::span<const std::byte>(poolSlot.writable.data(), fileSize);
                 poolSlot.writable = { };
-                auto lease = ::Backend::Lease::make<FileLeaseContext, &settleFileLease, &deleteFileLease>(ctx);
+                auto lease = ::Backend::Lease::make<FileLeaseContext, &settleFileLease, &deleteFileLease, &describeFileLease>(ctx);
                 frames[received].assign(span, std::move(lease), ::Backend::PayloadFormat::Enveloped);
                 ++poolUsed;
                 ++received;
@@ -232,7 +238,7 @@ FileInputChannel::BatchResult FileInputChannel::receiveBatch(
                     return failBatch(received, poolUsed, std::make_error_code(std::errc::not_enough_memory));
                 }
 
-                auto lease = ::Backend::Lease::make<FileLeaseContext, &settleFileLease, &deleteFileLease>(ctx);
+                auto lease = ::Backend::Lease::make<FileLeaseContext, &settleFileLease, &deleteFileLease, &describeFileLease>(ctx);
                 frames[received].assign(std::move(*mapped), std::move(lease), ::Backend::PayloadFormat::Enveloped);
                 ++received;
             }

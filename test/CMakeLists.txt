@@ -37,6 +37,7 @@ set(TEST_HANDLER_LIBS
     merge_handler_lib
     file_ingress_handler_lib
     file_egress_handler_lib
+    perf_benchmark_handler_lib
 )
 if(TARGET xml_verification_handler_lib)
     list(APPEND TEST_HANDLER_LIBS xml_verification_handler_lib)

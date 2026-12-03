@@ -1,0 +1,28 @@
+# Benchmark chain: C++ DummySend -> C++ PerfBenchmarkHandler over Shared Memory (SHM)
+backend = "shm"
+
+[config]
+log.console = false
+
+[channels.perf_stream]
+path = "/tmp/proxy_bench_perf_cpp.dat"
+
+# Sender producing messages at maximum throughput (delay_ms = 0)
+[[handlers]]
+name = "perf_sender"
+type = "dummy_send"
+output_channels = ["perf_stream"]
+[handlers.config]
+"dummy.size_bytes" = 1024
+"dummy.delay_ms" = 0
+"dummy.count" = 100000
+
+# C++ Performance Benchmark Sink measuring throughput, bandwidth, and latency
+[[handlers]]
+name = "bench_sink"
+type = "perf_benchmark_handler"
+input_channels = ["perf_stream"]
+[handlers.config]
+"perf.interval_ms" = 500
+"perf.target_count" = 100000
+"perf.exit_on_target" = true

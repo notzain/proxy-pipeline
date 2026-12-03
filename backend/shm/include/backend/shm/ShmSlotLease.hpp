@@ -3,6 +3,7 @@
 #include "backend/memory/Settlement.hpp"
 #include <cstdint>
 #include <memory>
+#include <string_view>
 
 namespace Proxy::Backend::Shm {
 
@@ -34,6 +35,11 @@ struct ShmSlotLease {
      * @brief Settlement callback invoked by `Backend::Lease` when the message lease is settled or destroyed.
      */
     static void settle(void* context, ::Backend::Settlement outcome) noexcept;
+
+    /**
+     * @brief Returns `"shm:tier1(inline)"` or `"shm:tier2(slab)"` depending on `slabIndex`.
+     */
+    [[nodiscard]] static std::string_view describe(const void* context) noexcept;
 };
 
 } // namespace Proxy::Backend::Shm

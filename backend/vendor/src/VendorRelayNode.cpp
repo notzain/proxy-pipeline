@@ -88,4 +88,9 @@ void VendorRelayNode::recycle(void* ctx) noexcept
     }
 }
 
+std::string_view VendorRelayNode::describe(const void* /*ctx*/) noexcept
+{
+    return "vendor:relay";
+}
+
 } // namespace Backend::Vendor

@@ -57,6 +57,7 @@ void DedicatedThreadStrategy::start(Handler::IHandler& handler)
 
             if (m_activeChannels.fetch_sub(1, std::memory_order_acq_rel) == 1) {
                 m_running.store(false, std::memory_order_release);
+                m_stopSource.request_stop();
             }
 
             PROXY_LOG_DEBUG("Poller thread exited for channel '{channel}'", channelName);
@@ -88,6 +89,10 @@ void DedicatedThreadStrategy::wait()
         }
     }
     m_workerThreads.clear();
+
+    if (m_running.load(std::memory_order_acquire)) {
+        StepScheduler::waitForStop(m_stopSource.get_token(), m_running);
+    }
     m_running.store(false, std::memory_order_release);
 }
 

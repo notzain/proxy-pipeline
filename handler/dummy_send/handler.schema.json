@@ -25,6 +25,13 @@
       "default": "Hello from DummySend!",
       "description": "Text payload or JSON string sent in message frames."
     },
+    "dummy.size_bytes": {
+      "type": "integer",
+      "label": "Generated Payload Size (bytes)",
+      "default": 0,
+      "min": 0,
+      "description": "Optional payload size in bytes. When > 0, autogenerates a payload of exactly this size."
+    },
     "dummy.delay_ms": {
       "type": "integer",
       "label": "Emission Interval (ms)",

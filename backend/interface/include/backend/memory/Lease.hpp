@@ -2,6 +2,7 @@
 
 #include "backend/memory/Settlement.hpp"
 #include "common/memory/ObserverPtr.hpp"
+#include <string_view>
 #include <type_traits>
 
 namespace Backend {
@@ -24,14 +25,16 @@ class Lease {
 public:
     using SettlerFn = void (*)(void*, Settlement) noexcept;
     using DeleterFn = void (*)(void*) noexcept;
+    using DescribeFn = std::string_view (*)(const void*) noexcept;
 
     /**
-     * @brief Static dispatch table describing settlement, cleanup, and origin type identity.
+     * @brief Static dispatch table describing settlement, cleanup, origin type identity, and backing label.
      */
     struct Ops {
         SettlerFn settler { nullptr };
         DeleterFn deleter { nullptr };
         const void* typeTag { nullptr };
+        DescribeFn describe { nullptr };
     };
 
     Lease() noexcept = default;
@@ -39,11 +42,11 @@ public:
     /**
      * @brief Constructs a typed active Lease using a static `Ops` table for `T`.
      */
-    template <typename T, SettlerFn Settler, DeleterFn Deleter = nullptr>
+    template <typename T, SettlerFn Settler, DeleterFn Deleter = nullptr, DescribeFn Describe = nullptr>
     [[nodiscard]] static Lease make(T* context) noexcept
     {
         static_assert(!std::is_void_v<T>, "Lease::make<T> requires a concrete non-void type");
-        static const Ops kOps { Settler, Deleter, typeTag<T>() };
+        static const Ops kOps { Settler, Deleter, typeTag<T>(), Describe };
         return Lease(static_cast<void*>(context), &kOps);
     }
 
@@ -79,6 +82,12 @@ public:
      */
     [[nodiscard]] bool active() const noexcept;
     explicit operator bool() const noexcept;
+
+    /**
+     * @brief Returns a static human-readable label describing the underlying transport backing
+     *        (e.g. `"shm:tier1(inline)"`, `"shm:tier2(slab)"`, `"shm:tier3(staged)"`), or empty if unset.
+     */
+    [[nodiscard]] std::string_view describeBacking() const noexcept;
 
     /**
      * @brief Type-safe downcast returning a non-owning pointer to `T` if and only if

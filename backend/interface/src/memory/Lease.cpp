@@ -82,4 +82,12 @@ Lease::operator bool() const noexcept
     return active();
 }
 
+std::string_view Lease::describeBacking() const noexcept
+{
+    if (m_context != nullptr && m_ops != nullptr && m_ops->describe != nullptr) {
+        return m_ops->describe(m_context);
+    }
+    return { };
+}
+
 } // namespace Backend

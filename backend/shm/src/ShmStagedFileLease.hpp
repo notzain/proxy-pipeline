@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace Proxy::Backend::Shm {
 
@@ -70,6 +71,15 @@ struct ShmStagedFileLease {
     static void destroy(void* raw) noexcept
     {
         delete static_cast<ShmStagedFileLease*>(raw);
+    }
+
+    [[nodiscard]] static std::string_view describe(const void* raw) noexcept
+    {
+        const auto* ctx = static_cast<const ShmStagedFileLease*>(raw);
+        if (ctx != nullptr && ctx->header != nullptr && (ctx->header->flags & StagedFileHeader::FlagPooled) != 0) {
+            return "shm:tier3(staged-pooled)";
+        }
+        return "shm:tier3(staged)";
     }
 };
 

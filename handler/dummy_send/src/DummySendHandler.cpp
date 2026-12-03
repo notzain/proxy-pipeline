@@ -11,7 +11,23 @@ namespace Proxy::Handler {
 
 bool DummySendHandler::onConfigure(const Core::Config::Configuration& config)
 {
-    m_messageText = config.getOr<std::string>("dummy.message", "Hello from DummySend!");
+    const std::int64_t sizeBytes = config.getOr<std::int64_t>("dummy.size_bytes", 0);
+    if (sizeBytes < 0) {
+        PROXY_LOG_ERROR("DummySendHandler: dummy.size_bytes must be >= 0");
+        return false;
+    }
+
+    if (sizeBytes > 0) {
+        const auto targetSize = static_cast<std::size_t>(sizeBytes);
+        const std::string seed = config.getOr<std::string>("dummy.message", "ProxyBenchPayload-");
+        const std::string_view pattern = seed.empty() ? std::string_view("X") : std::string_view(seed);
+        m_messageText.resize(targetSize);
+        for (std::size_t i = 0; i < targetSize; ++i) {
+            m_messageText[i] = pattern[i % pattern.size()];
+        }
+    } else {
+        m_messageText = config.getOr<std::string>("dummy.message", "Hello from DummySend!");
+    }
 
     const int delayMs = std::max(0, config.getOr<int>("dummy.delay_ms", 1000));
     m_delay = std::chrono::milliseconds(delayMs);
