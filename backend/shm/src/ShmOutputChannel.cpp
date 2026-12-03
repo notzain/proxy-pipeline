@@ -115,7 +115,10 @@ bool ShmOutputChannel::isValid() const noexcept
     }
 
     std::array<std::byte, sizeof(::Backend::EnvelopeHeader)> hdrBytes { };
-    const auto ts = Common::Compat::fromEpochNs(message.timestampNs());
+    const std::uint64_t resolvedTsNs = (message.timestampNs() != 0)
+        ? message.timestampNs()
+        : Common::Compat::toEpochNs(Common::Compat::nowUtc());
+    const auto ts = Common::Compat::fromEpochNs(resolvedTsNs);
     if (::Backend::writeEnvelopeHeader(
             hdrBytes,
             message.protocol(),
@@ -135,7 +138,7 @@ bool ShmOutputChannel::isValid() const noexcept
         name(),
         [this](bool throttled) { notifyBackpressure(throttled); },
         [&]() {
-            return m_ring->pushSegments(segments, ::Backend::PayloadFormat::Enveloped, message.timestampNs());
+            return m_ring->pushSegments(segments, ::Backend::PayloadFormat::Enveloped, resolvedTsNs);
         });
 }
 

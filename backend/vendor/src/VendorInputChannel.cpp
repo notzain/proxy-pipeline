@@ -82,7 +82,11 @@ Common::Net::BatchResult VendorInputChannel::receiveBatch(
 
         node->pool = m_relayPool;
         const auto view = node->payloadView();
-        auto lease = ::Backend::Lease::make<VendorRelayNode, &VendorRelayNode::settle, &VendorRelayNode::recycle>(
+        auto lease = ::Backend::Lease::make<
+            VendorRelayNode,
+            &VendorRelayNode::settle,
+            &VendorRelayNode::recycle,
+            &VendorRelayNode::describe>(
             node.release());
 
         frame.assign(view, std::move(lease), ::Backend::PayloadFormat::Raw);

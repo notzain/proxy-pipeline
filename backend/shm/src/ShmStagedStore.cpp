@@ -346,7 +346,11 @@ namespace {
         if (!ctx) {
             return { };
         }
-        return ::Backend::Lease::make<ShmStagedFileLease, &ShmStagedFileLease::settle, &ShmStagedFileLease::destroy>(ctx);
+        return ::Backend::Lease::make<
+            ShmStagedFileLease,
+            &ShmStagedFileLease::settle,
+            &ShmStagedFileLease::destroy,
+            &ShmStagedFileLease::describe>(ctx);
     }
 
     bool resolveStagedPayloadSlice(

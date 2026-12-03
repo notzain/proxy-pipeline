@@ -566,7 +566,10 @@ std::size_t ShmRingBuffer::populateFrameFromClaimedSlot(
         const std::byte* payloadPtr = resolveSlotPayload(shmSlot, slotLease.slabIndex);
         const auto format = decodeSlotFormat(shmSlot.flags);
         Common::Compat::span<const std::byte> payloadView(payloadPtr, length);
-        frame.assign(payloadView, ::Backend::Lease::make<ShmSlotLease, &ShmSlotLease::settle>(&slotLease), format);
+        frame.assign(
+            payloadView,
+            ::Backend::Lease::make<ShmSlotLease, &ShmSlotLease::settle, nullptr, &ShmSlotLease::describe>(&slotLease),
+            format);
         return length;
     }
     case ShmSlot::FlagStagedFile: {
@@ -586,7 +589,7 @@ std::size_t ShmRingBuffer::populateFrameFromClaimedSlot(
             static_cast<std::size_t>(hdr.fileSize),
             static_cast<::Backend::PayloadFormat>(hdr.format),
             frame,
-            ::Backend::Lease::make<ShmSlotLease, &ShmSlotLease::settle>(&slotLease));
+            ::Backend::Lease::make<ShmSlotLease, &ShmSlotLease::settle, nullptr, &ShmSlotLease::describe>(&slotLease));
     }
     default:
         state.releaseSlot(shmSlot, pos + state.capacity);

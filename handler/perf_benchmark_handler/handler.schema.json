@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "name": "perf_benchmark_handler",
+  "displayName": "Performance Benchmark Sink",
+  "role": "sink",
+  "protocol": "none",
+  "category": "Sinks",
+  "description": "High-performance sink measuring throughput (msg/s), bandwidth (MiB/s), and end-to-end latency.",
+  "ports": {
+    "inputs": [
+      {
+        "name": "input_channel",
+        "label": "Input Channel",
+        "cardinality": "single",
+        "default": "orders_verified",
+        "description": "Source channel from which benchmarked messages are received."
+      }
+    ],
+    "outputs": []
+  },
+  "parameters": {
+    "perf.interval_ms": {
+      "type": "integer",
+      "label": "Report Interval (ms)",
+      "default": 1000,
+      "min": 1,
+      "description": "Interval in milliseconds between intermediate window telemetry heartbeats."
+    },
+    "perf.target_count": {
+      "type": "integer",
+      "label": "Target Message Count",
+      "default": 0,
+      "min": 0,
+      "description": "Optional target message count after which a definitive benchmark summary is printed (0 disables)."
+    },
+    "perf.exit_on_target": {
+      "type": "boolean",
+      "label": "Exit On Target",
+      "default": false,
+      "description": "When true, raises SIGINT to cleanly exit once perf.target_count is reached."
+    }
+  }
+}

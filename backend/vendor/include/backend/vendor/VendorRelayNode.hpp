@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <string_view>
 
 namespace Backend::Vendor {
 
@@ -38,6 +39,7 @@ struct VendorRelayNode {
 
     static void settle(void* ctx, ::Backend::Settlement outcome) noexcept;
     static void recycle(void* ctx) noexcept;
+    [[nodiscard]] static std::string_view describe(const void* ctx) noexcept;
 };
 
 } // namespace Backend::Vendor

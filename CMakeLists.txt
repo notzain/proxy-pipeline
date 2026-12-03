@@ -100,6 +100,7 @@ add_subdirectory(handler/scatter_handler)
 add_subdirectory(handler/gather_handler)
 add_subdirectory(handler/file_ingress_handler)
 add_subdirectory(handler/file_egress_handler)
+add_subdirectory(handler/perf_benchmark_handler)
 
 # Tests and Benchmarks
 enable_testing()

@@ -26,4 +26,13 @@ void ShmSlotLease::settle(void* context, ::Backend::Settlement /*outcome*/) noex
     keepAlive->releaseSlot(*slot, releaseSeq);
 }
 
+std::string_view ShmSlotLease::describe(const void* context) noexcept
+{
+    const auto* lease = static_cast<const ShmSlotLease*>(context);
+    if (!lease) {
+        return "shm";
+    }
+    return (lease->slabIndex == InvalidSlabIndex) ? "shm:tier1(inline)" : "shm:tier2(slab)";
+}
+
 } // namespace Proxy::Backend::Shm
