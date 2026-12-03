@@ -1,4 +1,4 @@
-#include "backend/uds/UdsOutputChannel.hpp"
+#include "backend/uds/UdsDgramOutputChannel.hpp"
 #include "common/net/DatagramSender.hpp"
 #include "log/Log.hpp"
 
@@ -11,19 +11,19 @@
 
 namespace Proxy::Backend::Uds {
 
-UdsOutputChannel::UdsOutputChannel(std::string name, std::string destPath)
+UdsDgramOutputChannel::UdsDgramOutputChannel(std::string name, std::string destPath)
     : ::Backend::IOutputChannel(std::move(name))
     , m_destPath(std::move(destPath))
 {
     openSocket();
 }
 
-UdsOutputChannel::~UdsOutputChannel()
+UdsDgramOutputChannel::~UdsDgramOutputChannel()
 {
     closeSocket();
 }
 
-void UdsOutputChannel::closeSocket()
+void UdsDgramOutputChannel::closeSocket()
 {
     if (m_socketFd >= 0) {
         ::close(m_socketFd);
@@ -31,17 +31,17 @@ void UdsOutputChannel::closeSocket()
     }
 }
 
-void UdsOutputChannel::openSocket()
+void UdsDgramOutputChannel::openSocket()
 {
     closeSocket();
     m_socketFd = ::socket(AF_UNIX, SOCK_DGRAM, 0);
     if (m_socketFd < 0) {
-        PROXY_LOG_ERROR("Failed to create UDS socket: {errorMessage}", std::strerror(errno));
+        PROXY_LOG_ERROR("Failed to create UDS dgram socket: {errorMessage}", std::strerror(errno));
         return;
     }
 
-    int sndbuf = 8 * 1024 * 1024; // 8MB send buffer
-    ::setsockopt(m_socketFd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+    int sndbuf = 8 * 1024 * 1024;
+    (void)::setsockopt(m_socketFd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
 
     if (m_destPath.size() >= sizeof(sockaddr_un::sun_path)) {
         PROXY_LOG_ERROR("Destination path too long: '{destinationPath}'", m_destPath);
@@ -52,19 +52,17 @@ void UdsOutputChannel::openSocket()
     m_destAddr.sun_family = AF_UNIX;
     std::strncpy(m_destAddr.sun_path, m_destPath.c_str(), sizeof(m_destAddr.sun_path) - 1);
 
-    PROXY_LOG_INFO("Target configured for UDS path '{destinationPath}'", m_destPath);
+    PROXY_LOG_INFO("Target configured for UDS dgram path '{destinationPath}'", m_destPath);
 
-    // Connect socket to destination address to eliminate per-packet kernel routing checks
     if (::connect(m_socketFd, reinterpret_cast<const sockaddr*>(&m_destAddr), sizeof(m_destAddr)) == 0) {
         m_connected = true;
     } else {
         m_connected = false;
-        // May fail if receiver is not bound yet; fallback to sendto will work
         PROXY_LOG_DEBUG("Non-blocking initial connect deferred: {errorMessage}", std::strerror(errno));
     }
 }
 
-bool UdsOutputChannel::isReady() noexcept
+bool UdsDgramOutputChannel::isReady() noexcept
 {
     if (m_connected.load(std::memory_order_acquire)) {
         return true;
@@ -85,7 +83,7 @@ bool UdsOutputChannel::isReady() noexcept
     return false;
 }
 
-bool UdsOutputChannel::send(Common::Compat::span<const std::byte> message)
+bool UdsDgramOutputChannel::send(Common::Compat::span<const std::byte> message)
 {
     if (m_socketFd < 0) {
         openSocket();
@@ -108,11 +106,10 @@ bool UdsOutputChannel::send(Common::Compat::span<const std::byte> message)
         return false;
     }
 
-    PROXY_LOG_DEBUG("Sent message to '{destinationPath}'", m_destPath, sent);
     return true;
 }
 
-std::size_t UdsOutputChannel::sendBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages)
+std::size_t UdsDgramOutputChannel::sendBatch(Common::Compat::span<const Common::Compat::span<const std::byte>> messages)
 {
     if (messages.empty()) {
         return 0;
@@ -123,7 +120,7 @@ std::size_t UdsOutputChannel::sendBatch(Common::Compat::span<const Common::Compa
     std::size_t totalSent = 0;
 
     for (std::size_t offset = 0; offset < messages.size(); offset += maxBatch) {
-        std::size_t chunk = std::min(maxBatch, messages.size() - offset);
+        const std::size_t chunk = std::min(maxBatch, messages.size() - offset);
         struct mmsghdr msgvec[maxBatch];
         struct iovec iov[maxBatch];
         std::memset(msgvec, 0, sizeof(msgvec[0]) * chunk);
@@ -141,14 +138,13 @@ std::size_t UdsOutputChannel::sendBatch(Common::Compat::span<const Common::Compa
             }
         }
 
-        int sentCount = ::sendmmsg(m_socketFd, msgvec, static_cast<unsigned int>(chunk), 0);
+        const int sentCount = ::sendmmsg(m_socketFd, msgvec, static_cast<unsigned int>(chunk), 0);
         if (sentCount > 0) {
             totalSent += static_cast<std::size_t>(sentCount);
             if (static_cast<std::size_t>(sentCount) < chunk) {
                 break;
             }
         } else if (sentCount < 0 && (errno == ENOBUFS || errno == EAGAIN)) {
-            // Buffer saturation under heavy burst; fallback to single retry send
             for (std::size_t i = 0; i < chunk; ++i) {
                 if (send(messages[offset + i])) {
                     ++totalSent;

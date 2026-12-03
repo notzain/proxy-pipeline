@@ -1,9 +1,15 @@
 #include "backend/uds/UdsBackend.hpp"
-#include "backend/uds/UdsInputChannel.hpp"
-#include "backend/uds/UdsOutputChannel.hpp"
+#include "backend/uds/UdsDgramInputChannel.hpp"
+#include "backend/uds/UdsDgramOutputChannel.hpp"
+#include "backend/uds/UdsStreamInputChannel.hpp"
+#include "backend/uds/UdsStreamOutputChannel.hpp"
 #include <fmt/core.h>
 #include <memory>
 #include <utility>
+
+#ifndef PROXY_UDS_USE_STREAM
+#define PROXY_UDS_USE_STREAM 1
+#endif
 
 namespace Proxy::Backend::Uds {
 
@@ -22,7 +28,11 @@ std::unique_ptr<::Backend::IInputChannel> UdsBackend::createInputChannel(std::st
     std::string defaultPath = fmt::format("/tmp/proxy_uds_{}.sock", name);
     std::string path = config.getOr<std::string>(key, config.getOr<std::string>("uds.path", defaultPath));
 
-    return std::make_unique<UdsInputChannel>(std::string(name), std::move(path), bufferPool());
+#if PROXY_UDS_USE_STREAM
+    return std::make_unique<UdsStreamInputChannel>(std::string(name), std::move(path), bufferPool());
+#else
+    return std::make_unique<UdsDgramInputChannel>(std::string(name), std::move(path), bufferPool());
+#endif
 }
 
 std::unique_ptr<::Backend::IOutputChannel> UdsBackend::createOutputChannel(std::string_view name, const ::Backend::IConfig& config)
@@ -37,7 +47,11 @@ std::unique_ptr<::Backend::IOutputChannel> UdsBackend::createOutputChannel(std::
             fallbackKey,
             config.getOr<std::string>("uds.dest_path", config.getOr<std::string>("uds.path", defaultPath))));
 
-    return std::make_unique<UdsOutputChannel>(std::string(name), std::move(path));
+#if PROXY_UDS_USE_STREAM
+    return std::make_unique<UdsStreamOutputChannel>(std::string(name), std::move(path));
+#else
+    return std::make_unique<UdsDgramOutputChannel>(std::string(name), std::move(path));
+#endif
 }
 
 } // namespace Proxy::Backend::Uds

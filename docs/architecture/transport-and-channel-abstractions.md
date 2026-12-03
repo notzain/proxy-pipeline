@@ -80,7 +80,7 @@ graph TD
     subgraph Backends ["Transport Backends (backend/*)"]
         SHM["backend-shm<br/>(POSIX Shared Memory Ring Buffer)"]
         SOCK["backend-socket<br/>(UDP with io_uring / kqueue / POSIX)"]
-        UDS["backend-uds<br/>(Unix Domain Socket DGRAM/SEQPACKET)"]
+        UDS["backend-uds<br/>(Unix Domain Socket STREAM / DGRAM)"]
         INPROC["backend-inproc<br/>(Pooled ConcurrentQueue<IngressFrame> Rings)"]
         SIM["backend-sim<br/>(Simulation Interception & Hold Sockets)"]
         FILEB["backend-file<br/>(Directory Polling & File System)"]
@@ -105,8 +105,10 @@ graph TD
 - **Multiplexing**: Automatically utilizes Linux `io_uring`, macOS/BSD `kqueue`, or POSIX `recvmmsg` to drain batches of datagrams in a single kernel boundary crossing.
 
 ### 3. `backend-uds` (Unix Domain Sockets)
-- **Use Case**: Local inter-process communication requiring OS permission enforcement and filesystem socket paths without raw memory mapping.
-- **Implementation**: Datagram-oriented domain sockets (`AF_UNIX`, `SOCK_DGRAM`) with buffer management.
+- **Use Case**: Simple, approachable local inter-process communication with OS filesystem socket paths and no raw memory mapping.
+- **Implementation**: Compile-time selectable (`PROXY_UDS_MODE` in CMake / `mode` option in Conan, defaulting to `stream`) between:
+  - **Stream mode (`UdsStreamInputChannel` / `UdsStreamOutputChannel`, default)**: `AF_UNIX` `SOCK_STREAM` framed with an 8-byte `UdsStreamHeader` (`"UDS1"` magic + big-endian `uint32_t` length). Supports arbitrary payload sizes up to 4 GiB on macOS and Linux (`BufferPool` fast path for `<= 64 KiB`, lease-owned `uds:stream(heap)` fallback for larger frames) with automatic reconnect/re-accept on peer restart.
+  - **Datagram mode (`UdsDgramInputChannel` / `UdsDgramOutputChannel`)**: `AF_UNIX` `SOCK_DGRAM` using `StagedPoolWindow` and `receivePooledSocketBatch` (subject to OS datagram limits such as macOS `net.local.dgram.maxdgram`).
 
 ### 4. `backend-inproc` (In-Process Queues)
 - **Use Case**: High-speed monolithic benchmarking or single-process deployment where multi-process isolation is not required.

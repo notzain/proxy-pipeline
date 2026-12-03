@@ -12,6 +12,8 @@ pub enum FrameBacking {
     Empty,
     /// Pool-backed message: 100% safe Rust; dropping returns the block to `BufferPool`.
     Pooled(PooledBuffer),
+    /// Heap-backed message for oversized frames exceeding `BufferPool::block_size()`.
+    Owned(Vec<u8>),
     /// Static/test slice with an optional settlement lease.
     Static(&'static [u8], Lease),
     /// Zero-copy externally pinned slice (e.g. SHM ring slot or C Vendor SDK buffer) owned by `Lease`.
@@ -69,6 +71,13 @@ impl IngressFrame {
         self.format = format;
     }
 
+    /// Populates the frame with an owned heap `Vec<u8>` (e.g. oversized stream frames).
+    #[inline]
+    pub fn assign_owned(&mut self, buf: Vec<u8>, format: PayloadFormat) {
+        self.backing = FrameBacking::Owned(buf);
+        self.format = format;
+    }
+
     /// Populates the frame with a `'static` slice and an optional `Lease`.
     #[inline]
     pub fn assign_static(&mut self, bytes: &'static [u8], lease: Lease, format: PayloadFormat) {
@@ -98,6 +107,7 @@ impl IngressFrame {
         match &self.backing {
             FrameBacking::Empty => &[],
             FrameBacking::Pooled(buf) => buf.as_slice(),
+            FrameBacking::Owned(buf) => buf.as_slice(),
             FrameBacking::Static(bytes, _) => bytes,
             FrameBacking::Raw { ptr, len, .. } => {
                 if *len == 0 || ptr.is_null() {
@@ -114,7 +124,7 @@ impl IngressFrame {
     pub fn settle(&mut self, outcome: Settlement) {
         match &mut self.backing {
             FrameBacking::Empty => {}
-            FrameBacking::Pooled(_) => {
+            FrameBacking::Pooled(_) | FrameBacking::Owned(_) => {
                 self.backing = FrameBacking::Empty;
             }
             FrameBacking::Static(_, lease) | FrameBacking::Raw { lease, .. } => {
@@ -127,7 +137,7 @@ impl IngressFrame {
     pub fn is_lease_active(&self) -> bool {
         match &self.backing {
             FrameBacking::Empty => false,
-            FrameBacking::Pooled(_) => true,
+            FrameBacking::Pooled(_) | FrameBacking::Owned(_) => true,
             FrameBacking::Static(_, lease) | FrameBacking::Raw { lease, .. } => lease.is_active(),
         }
     }

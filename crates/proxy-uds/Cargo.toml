@@ -9,4 +9,4 @@ license.workspace = true
 proxy-core = { path = "../proxy-core" }
 tracing.workspace = true
 thiserror.workspace = true
-nix = { version = "0.32.0", features = ["net", "socket", "uio"] }
+nix = { version = "0.32.0", features = ["net", "poll", "socket", "uio"] }

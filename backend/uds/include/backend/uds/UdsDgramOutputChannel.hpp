@@ -10,12 +10,12 @@
 namespace Proxy::Backend::Uds {
 
 /**
- * @brief Output channel for transmitting datagrams to a Unix Domain Socket path.
+ * @brief Output channel transmitting datagrams to a `SOCK_DGRAM` Unix Domain Socket path.
  */
-class UdsOutputChannel : public ::Backend::IOutputChannel {
+class UdsDgramOutputChannel : public ::Backend::IOutputChannel {
 public:
-    UdsOutputChannel(std::string name, std::string destPath);
-    ~UdsOutputChannel() override;
+    UdsDgramOutputChannel(std::string name, std::string destPath);
+    ~UdsDgramOutputChannel() override;
 
     using ::Backend::IOutputChannel::send;
     using ::Backend::IOutputChannel::sendBatch;

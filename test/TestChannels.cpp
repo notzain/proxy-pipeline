@@ -785,14 +785,54 @@ TEST_CASE("MergeHandler redirects multiple input channels to single output chann
     REQUIRE(rawOut->sentMessages.size() == 2);
 }
 
-#include "backend/uds/UdsInputChannel.hpp"
-#include "backend/uds/UdsOutputChannel.hpp"
+#include "backend/uds/UdsDgramInputChannel.hpp"
+#include "backend/uds/UdsDgramOutputChannel.hpp"
+#include "backend/uds/UdsStreamHeader.hpp"
+#include "backend/uds/UdsStreamInputChannel.hpp"
+#include "backend/uds/UdsStreamOutputChannel.hpp"
 
-TEST_CASE("UDS Input and Output channels send and receive messages", "[channel][uds]")
+TEST_CASE("UdsStreamHeader encodes and validates magic and payload length", "[channel][uds]")
+{
+    std::array<std::byte, Proxy::Backend::Uds::UdsStreamHeader::WireSize> buf { };
+    Proxy::Backend::Uds::UdsStreamHeader { .payloadLength = 123456 }.encode(buf);
+
+    const auto decoded = Proxy::Backend::Uds::UdsStreamHeader::decode(buf);
+    REQUIRE(decoded.has_value());
+    CHECK(decoded->payloadLength == 123456);
+
+    buf[0] = std::byte { 0xFF };
+    CHECK_FALSE(Proxy::Backend::Uds::UdsStreamHeader::decode(buf).has_value());
+}
+
+TEST_CASE("UDS Dgram Input and Output channels send and receive messages", "[channel][uds][dgram]")
+{
+    const std::string sockPath = "/tmp/test_proxy_dgram_channel.sock";
+    Proxy::Backend::Uds::UdsDgramInputChannel inChannel("uds_in", sockPath);
+    Proxy::Backend::Uds::UdsDgramOutputChannel outChannel("uds_out", sockPath);
+
+    std::string testMsg = "Hello UDS Dgram IPC!";
+    Common::Memory::ByteView sendSpan(testMsg);
+
+    ::Backend::IngressFrame recvFrame { };
+    auto timeoutResult = inChannel.receiveFrame(recvFrame, std::chrono::milliseconds(0));
+    REQUIRE_FALSE(timeoutResult.isOk());
+    CHECK(timeoutResult.unwrapErr().is<Common::Net::ReceiveTimeout>());
+
+    REQUIRE(outChannel.send(sendSpan));
+
+    auto result = inChannel.receiveFrame(recvFrame, std::chrono::milliseconds(500));
+    REQUIRE(result.isOk());
+    REQUIRE(result.unwrap() == testMsg.size());
+
+    std::string receivedStr(reinterpret_cast<const char*>(recvFrame.payload().data()), recvFrame.size());
+    CHECK(receivedStr == testMsg);
+}
+
+TEST_CASE("UDS Stream Input and Output channels send and receive messages", "[channel][uds][stream]")
 {
     const std::string sockPath = "/tmp/test_proxy_channel.sock";
-    Proxy::Backend::Uds::UdsInputChannel inChannel("uds_in", sockPath);
-    Proxy::Backend::Uds::UdsOutputChannel outChannel("uds_out", sockPath);
+    Proxy::Backend::Uds::UdsStreamInputChannel inChannel("uds_in", sockPath);
+    Proxy::Backend::Uds::UdsStreamOutputChannel outChannel("uds_out", sockPath);
 
     std::string testMsg = "Hello UDS IPC!";
     Common::Memory::ByteView sendSpan(testMsg);
@@ -812,11 +852,11 @@ TEST_CASE("UDS Input and Output channels send and receive messages", "[channel][
     CHECK(receivedStr == testMsg);
 }
 
-TEST_CASE("UDS Input channel drains multiple packets via receiveBatch", "[channel][uds][batch]")
+TEST_CASE("UDS Stream Input channel drains multiple packets via receiveBatch", "[channel][uds][stream][batch]")
 {
     const std::string sockPath = "/tmp/test_proxy_uds_batch.sock";
-    Proxy::Backend::Uds::UdsInputChannel inChannel("uds_in", sockPath);
-    Proxy::Backend::Uds::UdsOutputChannel outChannel("uds_out", sockPath);
+    Proxy::Backend::Uds::UdsStreamInputChannel inChannel("uds_in", sockPath);
+    Proxy::Backend::Uds::UdsStreamOutputChannel outChannel("uds_out", sockPath);
 
     constexpr std::size_t numMessages = 5;
     std::vector<std::string> sentMessages;
@@ -838,6 +878,51 @@ TEST_CASE("UDS Input channel drains multiple packets via receiveBatch", "[channe
         REQUIRE(frames[i].size() == sentMessages[i].size());
         std::string receivedStr(reinterpret_cast<const char*>(frames[i].payload().data()), frames[i].size());
         CHECK(receivedStr == sentMessages[i]);
+    }
+}
+
+TEST_CASE("UDS stream channels transfer oversized payloads exceeding BufferPool block size and reconnect", "[channel][uds][stream][jumbo]")
+{
+    const std::string sockPath = "/tmp/test_proxy_uds_jumbo.sock";
+    Proxy::Backend::Uds::UdsStreamInputChannel inChannel("uds_in", sockPath);
+
+    // 256 KiB payload — far exceeds both macOS 2 KiB dgram limit and 64 KiB BufferPool block size
+    constexpr std::size_t jumboSize = 256 * 1024;
+    std::string jumboPayload(jumboSize, '\0');
+    for (std::size_t i = 0; i < jumboSize; ++i) {
+        jumboPayload[i] = static_cast<char>('A' + (i % 26));
+    }
+
+    {
+        Proxy::Backend::Uds::UdsStreamOutputChannel outChannel("uds_out", sockPath);
+        REQUIRE(outChannel.isReady());
+
+        std::thread sender([&]() {
+            REQUIRE(outChannel.send(Common::Memory::ByteView(jumboPayload)));
+        });
+
+        ::Backend::IngressFrame recvFrame { };
+        auto result = inChannel.receiveFrame(recvFrame, std::chrono::milliseconds(2000));
+        sender.join();
+
+        REQUIRE(result.isOk());
+        REQUIRE(result.unwrap() == jumboSize);
+        CHECK(std::memcmp(recvFrame.payload().data(), jumboPayload.data(), jumboSize) == 0);
+    }
+
+    // Verify receiver transparently accepts a reconnected sender after previous sender closed
+    {
+        Proxy::Backend::Uds::UdsStreamOutputChannel outChannel2("uds_out_2", sockPath);
+        REQUIRE(outChannel2.isReady());
+        const std::string afterReconnect = "reconnected-uds-stream";
+        REQUIRE(outChannel2.send(Common::Memory::ByteView(afterReconnect)));
+
+        ::Backend::IngressFrame recvFrame { };
+        auto result = inChannel.receiveFrame(recvFrame, std::chrono::milliseconds(1000));
+        REQUIRE(result.isOk());
+        REQUIRE(result.unwrap() == afterReconnect.size());
+        std::string receivedStr(reinterpret_cast<const char*>(recvFrame.payload().data()), recvFrame.size());
+        CHECK(receivedStr == afterReconnect);
     }
 }
 
@@ -943,8 +1028,8 @@ TEST_CASE("Execution models handle oversized jumbo messages exceeding 2048 bytes
 TEST_CASE("Output channels send multiple messages via vectorized sendBatch", "[channel][egress][batch]")
 {
     const std::string sockPath = "/tmp/test_proxy_uds_egress_batch.sock";
-    Proxy::Backend::Uds::UdsInputChannel inChannel("uds_in", sockPath);
-    Proxy::Backend::Uds::UdsOutputChannel outChannel("uds_out", sockPath);
+    Proxy::Backend::Uds::UdsStreamInputChannel inChannel("uds_in", sockPath);
+    Proxy::Backend::Uds::UdsStreamOutputChannel outChannel("uds_out", sockPath);
 
     std::vector<std::string> messages = { "Batch1", "Batch2", "Batch3", "Batch4" };
     std::vector<Common::Compat::span<const std::byte>> messageSpans;
