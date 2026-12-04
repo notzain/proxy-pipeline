@@ -1,9 +1,12 @@
 #pragma once
 
+#include "common/compat/Span.hpp"
 #include "core/handler/IHandler.hpp"
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace Proxy::Handler {
 
@@ -35,6 +38,9 @@ public:
 
 private:
     std::string m_messageText;
+    std::vector<std::byte> m_packedEnvelope;
+    std::vector<Common::Compat::span<const std::byte>> m_batchSpans;
+    std::size_t m_batchSize { 1 };
     std::chrono::milliseconds m_delay { 1000 };
     std::uint64_t m_maxCount { 0 };
     std::uint64_t m_sentCount { 0 };

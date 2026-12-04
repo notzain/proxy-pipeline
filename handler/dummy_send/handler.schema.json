@@ -46,6 +46,13 @@
       "default": 0,
       "min": 0,
       "description": "Maximum number of messages to emit (0 for unlimited)."
+    },
+    "dummy.batch_size": {
+      "type": "integer",
+      "label": "Batch Size",
+      "default": 1,
+      "min": 1,
+      "description": "Messages emitted per step via sendBatch() when > 1."
     }
   }
 }

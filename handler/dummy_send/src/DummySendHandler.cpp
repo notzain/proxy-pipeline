@@ -1,5 +1,6 @@
 #include "DummySendHandler.hpp"
 #include "backend/IBackend.hpp"
+#include "backend/message/EnvelopeEncoder.hpp"
 #include "backend/message/MessageView.hpp"
 #include "common/memory/ByteView.hpp"
 #include "core/config/Configuration.hpp"
@@ -36,6 +37,26 @@ bool DummySendHandler::onConfigure(const Core::Config::Configuration& config)
     m_maxCount = count > 0 ? static_cast<std::uint64_t>(count) : 0;
     m_sentCount = 0;
 
+    const std::int64_t batchSize = config.getOr<std::int64_t>("dummy.batch_size", 1);
+    if (batchSize < 1) {
+        PROXY_LOG_ERROR("DummySendHandler: dummy.batch_size must be >= 1");
+        return false;
+    }
+    m_batchSize = static_cast<std::size_t>(batchSize);
+    m_packedEnvelope.clear();
+    m_batchSpans.clear();
+    if (m_batchSize > 1) {
+        auto packed = Backend::EnvelopeEncoder::packRaw(Common::Memory::ByteView(m_messageText));
+        if (!packed) {
+            PROXY_LOG_ERROR("DummySendHandler: failed to pack envelope for batch emission");
+            return false;
+        }
+        m_packedEnvelope = std::move(*packed);
+        m_batchSpans.assign(
+            m_batchSize,
+            Common::Compat::span<const std::byte>(m_packedEnvelope.data(), m_packedEnvelope.size()));
+    }
+
     return true;
 }
 
@@ -46,10 +67,22 @@ Core::Handler::StepAction DummySendHandler::step()
     }
 
     auto& outChan = outputChannel();
-    if (!outChan.send(Backend::MessageView(Common::Memory::ByteView(m_messageText)))) {
-        return Core::Handler::RepeatAfter(std::chrono::milliseconds(10));
+    if (m_batchSize > 1) {
+        const std::size_t toSend = (m_maxCount > 0)
+            ? std::min<std::size_t>(m_batchSize, static_cast<std::size_t>(m_maxCount - m_sentCount))
+            : m_batchSize;
+        const std::size_t sent = outChan.sendBatch(
+            Common::Compat::span<const Common::Compat::span<const std::byte>>(m_batchSpans.data(), toSend));
+        if (sent == 0) {
+            return Core::Handler::RepeatAfter(std::chrono::milliseconds(10));
+        }
+        m_sentCount += sent;
+    } else {
+        if (!outChan.send(Backend::MessageView(Common::Memory::ByteView(m_messageText)))) {
+            return Core::Handler::RepeatAfter(std::chrono::milliseconds(10));
+        }
+        ++m_sentCount;
     }
-    ++m_sentCount;
 
     if (m_maxCount > 0 && m_sentCount >= m_maxCount) {
         return Core::Handler::RepeatNever { };
