@@ -24,6 +24,7 @@ namespace Backend {
 class Lease {
 public:
     using SettlerFn = void (*)(void*, Settlement) noexcept;
+    using BatchSettlerFn = void (*)(void* const*, const Settlement*, std::size_t) noexcept;
     using DeleterFn = void (*)(void*) noexcept;
     using DescribeFn = std::string_view (*)(const void*) noexcept;
 
@@ -35,6 +36,7 @@ public:
         DeleterFn deleter { nullptr };
         const void* typeTag { nullptr };
         DescribeFn describe { nullptr };
+        BatchSettlerFn batchSettler { nullptr };
     };
 
     Lease() noexcept = default;
@@ -42,11 +44,16 @@ public:
     /**
      * @brief Constructs a typed active Lease using a static `Ops` table for `T`.
      */
-    template <typename T, SettlerFn Settler, DeleterFn Deleter = nullptr, DescribeFn Describe = nullptr>
+    template <
+        typename T,
+        SettlerFn Settler,
+        DeleterFn Deleter = nullptr,
+        DescribeFn Describe = nullptr,
+        BatchSettlerFn BatchSettler = nullptr>
     [[nodiscard]] static Lease make(T* context) noexcept
     {
         static_assert(!std::is_void_v<T>, "Lease::make<T> requires a concrete non-void type");
-        static const Ops kOps { Settler, Deleter, typeTag<T>(), Describe };
+        static const Ops kOps { Settler, Deleter, typeTag<T>(), Describe, BatchSettler };
         return Lease(static_cast<void*>(context), &kOps);
     }
 
@@ -76,6 +83,21 @@ public:
      * @brief Disarms the settler so post-processing does not settle (finalize/drop) the message.
      */
     void disarm() noexcept;
+
+    /**
+     * @brief If armed and backed by a `batchSettler`, disarms this lease and returns its ops and context
+     *        so `IngressFrame::settleBatch` can settle a contiguous run in one call.
+     */
+    [[nodiscard]] bool takeForBatchSettle(const Ops*& outOps, void*& outContext) noexcept
+    {
+        if (m_armed && m_context != nullptr && m_ops != nullptr && m_ops->batchSettler != nullptr) {
+            outOps = m_ops;
+            outContext = m_context;
+            m_armed = false;
+            return true;
+        }
+        return false;
+    }
 
     /**
      * @brief Returns true if the lease still owns an unsettled message.

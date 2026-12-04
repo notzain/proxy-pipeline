@@ -55,8 +55,8 @@ struct alignas(64) ShmSlot {
 
     alignas(64) std::atomic<std::uint64_t> sequence { 0 };
     std::uint32_t length { 0 };
-    std::uint8_t payload[1976];
     std::uint32_t flags { FlagInline };
+    std::uint8_t payload[1976];
 };
 
 static_assert(sizeof(ShmSlot) == 2048, "ShmSlot must be exactly 2048 bytes");

@@ -178,7 +178,7 @@ class ShmWiretap:
                     if diff >= 0:
                         length = struct.unpack_from("<I", self._mm, slot_offset + 8)[0]
                         if length <= self.slot_payload_size:
-                            payload = bytes(self._mm[slot_offset + 12 : slot_offset + 12 + length])
+                            payload = bytes(self._mm[slot_offset + 16 : slot_offset + 16 + length])
                             # Use absolute monotonic sequence number as message index
                             msg_index = int(self.read_pos + 1)
                             messages.append(decode_message(payload, index=msg_index, skipped_before=skipped))

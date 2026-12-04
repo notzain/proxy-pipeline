@@ -13,6 +13,7 @@ namespace Core::Threading::Detail {
 struct ChannelPollOutcome {
     std::size_t receivedCount { 0 };
     bool keepRunning { true };
+    bool fatalError { false };
 };
 
 /**

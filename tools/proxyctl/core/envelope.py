@@ -44,15 +44,21 @@ def unpack_envelope(data: bytes) -> DecodedEnvelope | None:
     if len(data) < header_size:
         return None
 
-    # Try little endian (<HBBHQQ)
-    magic, version, protocol, meta_len, payload_len, timestamp_ns = struct.unpack_from("<HBBHQQ", data, 0)
-    
+    # Proxy Wire Format v1 uses big-endian (>HBBHQQ); fall back to little-endian for legacy dumps.
+    magic, version, protocol, meta_len, payload_len, timestamp_ns = struct.unpack_from(">HBBHQQ", data, 0)
+
     if magic != ENVELOPE_MAGIC:
-        # Try big endian (>HBBHQQ)
-        magic_be, version_be, protocol_be, meta_len_be, payload_len_be, timestamp_ns_be = struct.unpack_from(">HBBHQQ", data, 0)
-        if magic_be == ENVELOPE_MAGIC:
+        magic_le, version_le, protocol_le, meta_len_le, payload_len_le, timestamp_ns_le = struct.unpack_from(
+            "<HBBHQQ", data, 0
+        )
+        if magic_le == ENVELOPE_MAGIC:
             magic, version, protocol, meta_len, payload_len, timestamp_ns = (
-                magic_be, version_be, protocol_be, meta_len_be, payload_len_be, timestamp_ns_be
+                magic_le,
+                version_le,
+                protocol_le,
+                meta_len_le,
+                payload_len_le,
+                timestamp_ns_le,
             )
 
     meta_start = header_size
@@ -84,6 +90,6 @@ def pack_envelope(
     """Pack an EnvelopeHeader followed by optional metadata and payload bytes."""
     meta_len = len(metadata)
     payload_len = len(payload)
-    header = struct.pack("<HBBHQQ", ENVELOPE_MAGIC, version, protocol, meta_len, payload_len, timestamp_ns)
+    header = struct.pack(">HBBHQQ", ENVELOPE_MAGIC, version, protocol, meta_len, payload_len, timestamp_ns)
     return header + metadata + payload
 

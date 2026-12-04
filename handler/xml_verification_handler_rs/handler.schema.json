@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "name": "xml_verification_handler_rs",
+  "displayName": "XML Schema Validator (Rust)",
+  "role": "processor",
+  "protocol": "none",
+  "category": "Processors",
+  "description": "Rust handler that validates incoming XML payloads against an XSD schema and forwards valid XML downstream.",
+  "ports": {
+    "inputs": [
+      {
+        "name": "input_channel",
+        "label": "XML Input",
+        "cardinality": "single",
+        "default": "xml_in",
+        "description": "Channel from which XML messages are ingested."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "output_channel",
+        "label": "Verified Output",
+        "cardinality": "single",
+        "default": "xml_out",
+        "description": "Channel where schema-validated XML messages are forwarded."
+      }
+    ]
+  },
+  "parameters": {
+    "xml.xsd_path": {
+      "type": "file",
+      "label": "XSD Schema",
+      "required": true,
+      "default": "chains/order.xsd",
+      "allow_embed": true,
+      "embed_param": "xml.xsd_content",
+      "extensions": [".xsd", ".xml"],
+      "description": "Filesystem path to the XSD validation schema file, or embedded schema content via xml.xsd_content."
+    }
+  },
+  "payloadContract": {
+    "format": "xsd",
+    "sourceParam": "xml.xsd_path",
+    "scope": "xml",
+    "doc": "Validated XML document payload schema"
+  }
+}

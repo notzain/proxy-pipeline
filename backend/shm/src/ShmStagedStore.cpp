@@ -297,28 +297,45 @@ namespace {
         return pool;
     }
 
+    void sweepStaleStagedFiles(const std::filesystem::path& dir) noexcept
+    {
+        std::error_code ec;
+        const auto now = std::filesystem::file_time_type::clock::now();
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (ec || !entry.is_regular_file(ec)) {
+                continue;
+            }
+            const auto name = entry.path().filename().string();
+            if (name.rfind("shm_pool_", 0) != 0 && name.rfind("shm_stage_", 0) != 0) {
+                continue;
+            }
+            const auto mtime = entry.last_write_time(ec);
+            if (!ec && (now - mtime) > std::chrono::minutes(5)) {
+                std::filesystem::remove(entry.path(), ec);
+            }
+        }
+    }
+
     const std::filesystem::path& resolvedStagingDir()
     {
         static const std::filesystem::path dir = []() {
             auto d = defaultStagingDir();
             std::error_code ec;
             std::filesystem::create_directories(d, ec);
-            const auto now = std::filesystem::file_time_type::clock::now();
-            for (const auto& entry : std::filesystem::directory_iterator(d, ec)) {
-                if (ec || !entry.is_regular_file(ec)) {
-                    continue;
-                }
-                const auto name = entry.path().filename().string();
-                if (name.rfind("shm_pool_", 0) != 0 && name.rfind("shm_stage_", 0) != 0) {
-                    continue;
-                }
-                const auto mtime = entry.last_write_time(ec);
-                if (!ec && (now - mtime) > std::chrono::minutes(5)) {
-                    std::filesystem::remove(entry.path(), ec);
-                }
-            }
+            sweepStaleStagedFiles(d);
             return d;
         }();
+
+        // Periodically reap leaked staged files from crashed peers (at most once per 60s).
+        static std::atomic<std::int64_t> lastSweepSec { 0 };
+        const auto nowSec = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+                                .count();
+        auto prev = lastSweepSec.load(std::memory_order_relaxed);
+        if (nowSec - prev >= 60 && lastSweepSec.compare_exchange_strong(prev, nowSec, std::memory_order_relaxed)) {
+            sweepStaleStagedFiles(dir);
+        }
+
         return dir;
     }
 

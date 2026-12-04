@@ -22,6 +22,9 @@ namespace {
     {
         uint64_t nowNs = 0;
         Telemetry::Histogram* latencyHist = nullptr;
+        Common::Memory::SmallSpanBuffer<double, 128> samples(messages.size());
+        std::size_t sampleCount = 0;
+
         for (const auto& message : messages) {
             const uint64_t tsNs = message.timestampNs();
             if (tsNs == 0) {
@@ -32,9 +35,12 @@ namespace {
                 nowNs = Common::Compat::toEpochNs(Common::Compat::nowUtc());
             }
             if (nowNs >= tsNs) {
-                const double durationUs = static_cast<double>(nowNs - tsNs) / 1000.0;
-                latencyHist->observe(durationUs);
+                samples[sampleCount++] = static_cast<double>(nowNs - tsNs) / 1000.0;
             }
+        }
+
+        if (sampleCount > 0 && latencyHist != nullptr) {
+            latencyHist->observeBatch(samples.span(sampleCount));
         }
     }
 

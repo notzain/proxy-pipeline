@@ -26,11 +26,13 @@ public:
     void stop() override;
     void wait() override;
     [[nodiscard]] bool isRunning() const noexcept override;
+    [[nodiscard]] bool hadFatalError() const noexcept override;
 
 private:
     const bool m_serializeHandlerAccess;
     std::mutex m_handlerMutex;
     std::atomic<bool> m_running { false };
+    std::atomic<bool> m_fatalError { false };
     std::atomic<std::size_t> m_activeChannels { 0 };
     Common::Compat::stop_source m_stopSource;
     std::vector<Common::Compat::jthread> m_workerThreads;

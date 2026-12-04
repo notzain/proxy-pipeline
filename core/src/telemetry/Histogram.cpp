@@ -1,5 +1,6 @@
 #include "core/telemetry/Histogram.hpp"
 #include "common/compat/BitCast.hpp"
+#include "common/memory/SmallSpanBuffer.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -82,6 +83,37 @@ void Histogram::observe(double value) noexcept
     if (it != m_bounds.end()) {
         const auto idx = static_cast<std::size_t>(std::distance(m_bounds.begin(), it));
         m_buckets[idx].count.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void Histogram::observeBatch(Common::Compat::span<const double> values) noexcept
+{
+    if (values.empty()) {
+        return;
+    }
+
+    const std::size_t bucketCount = m_bounds.size();
+    Common::Memory::SmallSpanBuffer<uint64_t, 32> bucketDeltas(bucketCount);
+    for (std::size_t i = 0; i < bucketCount; ++i) {
+        bucketDeltas[i] = 0;
+    }
+
+    double batchSum = 0.0;
+    for (double value : values) {
+        batchSum += value;
+        const auto it = std::lower_bound(m_bounds.begin(), m_bounds.end(), value);
+        if (it != m_bounds.end()) {
+            const auto idx = static_cast<std::size_t>(std::distance(m_bounds.begin(), it));
+            ++bucketDeltas[idx];
+        }
+    }
+
+    m_count.fetch_add(static_cast<uint64_t>(values.size()), std::memory_order_relaxed);
+    atomicAddDouble(m_sumRawBits, batchSum);
+    for (std::size_t i = 0; i < bucketCount; ++i) {
+        if (bucketDeltas[i] > 0) {
+            m_buckets[i].count.fetch_add(bucketDeltas[i], std::memory_order_relaxed);
+        }
     }
 }
 

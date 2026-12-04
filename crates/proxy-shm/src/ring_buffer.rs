@@ -73,8 +73,8 @@ const _: () = assert!(std::mem::size_of::<RawShmHeader>() == 512);
 struct ShmSlot {
     seq: AtomicU64,
     len: u32,
-    payload: [u8; SLOT_PAYLOAD_SIZE],
     flags: u32,
+    payload: [u8; SLOT_PAYLOAD_SIZE],
 }
 
 const _: () = assert!(std::mem::size_of::<ShmSlot>() == SLOT_SIZE);

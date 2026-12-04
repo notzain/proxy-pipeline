@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <exception>
 #include <iterator>
 #include <mutex>
 #include <optional>
@@ -173,7 +174,8 @@ namespace {
         const PollerContext& ctx,
         FrameQueue& sharedQueue,
         Common::Queue::ProducerToken& producerToken,
-        Common::Net::FlowController* flowController)
+        Common::Net::FlowController* flowController,
+        bool& fatalError)
     {
         if (flowController) {
             updateIngressFlowControl(
@@ -184,6 +186,9 @@ namespace {
         }
 
         const auto outcome = Detail::pollChannelBatch(ctx.channel, ctx.frames, ctx.timeout);
+        if (outcome.fatalError) {
+            fatalError = true;
+        }
         if (outcome.receivedCount == 0) {
             return outcome.keepRunning;
         }
@@ -208,7 +213,8 @@ namespace {
         const PollerContext& ctx,
         Common::Compat::span<const std::unique_ptr<FrameQueue>> queues,
         Common::Compat::span<Common::Queue::ProducerToken> producerTokens,
-        Common::Compat::span<const std::unique_ptr<Common::Net::FlowController>> flowControllers)
+        Common::Compat::span<const std::unique_ptr<Common::Net::FlowController>> flowControllers,
+        bool& fatalError)
     {
         bool anyThrottled = false;
         for (std::size_t i = 0; i < queues.size() && i < flowControllers.size(); ++i) {
@@ -219,6 +225,9 @@ namespace {
         updateIngressFlowControl(ctx.channel, anyThrottled, ctx.ingressPauseCounter, ctx.ingressResumeCounter);
 
         const auto outcome = Detail::pollChannelBatch(ctx.channel, ctx.frames, ctx.timeout);
+        if (outcome.fatalError) {
+            fatalError = true;
+        }
         if (outcome.receivedCount == 0) {
             return outcome.keepRunning;
         }
@@ -354,6 +363,7 @@ ThreadPoolStrategy::~ThreadPoolStrategy()
 
 void ThreadPoolStrategy::start(Handler::IHandler& handler)
 {
+    m_fatalError.store(false, std::memory_order_release);
     m_running.store(true, std::memory_order_release);
     constexpr Handler::IHandler::Timeout channelTimeout { 50 };
 
@@ -380,10 +390,20 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
     // 1. Launch pool worker threads
     for (std::size_t i = 0; i < m_numWorkerThreads; ++i) {
         m_workerThreads.emplace_back([this, &handler, i](Common::Compat::stop_token stopToken) {
-            const Common::Compat::span<const std::string> channelNamesSpan(m_channelNames.data(), m_channelNames.size());
-            std::mutex* handlerMutex = m_serializeHandlerAccess ? &m_handlerMutex : nullptr;
-            FrameQueue& targetQueue = m_strictFifo ? *m_workerQueues[i] : *m_sharedQueue;
-            runWorkerLoop(handler, targetQueue, channelNamesSpan, handlerMutex, stopToken);
+            try {
+                const Common::Compat::span<const std::string> channelNamesSpan(m_channelNames.data(), m_channelNames.size());
+                std::mutex* handlerMutex = m_serializeHandlerAccess ? &m_handlerMutex : nullptr;
+                FrameQueue& targetQueue = m_strictFifo ? *m_workerQueues[i] : *m_sharedQueue;
+                runWorkerLoop(handler, targetQueue, channelNamesSpan, handlerMutex, stopToken);
+            } catch (const std::exception& e) {
+                PROXY_LOG_CRITICAL("Unhandled exception in ThreadPoolStrategy worker {workerIndex}: {errorMessage}", i, e.what());
+                m_fatalError.store(true, std::memory_order_release);
+                stop();
+            } catch (...) {
+                PROXY_LOG_CRITICAL("Unhandled non-standard exception in ThreadPoolStrategy worker {workerIndex}", i);
+                m_fatalError.store(true, std::memory_order_release);
+                stop();
+            }
         });
     }
 
@@ -395,42 +415,58 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
         auto* channelPtr = &channel;
         const auto currentChannelIdx = channelIdx++;
         m_channelThreads.emplace_back([this, channelName = channel.name(), channelPtr, currentChannelIdx, channelTimeout, enforceFifo, enqueueBlockingFallbackCounter, ingressPauseCounter, ingressResumeCounter](Common::Compat::stop_token stopToken) {
-            std::array<::Backend::IngressFrame, 64> batchFrames;
-            PollerContext ctx {
-                channelName,
-                *channelPtr,
-                currentChannelIdx,
-                Common::Compat::span<::Backend::IngressFrame>(batchFrames.data(), batchFrames.size()),
-                *enqueueBlockingFallbackCounter,
-                *ingressPauseCounter,
-                *ingressResumeCounter,
-                channelTimeout,
-                stopToken
-            };
+            try {
+                std::array<::Backend::IngressFrame, 64> batchFrames;
+                PollerContext ctx {
+                    channelName,
+                    *channelPtr,
+                    currentChannelIdx,
+                    Common::Compat::span<::Backend::IngressFrame>(batchFrames.data(), batchFrames.size()),
+                    *enqueueBlockingFallbackCounter,
+                    *ingressPauseCounter,
+                    *ingressResumeCounter,
+                    channelTimeout,
+                    stopToken
+                };
 
-            std::optional<Common::Queue::ProducerToken> sharedProducerToken;
-            std::vector<Common::Queue::ProducerToken> workerProducerTokens;
-            std::vector<std::unique_ptr<Common::Net::FlowController>> localWorkerFlowControllers;
-            std::unique_ptr<Common::Net::FlowController> localSharedFlowController;
-            if (enforceFifo) {
-                workerProducerTokens.reserve(m_workerQueues.size());
-                localWorkerFlowControllers.reserve(m_workerQueues.size());
-                for (const auto& wq : m_workerQueues) {
-                    workerProducerTokens.emplace_back(*wq);
-                    localWorkerFlowControllers.emplace_back(std::make_unique<Common::Net::FlowController>(WorkerQueueCapacity));
+                std::optional<Common::Queue::ProducerToken> sharedProducerToken;
+                std::vector<Common::Queue::ProducerToken> workerProducerTokens;
+                std::vector<std::unique_ptr<Common::Net::FlowController>> localWorkerFlowControllers;
+                std::unique_ptr<Common::Net::FlowController> localSharedFlowController;
+                if (enforceFifo) {
+                    workerProducerTokens.reserve(m_workerQueues.size());
+                    localWorkerFlowControllers.reserve(m_workerQueues.size());
+                    for (const auto& wq : m_workerQueues) {
+                        workerProducerTokens.emplace_back(*wq);
+                        localWorkerFlowControllers.emplace_back(std::make_unique<Common::Net::FlowController>(WorkerQueueCapacity));
+                    }
+                } else {
+                    sharedProducerToken.emplace(*m_sharedQueue);
+                    localSharedFlowController = std::make_unique<Common::Net::FlowController>(SharedQueueCapacity);
                 }
-            } else {
-                sharedProducerToken.emplace(*m_sharedQueue);
-                localSharedFlowController = std::make_unique<Common::Net::FlowController>(SharedQueueCapacity);
-            }
 
-            while (!stopToken.stop_requested() && m_running.load(std::memory_order_acquire)) {
-                const bool ok = enforceFifo
-                    ? pollStrictFifo(ctx, m_workerQueues, workerProducerTokens, localWorkerFlowControllers)
-                    : pollUnconstrained(ctx, *m_sharedQueue, *sharedProducerToken, localSharedFlowController.get());
-                if (!ok) {
-                    break;
+                while (!stopToken.stop_requested() && m_running.load(std::memory_order_acquire)) {
+                    bool fatalError = false;
+                    const bool ok = enforceFifo
+                        ? pollStrictFifo(ctx, m_workerQueues, workerProducerTokens, localWorkerFlowControllers, fatalError)
+                        : pollUnconstrained(ctx, *m_sharedQueue, *sharedProducerToken, localSharedFlowController.get(), fatalError);
+                    if (fatalError) {
+                        m_fatalError.store(true, std::memory_order_release);
+                    }
+                    if (!ok) {
+                        break;
+                    }
                 }
+            } catch (const std::exception& e) {
+                PROXY_LOG_CRITICAL("Unhandled exception in ThreadPoolStrategy poller '{channel}': {errorMessage}",
+                    channelName, e.what());
+                m_fatalError.store(true, std::memory_order_release);
+                stop();
+            } catch (...) {
+                PROXY_LOG_CRITICAL("Unhandled non-standard exception in ThreadPoolStrategy poller '{channel}'",
+                    channelName);
+                m_fatalError.store(true, std::memory_order_release);
+                stop();
             }
 
             if (m_activeChannels.fetch_sub(1, std::memory_order_acq_rel) == 1) {
@@ -442,11 +478,21 @@ void ThreadPoolStrategy::start(Handler::IHandler& handler)
 
     // 3. Launch background periodic step() thread
     m_stepThread = Common::Compat::jthread([this, &handler](Common::Compat::stop_token stopToken) {
-        StepScheduler::runLoop(
-            handler,
-            stopToken,
-            m_running,
-            m_serializeHandlerAccess ? &m_handlerMutex : nullptr);
+        try {
+            StepScheduler::runLoop(
+                handler,
+                stopToken,
+                m_running,
+                m_serializeHandlerAccess ? &m_handlerMutex : nullptr);
+        } catch (const std::exception& e) {
+            PROXY_LOG_CRITICAL("Unhandled exception in ThreadPoolStrategy step loop: {errorMessage}", e.what());
+            m_fatalError.store(true, std::memory_order_release);
+            stop();
+        } catch (...) {
+            PROXY_LOG_CRITICAL("Unhandled non-standard exception in ThreadPoolStrategy step loop");
+            m_fatalError.store(true, std::memory_order_release);
+            stop();
+        }
     });
 
     PROXY_LOG_INFO("Thread pool active.");
@@ -481,6 +527,11 @@ void ThreadPoolStrategy::wait()
 bool ThreadPoolStrategy::isRunning() const noexcept
 {
     return m_running.load(std::memory_order_acquire);
+}
+
+bool ThreadPoolStrategy::hadFatalError() const noexcept
+{
+    return m_fatalError.load(std::memory_order_acquire);
 }
 
 } // namespace Core::Threading

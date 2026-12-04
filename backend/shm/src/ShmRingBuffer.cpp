@@ -184,6 +184,13 @@ ShmRingBuffer::ShmRingBuffer(std::string path, std::size_t capacity, ShmRingRole
                 for (std::uint64_t pos = r; pos < w; ++pos) {
                     ShmSlot& slot = state->slots[pos & mask];
                     if (slot.sequence.load(std::memory_order_acquire) == pos) {
+                        if ((slot.flags & ShmSlot::FlagStorageMask) == ShmSlot::FlagIndirect) {
+                            std::uint32_t leakedSlabIdx = ShmSlabAllocator::InvalidIndex;
+                            std::memcpy(&leakedSlabIdx, slot.payload, sizeof(leakedSlabIdx));
+                            if (leakedSlabIdx < state->slab.capacity()) {
+                                state->slab.release(leakedSlabIdx);
+                            }
+                        }
                         slot.length = 0;
                         slot.flags = ShmSlot::FlagAbandoned;
                         slot.sequence.store(pos + 1, std::memory_order_release);
@@ -568,7 +575,7 @@ std::size_t ShmRingBuffer::populateFrameFromClaimedSlot(
         Common::Compat::span<const std::byte> payloadView(payloadPtr, length);
         frame.assign(
             payloadView,
-            ::Backend::Lease::make<ShmSlotLease, &ShmSlotLease::settle, nullptr, &ShmSlotLease::describe>(&slotLease),
+            ::Backend::Lease::make<ShmSlotLease, &ShmSlotLease::settle, nullptr, &ShmSlotLease::describe, &ShmSlotLease::settleBatch>(&slotLease),
             format);
         return length;
     }
@@ -589,7 +596,7 @@ std::size_t ShmRingBuffer::populateFrameFromClaimedSlot(
             static_cast<std::size_t>(hdr.fileSize),
             static_cast<::Backend::PayloadFormat>(hdr.format),
             frame,
-            ::Backend::Lease::make<ShmSlotLease, &ShmSlotLease::settle, nullptr, &ShmSlotLease::describe>(&slotLease));
+            ::Backend::Lease::make<ShmSlotLease, &ShmSlotLease::settle, nullptr, &ShmSlotLease::describe, &ShmSlotLease::settleBatch>(&slotLease));
     }
     default:
         state.releaseSlot(shmSlot, pos + state.capacity);
@@ -795,14 +802,29 @@ bool ShmRingBuffer::recoverAbandonedWriteSlot()
     }
 
     // Cold path: a slot is claimed (writeIndex > readIndex) but uncommitted.
-    // Only skip it if no live producer process holds the producer lock.
+    // If no live producer process holds the producer lock, skip it immediately.
+    // In MPMC mode (other producers still alive), skip the slot if the exact same
+    // readIndex has remained uncommitted for > 5 seconds (indicating a crashed peer).
     if (state.peerLock.hasLiveProducers()) {
-        return false;
+        constexpr auto kMpmcAbandonTimeout = std::chrono::seconds(5);
+        const auto now = std::chrono::steady_clock::now();
+        std::lock_guard lock(state.stuckWriteMutex);
+        if (!state.hasStuckWritePos || state.stuckWritePos != r) {
+            state.stuckWritePos = r;
+            state.stuckWriteSince = now;
+            state.hasStuckWritePos = true;
+            return false;
+        }
+        if ((now - state.stuckWriteSince) < kMpmcAbandonTimeout) {
+            return false;
+        }
     }
 
-    // Re-check sequence after probing the lock in case the producer committed and exited cleanly.
+    // Re-check sequence after probing the lock/timeout in case the producer committed cleanly.
     const std::uint64_t recheckSeq = slot.sequence.load(std::memory_order_acquire);
     if (recheckSeq == r + 1) {
+        std::lock_guard lock(state.stuckWriteMutex);
+        state.hasStuckWritePos = false;
         return true;
     }
     if (recheckSeq != r) {
@@ -811,6 +833,17 @@ bool ShmRingBuffer::recoverAbandonedWriteSlot()
 
     std::uint64_t expected = r;
     if (state.header->readIndex.compare_exchange_strong(expected, r + 1, std::memory_order_acq_rel)) {
+        {
+            std::lock_guard lock(state.stuckWriteMutex);
+            state.hasStuckWritePos = false;
+        }
+        if ((slot.flags & ShmSlot::FlagStorageMask) == ShmSlot::FlagIndirect) {
+            std::uint32_t leakedSlabIdx = ShmSlabAllocator::InvalidIndex;
+            std::memcpy(&leakedSlabIdx, slot.payload, sizeof(leakedSlabIdx));
+            if (leakedSlabIdx < state.slab.capacity()) {
+                state.slab.release(leakedSlabIdx);
+            }
+        }
         state.releaseSlot(slot, r + state.capacity);
         PROXY_LOG_WARN_EVERY(std::chrono::seconds(5), "Skipped stuck uncommitted SHM write slot from dead producer on '{filePath}'",
             m_path, r);

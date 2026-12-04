@@ -309,6 +309,17 @@ BatchResult UdsStreamInputChannel::receiveBatch(
                 continue;
             }
 
+            constexpr std::uint32_t kMaxFrameBytes = 64u * 1024u * 1024u;
+            if (hdr->payloadLength > kMaxFrameBytes) {
+                PROXY_LOG_ERROR("UDS stream frame length {payloadLength} exceeds max {maxFrameBytes} on '{socketPath}'; closing peer connection",
+                    hdr->payloadLength, kMaxFrameBytes, m_socketPath);
+                closeClient();
+                if (received > 0) {
+                    return BatchResult::ok(received);
+                }
+                continue;
+            }
+
             m_expectedPayloadLen = hdr->payloadLength;
             m_payloadBytesRead = 0;
             if (m_expectedPayloadLen == 0) {

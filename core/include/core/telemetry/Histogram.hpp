@@ -85,6 +85,14 @@ public:
     void observe(double value) noexcept;
 
     /**
+     * @brief Observes a batch of values, aggregating counts and bucket deltas locally
+     *        before flushing once to the shared atomic counters.
+     *
+     * Reduces cross-core atomic contention and CAS spin-loops by up to batch-size factor.
+     */
+    void observeBatch(Common::Compat::span<const double> values) noexcept;
+
+    /**
      * @brief Resets all bucket counts, observation count, and sum to zero.
      */
     void reset() noexcept;
@@ -100,12 +108,18 @@ public:
     [[nodiscard]] double sum() const noexcept;
 
 private:
+#if defined(__APPLE__) && defined(__aarch64__)
+    static constexpr std::size_t kCacheLineSize = 128;
+#else
+    static constexpr std::size_t kCacheLineSize = 64;
+#endif
+
     std::string m_name;
     std::string m_help;
     std::vector<double> m_bounds;
     std::vector<Bucket> m_buckets;
-    alignas(64) std::atomic<uint64_t> m_count { 0 };
-    alignas(64) std::atomic<uint64_t> m_sumRawBits { 0 }; // double stored as uint64_t bitcast
+    alignas(kCacheLineSize) std::atomic<uint64_t> m_count { 0 };
+    alignas(kCacheLineSize) std::atomic<uint64_t> m_sumRawBits { 0 }; // double stored as uint64_t bitcast
 };
 
 } // namespace Core::Telemetry
