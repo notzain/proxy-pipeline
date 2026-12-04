@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/IBackend.hpp"
+#include "backend/file/FileTransportMode.hpp"
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -44,6 +45,7 @@ public:
 
 private:
     std::filesystem::path m_watchDirectory { "/tmp/watch" };
+    FileTransportMode m_defaultMode { FileTransportMode::File };
 };
 
 } // namespace Proxy::Backend::File

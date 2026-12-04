@@ -32,6 +32,15 @@ public:
     [[nodiscard]] static std::optional<MappedFile> open(const std::string& path) noexcept;
 
     /**
+     * @brief Maps @p size bytes of an already-open file descriptor @p fd privately (copy-on-write).
+     *
+     * Does not take ownership of @p fd; the caller may close @p fd immediately after this call returns.
+     *
+     * @return The mapping, or std::nullopt if @p fd is invalid, @p size is 0, or mapping fails.
+     */
+    [[nodiscard]] static std::optional<MappedFile> fromFd(int fd, std::size_t size) noexcept;
+
+    /**
      * @brief Maps @p path read/write with `MAP_SHARED`, exposing bytes starting at @p payloadOffset.
      *
      * @return The mapping, or std::nullopt if the file cannot be opened, is smaller than
