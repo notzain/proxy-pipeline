@@ -77,6 +77,24 @@ class TestWiretap(unittest.TestCase):
             self.assertEqual(len(msgs2), 1)
             self.assertEqual(msgs2[0]["payload_text"], "Second message")
 
+    def test_file_wiretap_pxsg_batch_segment(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ch_dir = Path(tmpdir) / "batch_orders"
+            ch_dir.mkdir()
+            wiretap = FileWiretap(ch_dir)
+
+            f1 = pack_envelope(b"frame-one", version=1, protocol=1, timestamp_ns=100)
+            f2 = b"raw-frame-two"
+            seg_bytes = b"PXSG" + struct.pack("<II", 1, 2) + struct.pack("<I", len(f1)) + f1 + struct.pack("<I", len(f2)) + f2
+            (ch_dir / "seg_001.seg").write_bytes(seg_bytes)
+
+            msgs = wiretap.read_available()
+            self.assertEqual(len(msgs), 2)
+            self.assertTrue(msgs[0]["is_envelope"])
+            self.assertEqual(msgs[0]["payload_text"], "frame-one")
+            self.assertFalse(msgs[1]["is_envelope"])
+            self.assertEqual(msgs[1]["payload_text"], "raw-frame-two")
+
     def test_shm_wiretap_non_destructive(self):
         with tempfile.NamedTemporaryFile(delete=False) as f:
             shm_path = Path(f.name)

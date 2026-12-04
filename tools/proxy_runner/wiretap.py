@@ -189,6 +189,31 @@ class ShmWiretap:
         return messages
 
 
+def _unpack_pxsg_segment(data: bytes) -> list[bytes] | None:
+    """If *data* is a valid PXSG batch segment, return its slice payloads; else None."""
+    if len(data) < 12 or data[:4] != b"PXSG":
+        return None
+    version, frame_count = struct.unpack_from("<II", data, 4)
+    if version != 1 or frame_count > (len(data) - 12) // 4:
+        return None
+
+    frames: list[bytes] = []
+    pos = 12
+    for _ in range(frame_count):
+        if len(data) - pos < 4:
+            return None
+        (frame_len,) = struct.unpack_from("<I", data, pos)
+        pos += 4
+        if len(data) - pos < frame_len:
+            return None
+        frames.append(data[pos : pos + frame_len])
+        pos += frame_len
+
+    if pos != len(data):
+        return None
+    return frames
+
+
 class FileWiretap:
     """Non-destructive snooper for file-backend channels watching directory paths."""
 
@@ -197,26 +222,40 @@ class FileWiretap:
         self.seen_files: set[Path] = set()
         self.message_index = 0
 
+    def _decode_file_bytes(self, data: bytes, max_messages: int, messages: list[dict[str, Any]]) -> None:
+        segment_frames = _unpack_pxsg_segment(data)
+        if segment_frames is not None:
+            for frame_bytes in segment_frames:
+                if len(messages) >= max_messages:
+                    break
+                self.message_index += 1
+                messages.append(decode_message(frame_bytes, self.message_index))
+            return
+
+        if len(messages) < max_messages:
+            self.message_index += 1
+            messages.append(decode_message(data, self.message_index))
+
     def read_available(self, max_messages: int = 50) -> list[dict[str, Any]]:
         """Read newly arrived files in the channel directory."""
         if not self.path.exists():
             return []
 
-        messages = []
+        messages: list[dict[str, Any]] = []
         try:
             if self.path.is_file():
                 with open(self.path, "rb") as fh:
                     data = fh.read()
-                self.message_index += 1
-                messages.append(decode_message(data, self.message_index))
+                self._decode_file_bytes(data, max_messages, messages)
             elif self.path.is_dir():
                 for f in sorted(self.path.glob("*")):
+                    if f.name.startswith("."):
+                        continue
                     if f.is_file() and f not in self.seen_files:
                         self.seen_files.add(f)
                         with open(f, "rb") as fh:
                             data = fh.read()
-                        self.message_index += 1
-                        messages.append(decode_message(data, self.message_index))
+                        self._decode_file_bytes(data, max_messages, messages)
                         if len(messages) >= max_messages:
                             break
         except Exception:
