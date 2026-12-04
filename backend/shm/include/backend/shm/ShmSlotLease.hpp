@@ -23,7 +23,13 @@ struct ShmSlot;
  * 2. Returns any attached out-of-band slab block (`slabIndex != InvalidSlabIndex`) to `ShmSlabAllocator`.
  * 3. Advances `ShmSlot::sequence` to `releaseSequence` (`pos + capacity`) and wakes a waiting producer if any.
  */
-struct ShmSlotLease {
+#if defined(__APPLE__) && defined(__aarch64__)
+constexpr std::size_t kShmLeaseCacheLineSize = 128;
+#else
+constexpr std::size_t kShmLeaseCacheLineSize = 64;
+#endif
+
+struct alignas(kShmLeaseCacheLineSize) ShmSlotLease {
     static constexpr std::uint32_t InvalidSlabIndex = 0xFFFFFFFFU;
 
     std::shared_ptr<ShmRingState> owner;
@@ -35,6 +41,12 @@ struct ShmSlotLease {
      * @brief Settlement callback invoked by `Backend::Lease` when the message lease is settled or destroyed.
      */
     static void settle(void* context, ::Backend::Settlement outcome) noexcept;
+
+    /**
+     * @brief Batch settlement callback invoked by `IngressFrame::settleBatch` to release multiple
+     *        SHM slots and issue at most one producer wakeup fence per batch.
+     */
+    static void settleBatch(void* const* contexts, const ::Backend::Settlement* outcomes, std::size_t count) noexcept;
 
     /**
      * @brief Returns `"shm:tier1(inline)"` or `"shm:tier2(slab)"` depending on `slabIndex`.

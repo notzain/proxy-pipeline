@@ -36,6 +36,11 @@ public:
      * @return true If currently running, false otherwise.
      */
     [[nodiscard]] virtual bool isRunning() const noexcept = 0;
+
+    /**
+     * @brief Returns true if the strategy terminated due to a fatal channel error or unhandled exception.
+     */
+    [[nodiscard]] virtual bool hadFatalError() const noexcept { return false; }
 };
 
 } // namespace Core::Threading

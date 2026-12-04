@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "name": "print_handler_rs",
+  "displayName": "Print Handler (Rust)",
+  "role": "processor",
+  "protocol": "none",
+  "category": "Processors",
+  "description": "Rust handler that logs incoming message payloads and optionally forwards them downstream.",
+  "ports": {
+    "inputs": [
+      {
+        "name": "input_channel",
+        "label": "Input Channel",
+        "cardinality": "single",
+        "default": "in",
+        "description": "Channel from which messages are received."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "output_channel",
+        "label": "Output Channel",
+        "cardinality": "optional",
+        "default": "out",
+        "description": "Optional downstream channel to forward messages to."
+      }
+    ]
+  },
+  "parameters": {}
+}

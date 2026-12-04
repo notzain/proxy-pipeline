@@ -49,13 +49,13 @@ class FrontendRunnerTests(unittest.TestCase):
         with urlopen(f"{self.base_url}/") as resp:
             self.assertEqual(resp.status, 200)
             body = resp.read().decode("utf-8")
-            self.assertIn("Proxy Pipeline Studio &amp; Control Plane", body)
+            self.assertIn("Proxy Control Plane", body)
 
     def test_serves_builder_and_dashboard_and_telemetry(self):
         for path, marker in [
             ("/builder/", "Visual Chain Builder"),
             ("/dashboard/", "Simulation"),
-            ("/telemetry/", "Proxy Pipeline Telemetry"),
+            ("/telemetry/", "Proxy Live Chain Telemetry"),
         ]:
             with urlopen(f"{self.base_url}{path}") as resp:
                 self.assertEqual(resp.status, 200)

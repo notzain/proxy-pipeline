@@ -558,14 +558,14 @@ class InteractiveSimulationCoordinator:
             held_data = b["held_data"]
             items = held_data if isinstance(held_data, list) else ([held_data] if held_data else [])
             for raw_b in items:
-                if isinstance(raw_b, (bytes, bytearray)) and len(raw_b) >= 18:
+                if isinstance(raw_b, (bytes, bytearray)) and len(raw_b) >= 22:
                     magic = struct.unpack_from(">H", raw_b, 0)[0]
                     if magic == 0x5058:
-                        expected_msg_ts.add(struct.unpack_from(">Q", raw_b, 10)[0])
+                        expected_msg_ts.add(struct.unpack_from(">Q", raw_b, 14)[0])
                     else:
                         magic_le = struct.unpack_from("<H", raw_b, 0)[0]
                         if magic_le == 0x5058:
-                            expected_msg_ts.add(struct.unpack_from("<Q", raw_b, 10)[0])
+                            expected_msg_ts.add(struct.unpack_from("<Q", raw_b, 14)[0])
         if not expected_msg_ts:
             expected_msg_ts = {packet.timestamp_ns for packet in batch_pkts}
 

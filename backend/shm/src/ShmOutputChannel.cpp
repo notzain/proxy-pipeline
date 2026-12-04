@@ -271,9 +271,11 @@ std::size_t ShmOutputChannel::sendBatch(Common::Compat::span<const ::Backend::Me
 
     std::size_t count = 0;
     for (const auto& msg : messages) {
-        if (send(msg)) {
-            ++count;
+        if (!send(msg)) {
+            // Stop on first backpressure timeout to avoid multiplying timeout across the whole batch.
+            break;
         }
+        ++count;
     }
     return count;
 }

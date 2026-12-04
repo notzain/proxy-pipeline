@@ -160,6 +160,8 @@ class ChainProcessManager:
                 "--telemetry-url",
                 f"http://127.0.0.1:{http_port}/api/topology",
             ]
+            if resolved_backend == "sim":
+                cmd.append("--external-coordinator")
             if pcap_path:
                 cmd.extend(["--pcap", str(pcap_path)])
             effective_bin_dir = bin_dir or self.default_bin_dir

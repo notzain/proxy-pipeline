@@ -19,6 +19,9 @@ build-and-test:
     # Run unit tests inside the builder container
     - docker run --rm "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHA}" ctest --test-dir /workspace/build --output-on-failure
 
+    # Run ASan + UBSan test suite inside the builder container
+    - docker run --rm "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHA}" sh -c "cmake --preset debug-asan && cmake --build --preset debug-asan --target proxy_tests && ctest --preset debug-asan -R proxy_tests"
+
     # Extract manifest.json (tailored for GitLab CI) and child-pipeline.yml
     - docker run --rm "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHA}" cat /workspace/build/manifest.json > manifest.json
     - docker run --rm "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHA}" cat /workspace/build/child-pipeline.yml > child-pipeline.yml

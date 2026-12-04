@@ -141,8 +141,13 @@ void HandlerRunner::configureLogging(const Config::Configuration& config)
     if (const auto levelStr = config.get<std::string>("log.level")) {
         if (const auto level = parseLogLevel(*levelStr)) {
             Proxy::Log::setLevel(*level);
+        } else {
+            PROXY_LOG_WARN("Unknown log.level '{}'; keeping active log level", *levelStr);
         }
     }
+
+    // Environment override (e.g. `proxyctl run --log-level debug`) takes precedence when explicitly set.
+    applyEnvironmentLogLevel();
 
     Proxy::Log::LogFormatOptions options;
     if (const auto modeStr = config.get<std::string>("log.filename")) {
@@ -323,9 +328,26 @@ void HandlerRunner::stop()
     }
 }
 
+void HandlerRunner::applyEnvironmentLogLevel()
+{
+    const char* envLevel = std::getenv("PROXY_LOG_LEVEL");
+    if (envLevel != nullptr && *envLevel != '\0') {
+        if (const auto level = parseLogLevel(envLevel)) {
+            Proxy::Log::setLevel(*level);
+        } else {
+            PROXY_LOG_WARN("Unknown PROXY_LOG_LEVEL '{}'; keeping active log level", envLevel);
+        }
+    }
+}
+
 bool HandlerRunner::isRunning() const noexcept
 {
     return m_strategy && m_strategy->isRunning();
+}
+
+bool HandlerRunner::hadFatalError() const noexcept
+{
+    return m_strategy && m_strategy->hadFatalError();
 }
 
 } // namespace Core::Handler

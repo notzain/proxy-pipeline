@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 
 namespace Core::Net {
@@ -54,13 +55,15 @@ public:
     [[nodiscard]] bool isConnected() const noexcept;
 
 private:
-    bool ensureConnected();
+    bool ensureConnectedLocked();
+    bool sendAllLocked(const std::byte* dataPtr, std::size_t totalBytes, bool& brokenPipe);
 
     std::string m_host;
     std::uint16_t m_port;
     std::size_t m_sendBufferSize;
     Common::Io::UniqueFd m_socketFd;
     std::unique_ptr<Framing::IFramingEncoder> m_encoder;
+    std::unique_ptr<std::mutex> m_mutex;
 };
 
 } // namespace Core::Net

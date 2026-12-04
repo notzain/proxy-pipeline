@@ -94,6 +94,13 @@ std::size_t SocketOutputChannel::sendBatch(Common::Compat::span<const Common::Co
         return 0;
     }
 
+    if (m_socketFd < 0) {
+        openSocket();
+        if (m_socketFd < 0) {
+            return 0;
+        }
+    }
+
 #if defined(__linux__)
     constexpr std::size_t maxBatch = 32;
     std::size_t totalSent = 0;

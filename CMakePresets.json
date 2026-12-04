@@ -55,6 +55,30 @@
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_CXX_STANDARD": "17"
       }
+    },
+    {
+      "name": "debug-asan",
+      "displayName": "Debug ASan+UBSan",
+      "description": "Debug build with AddressSanitizer and UndefinedBehaviorSanitizer (C++20)",
+      "inherits": "debug",
+      "cacheVariables": {
+        "PROXY_ENABLE_RUST": "OFF",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined"
+      }
+    },
+    {
+      "name": "debug-tsan",
+      "displayName": "Debug TSan",
+      "description": "Debug build with ThreadSanitizer (C++20)",
+      "inherits": "debug",
+      "cacheVariables": {
+        "PROXY_ENABLE_RUST": "OFF",
+        "CMAKE_CXX_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=thread",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=thread"
+      }
     }
   ],
   "buildPresets": [
@@ -77,6 +101,39 @@
       "name": "release-cpp17",
       "displayName": "Build Release C++17",
       "configurePreset": "release-cpp17"
+    },
+    {
+      "name": "debug-asan",
+      "displayName": "Build Debug ASan+UBSan",
+      "configurePreset": "debug-asan"
+    },
+    {
+      "name": "debug-tsan",
+      "displayName": "Build Debug TSan",
+      "configurePreset": "debug-tsan"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "debug",
+      "configurePreset": "debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "debug-asan",
+      "configurePreset": "debug-asan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "debug-tsan",
+      "configurePreset": "debug-tsan",
+      "output": {
+        "outputOnFailure": true
+      }
     }
   ]
 }

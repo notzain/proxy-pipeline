@@ -83,6 +83,12 @@ def register_parser(subparsers: argparse._SubParsersAction) -> None:
         choices=["trace", "debug", "info", "warn", "error"],
         help="Override logging level for all handlers.",
     )
+    parser.add_argument(
+        "--external-coordinator",
+        action="store_true",
+        default=False,
+        help="Skip creating an internal simulation coordinator (used when Studio owns the coordinator).",
+    )
     parser.set_defaults(func=run_pipeline)
 
 
@@ -196,23 +202,47 @@ def run_pipeline(args: argparse.Namespace) -> int:
             info(f"Preloaded {len(pcap_packets)} packet(s) from PCAP: {args.pcap}")
 
     is_simulation = bool(args.pcap or args.export_trace or args.assert_trace or backend == "sim")
+    external_coordinator = bool(getattr(args, "external_coordinator", False))
     coordinator: Optional[InteractiveSimulationCoordinator] = None
 
-    if is_simulation:
+    if is_simulation and not external_coordinator:
         coordinator = InteractiveSimulationCoordinator(
             chain_config=chain_def,
             pcap_packets=pcap_packets,
         )
 
+    # Pre-flight check: verify all handler executables exist before spawning any processes.
+    missing_bins: list[Path] = []
+    for idx, h in enumerate(handlers):
+        h_type = h.get("type")
+        bin_path = bin_dir / f"{h_type}_{backend}"
+        if not bin_path.is_file():
+            missing_bins.append(bin_path)
+    if missing_bins:
+        for bp in missing_bins:
+            error(f"Executable not found: {bp}")
+        if coordinator:
+            coordinator.close()
+        if owns_work_dir:
+            shutil.rmtree(work_dir, ignore_errors=True)
+        return 1
+
     processes: list[tuple[str, subprocess.Popen]] = []
     threads: list[threading.Thread] = []
+    shutdown_done = False
 
     def shutdown_all() -> None:
+        nonlocal shutdown_done
+        if shutdown_done:
+            return
+        shutdown_done = True
+
         info("Initiating graceful pipeline shutdown (SIGINT)...")
         if coordinator:
             coordinator.close()
 
-        for name, proc in reversed(processes):
+        # Signal upstream producers before downstream consumers so in-flight messages drain cleanly.
+        for name, proc in processes:
             _signal_process_group(proc, signal.SIGINT)
 
         deadline = time.time() + 3.0
@@ -223,12 +253,23 @@ def run_pipeline(args: argparse.Namespace) -> int:
             except subprocess.TimeoutExpired:
                 warn(f"Handler '{name}' did not terminate cleanly. Sending SIGKILL.")
                 _signal_process_group(proc, signal.SIGKILL)
+                try:
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    pass
 
         for t in threads:
             t.join(timeout=1.0)
         if owns_work_dir:
             shutil.rmtree(work_dir, ignore_errors=True)
         success("Pipeline shutdown complete.")
+
+    prev_sigterm = signal.getsignal(signal.SIGTERM)
+
+    def _handle_sigterm(_signum: int, _frame: Any) -> None:
+        raise KeyboardInterrupt()
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
 
     try:
         # Spawn handlers
@@ -347,3 +388,5 @@ def run_pipeline(args: argparse.Namespace) -> int:
         error(f"Pipeline execution error: {ex}")
         shutdown_all()
         return 1
+    finally:
+        signal.signal(signal.SIGTERM, prev_sigterm)

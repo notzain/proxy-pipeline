@@ -4,6 +4,7 @@
 #include "core/config/Configuration.hpp"
 #include "core/handler/HandlerRunner.hpp"
 #include "log/Log.hpp"
+#include <csignal>
 #include <filesystem>
 #include <memory>
 #include <string_view>
@@ -21,11 +22,17 @@ namespace Core::Handler {
  * @param argc Process argument count.
  * @param argv Process argument vector.
  * @param handlerName Human-readable handler name used in lifecycle logs.
- * @return Process exit code (0 on clean shutdown, non-zero on startup failure).
+ * @return Process exit code (0 on clean shutdown, non-zero on startup or fatal runtime failure).
  */
 template <typename HandlerT>
 int runHandlerMain(int argc, char* argv[], std::string_view handlerName)
 {
+#if defined(SIGPIPE)
+    // Suppress SIGPIPE so broken TCP/UDS peer connections return EPIPE instead of terminating the process.
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
+    HandlerRunner::applyEnvironmentLogLevel();
+
     std::filesystem::path configPath = "proxy.conf";
     if (argc > 1 && argv[1] != nullptr && argv[1][0] != '\0') {
         configPath = argv[1];
@@ -57,6 +64,11 @@ int runHandlerMain(int argc, char* argv[], std::string_view handlerName)
 
     PROXY_LOG_INFO("{} initialized successfully. Starting event loop...", handlerName);
     runner.start();
+
+    if (runner.hadFatalError()) {
+        PROXY_LOG_CRITICAL("{} exiting due to fatal error.", handlerName);
+        return 1;
+    }
 
     PROXY_LOG_INFO("{} exiting cleanly.", handlerName);
     return 0;

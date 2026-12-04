@@ -11,17 +11,17 @@ import struct
 import sys
 import time
 
-from ..core.envelope import ENVELOPE_MAGIC
+from ..core.envelope import pack_envelope
 from ..core.ui import Colors, colorize, error, info, success, warn
 
 
 def register_parser(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
         "benchmark",
-        help="Run an automated throughput and latency benchmark test.",
-        description="Injects high-speed packets into a channel, measures roundtrip/transit latency, and outputs percentiles.",
+        help="Run a UDP packet injection throughput test.",
+        description="Injects rate-paced enveloped UDP packets into a host:port target and reports send throughput.",
     )
-    parser.add_argument("target", type=str, help="Target host:port (UDP socket) or channel.")
+    parser.add_argument("target", type=str, help="Target UDP host:port (or port on 127.0.0.1).")
     parser.add_argument(
         "--rate", "-r", type=int, default=1000, help="Target packet injection rate per second (default: 1000)."
     )
@@ -38,12 +38,9 @@ def register_parser(subparsers: argparse._SubParsersAction) -> None:
 
 
 def _build_test_envelope(payload_size: int, seq: int) -> bytes:
-    # 22-byte packed EnvelopeHeader
-    # uint16 magic (0x5058), uint8 version (1), uint8 protocol (0), uint16 meta_len (0), uint64 payload_len, uint64 timestamp_ns
     timestamp_ns = time.time_ns()
     payload = f'{{"seq":{seq},"data":"{"X" * max(0, payload_size - 30)}"}}'.encode("utf-8")
-    header = struct.pack("<HBBHQQ", ENVELOPE_MAGIC, 1, 0, 0, len(payload), timestamp_ns)
-    return header + payload
+    return pack_envelope(payload, version=1, protocol=0, timestamp_ns=timestamp_ns)
 
 
 def run_benchmark(args: argparse.Namespace) -> int:

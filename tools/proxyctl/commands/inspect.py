@@ -416,7 +416,7 @@ def run_inspect(args: argparse.Namespace) -> int:
                             # Slot write committed
                             length = struct.unpack_from("<I", mm, slot_offset + 8)[0]
                             if length <= slot_payload_size:
-                                payload = bytes(mm[slot_offset + 12 : slot_offset + 12 + length])
+                                payload = bytes(mm[slot_offset + 16 : slot_offset + 16 + length])
                                 captured += 1
                                 _print_message(payload, fmt, captured)
                                 if count and captured >= count:

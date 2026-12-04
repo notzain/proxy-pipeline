@@ -24,10 +24,12 @@ public:
     void stop() override;
     void wait() override;
     [[nodiscard]] bool isRunning() const noexcept override;
+    [[nodiscard]] bool hadFatalError() const noexcept override;
 
 private:
     std::size_t m_maxBatchSize;
     std::atomic<bool> m_running { false };
+    std::atomic<bool> m_fatalError { false };
     Common::Compat::jthread m_workerThread;
 };
 

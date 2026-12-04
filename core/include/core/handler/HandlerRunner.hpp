@@ -98,9 +98,21 @@ public:
     void stop();
 
     /**
+     * @brief Applies `PROXY_LOG_LEVEL` from the process environment if set.
+     *
+     * Call early in `main()` before startup logs so CLI/environment overrides take effect immediately.
+     */
+    static void applyEnvironmentLogLevel();
+
+    /**
      * @brief Checks whether the runner event loop is currently active.
      */
     [[nodiscard]] bool isRunning() const noexcept;
+
+    /**
+     * @brief Returns true if the execution strategy terminated due to a fatal error or unhandled exception.
+     */
+    [[nodiscard]] bool hadFatalError() const noexcept;
 
 private:
     IHandler& m_handler;

@@ -125,12 +125,14 @@ flowchart TB
 ├── docs/                     # Feature specifications, architectural decision records, and checklists
 ├── handler/                  # Concrete handler implementations (Print, Split, Route, XML, etc.)
 ├── log/                      # Logging abstraction layer encapsulating spdlog (proxylog)
-├── scripts/                  # Tooling, orchestration, telemetry dashboard, and simulation UI
-│   ├── chain_runner.py       # Multi-process pipeline supervisor
-│   ├── read_telemetry.py     # Live StatsD metrics collector & WebSocket server
-│   ├── send_ingress.py       # High-throughput packet generator & PCAP replayer
+├── scripts/                  # OCI packaging & Conan cache vendoring scripts
 │   ├── build-oci.sh          # Container build script for multi-backend handlers
-│   └── proxy_runner/         # Interactive simulation coordinator & browser UI backend
+│   └── vendor-conan-cache.sh # Offline Conan cache vendoring helper
+├── tools/                    # Unified CLI (`proxyctl`), Web Studio, simulation & telemetry
+│   ├── proxyctl/             # Unified CLI (`./proxyctl run|validate|studio|inspect|top|benchmark|docker`)
+│   ├── proxy_runner/         # Topology resolver, schema validator, simulation coordinator & wiretap
+│   ├── studio/               # Web Studio portal, Visual Chain Builder & live telemetry UI
+│   └── telemetry/            # Live StatsD metrics collector (`collector.py`)
 └── test/                     # Unit, integration, and performance test suites
 ```
 
@@ -248,7 +250,7 @@ This quick path builds the handlers, starts the unified studio, and runs an exam
 2. **Start the web studio** in a terminal:
 
    ```bash
-   ./scripts/frontend_runner.py --open portal
+   ./proxyctl studio -p debug
    ```
 
 3. **Run an example chain:**
@@ -269,69 +271,80 @@ If the studio cannot start a chain, confirm that the build completed and that th
 ## Running Handlers & Pipelines
 
 ### Individual Handlers
-Handlers can be run as standalone binaries by providing an INI-style configuration file:
+Handlers can be run as standalone binaries by passing a JSON configuration file path (defaulting to `proxy.conf`):
 
 ```bash
-./bin/dummy_send_file --config proxy.conf
+./build/debug/bin/dummy_send_file proxy.conf
 ```
 
 A sample configuration format:
-```ini
-[channel.input]
-path = /tmp/proxy_in
-
-[channel.output]
-path = /tmp/proxy_out
-
-[telemetry]
-enabled = true
-statsd_host = 127.0.0.1
-statsd_port = 8125
+```json
+{
+  "input": {
+    "channels": [
+      { "name": "in", "path": "/tmp/proxy_in" }
+    ]
+  },
+  "output": {
+    "channels": [
+      { "name": "out", "path": "/tmp/proxy_out" }
+    ]
+  },
+  "telemetry": {
+    "statsd": {
+      "host": "127.0.0.1",
+      "port": 8125
+    }
+  }
+}
 ```
 
-### Pipeline Orchestration (`chain_runner.py`)
-To execute an entire multi-process pipeline composed of distinct handlers communicating over a shared transport backend, use `scripts/chain_runner.py`:
+### Pipeline Orchestration (`proxyctl`)
+To execute an entire multi-process pipeline composed of distinct handlers communicating over a shared transport backend, use `./proxyctl`:
 
 ```bash
-# Run a file-based pipeline
-./scripts/chain_runner.py chains/example_file_chain.toml
+# Validate a chain topology against handler schemas
+./proxyctl validate chains/example_file_chain.toml
 
-# Run a shared-memory pipeline pointing to your build directory
-./scripts/chain_runner.py chains/example_shm_full_proxy_chain.toml --bin-dir ./build/debug/bin
+# Run a file-based pipeline
+./proxyctl run chains/example_file_chain.toml -p debug
+
+# Run a shared-memory pipeline pointing to an explicit build directory
+./proxyctl run chains/example_shm_full_proxy_chain.toml -B ./build/debug/bin --log-level info
 ```
 
-When interrupted with `Ctrl+C` (`SIGINT`), `chain_runner.py` safely orchestrates graceful termination across all active subprocesses.
+When interrupted with `Ctrl+C` (`SIGINT`) or `SIGTERM`, `proxyctl run` shuts down upstream producers before downstream consumers so in-flight messages drain cleanly.
 
 ---
 
-## Script Tooling & Developer Workflows
+## CLI & Studio Tooling (`tools/`)
 
-The repository includes a suite of developer and operations tools located in `scripts/`:
+The repository includes a unified CLI (`./proxyctl`) and web studio located in `tools/`:
 
-### 1. Interactive Step-wise Simulation & Web UI (`proxy_runner`)
-Allows stepping packets through native compiled C++ handlers one step at a time, inspecting state outcomes (`Forwarded`, `Consumed`, `Dropped`) and modifying messages in flight.
+### 1. Interactive Step-wise Simulation & Web Studio (`proxyctl studio`)
+Allows stepping packets through native compiled C++ handlers one step at a time, inspecting state outcomes (`Forwarded`, `Consumed`, `Dropped`) and modifying messages in flight:
 
 ```bash
-# Start simulation coordinator & server with a PCAP packet source
-./scripts/chain_runner.py chains/example_socket_chain.toml --pcap pcaps/sample_orders.pcap
+# Start the Web Studio portal (Control Plane, Visual Chain Builder, Simulator, Live Telemetry)
+./proxyctl studio -p debug
+
+# Or run a headless PCAP simulation with trace export/assertion
+./proxyctl run chains/example_socket_chain.toml -p debug --backend sim --pcap pcaps/sample_orders.pcap
 ```
-Then navigate to `http://localhost:8090` to inspect packets, step execution, and observe branch decisions.
 
-### 2. Live Telemetry & Dashboard (`read_telemetry.py`)
-Runs an embedded UDP StatsD metrics receiver alongside a built-in HTTP server (`http.server` on default port `8126`) that serves the live dashboard and exposes JSON REST endpoints (`/api/metrics` and `/api/topology`):
+### 2. Live Telemetry Collector (`tools/telemetry/collector.py`)
+Runs an embedded UDP StatsD metrics receiver (port `8125`) alongside an HTTP API & dashboard (port `8126`):
 
 ```bash
-# Start telemetry collector and web server
-./scripts/read_telemetry.py --port 8125 --web-port 8126
+python3 tools/telemetry/collector.py --port 8125 --web-port 8126
 ```
-Open `http://localhost:8126` in your browser (or open `scripts/telemetry_dashboard.html`) to inspect live throughput charts, latency percentiles, and active pipeline topologies polled every second.
 
-### 3. Ingress Traffic Generator (`send_ingress.py`)
-Generates synthetic traffic or replays recorded PCAP captures to an ingress UDP or socket channel:
+### 3. UDP Throughput Injection (`proxyctl benchmark`) & Wiretap (`proxyctl inspect`)
+Injects rate-paced enveloped UDP traffic or snoops live `shm`/`file`/`sim` channels:
 
 ```bash
-# Replay captured traffic with rate limiting
-./scripts/send_ingress.py --pcap pcaps/sample_orders.pcap --host 127.0.0.1 --port 9001 --rate 1000
+./proxyctl benchmark 127.0.0.1:9001 --rate 1000 --duration 5
+./proxyctl inspect chains/example_shm_chain.toml --channel orders
 ```
 
 ### 4. OCI Container Packaging (`build-oci.sh`)

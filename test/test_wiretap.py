@@ -117,7 +117,8 @@ class TestWiretap(unittest.TestCase):
             length = len(payload_data)
             struct.pack_into("<Q", mm, slot_offset, seq)
             struct.pack_into("<I", mm, slot_offset + 8, length)
-            mm[slot_offset + 12 : slot_offset + 12 + length] = payload_data
+            struct.pack_into("<I", mm, slot_offset + 12, 0)  # flags = FlagInline
+            mm[slot_offset + 16 : slot_offset + 16 + length] = payload_data
 
             # Increment writeIndex
             struct.pack_into("<Q", mm, 64, 1)

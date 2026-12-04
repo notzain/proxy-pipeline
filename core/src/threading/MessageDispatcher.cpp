@@ -56,10 +56,10 @@ ChannelPollOutcome pollChannelBatch(
     const auto& cause = result.unwrapErr().cause;
     if (cause.is<Common::Net::ReceiveClosed>()) {
         PROXY_LOG_ERROR("Input channel '{channel}' is closed", channel.name());
-    } else {
-        PROXY_LOG_ERROR("Input channel '{channel}' failed: {errorMessage}", channel.name(), cause.message());
+        return { receivedCount, false, false };
     }
-    return { receivedCount, false };
+    PROXY_LOG_ERROR("Input channel '{channel}' failed: {errorMessage}", channel.name(), cause.message());
+    return { receivedCount, false, true };
 }
 
 void dispatchFrames(

@@ -115,7 +115,7 @@ std::size_t IOutputChannel::sendBatch(Common::Compat::span<const MessageView> me
     // to hit the transport's vectorized sendBatch() (e.g. sendmmsg) without per-item packing.
     bool allHaveWireEnvelope = true;
     for (const auto& msg : messages) {
-        if (!msg.isEnveloped() || msg.token()) {
+        if (!msg.isEnveloped()) {
             allHaveWireEnvelope = false;
             break;
         }

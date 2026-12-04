@@ -146,12 +146,25 @@ void IngressFrame::settleBatch(
     std::size_t pooledCount = 0;
     Common::Memory::BufferPool* activePool = nullptr;
 
+    std::array<void*, ReleaseBatchCap> leasedContexts { };
+    std::array<Settlement, ReleaseBatchCap> leasedOutcomes { };
+    std::size_t leasedCount = 0;
+    const Lease::Ops* activeLeaseOps = nullptr;
+
     auto flushPooled = [&]() noexcept {
         if (pooledCount > 0 && activePool != nullptr) {
             activePool->releaseBatch(
                 Common::Compat::span<const std::uint32_t>(pooledIndices.data(), pooledCount));
             pooledCount = 0;
             activePool = nullptr;
+        }
+    };
+
+    auto flushLeased = [&]() noexcept {
+        if (leasedCount > 0 && activeLeaseOps != nullptr && activeLeaseOps->batchSettler != nullptr) {
+            activeLeaseOps->batchSettler(leasedContexts.data(), leasedOutcomes.data(), leasedCount);
+            leasedCount = 0;
+            activeLeaseOps = nullptr;
         }
     };
 
@@ -175,9 +188,25 @@ void IngressFrame::settleBatch(
             backing = std::monostate { };
             continue;
         }
+        if (auto leasedRef = backing.get<LeasedFrameBacking>()) {
+            const Lease::Ops* ops = nullptr;
+            void* ctx = nullptr;
+            if (leasedRef->get().lease.takeForBatchSettle(ops, ctx)) {
+                if (activeLeaseOps != nullptr && (activeLeaseOps != ops || leasedCount == ReleaseBatchCap)) {
+                    flushLeased();
+                }
+                activeLeaseOps = ops;
+                leasedContexts[leasedCount] = ctx;
+                leasedOutcomes[leasedCount] = outcomes[k];
+                ++leasedCount;
+                backing = std::monostate { };
+                continue;
+            }
+        }
         frames[idx].settle(outcomes[k]);
     }
     flushPooled();
+    flushLeased();
 }
 
 Common::Compat::span<const std::byte> IngressFrame::payload() const noexcept
