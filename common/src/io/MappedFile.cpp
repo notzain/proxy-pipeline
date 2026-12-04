@@ -52,7 +52,16 @@ std::optional<MappedFile> MappedFile::open(const std::string& path) noexcept
     }
 
     const auto size = static_cast<std::size_t>(st.st_size);
-    void* addr = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd.get(), 0);
+    return fromFd(fd.get(), size);
+}
+
+std::optional<MappedFile> MappedFile::fromFd(int fd, std::size_t size) noexcept
+{
+    if (fd < 0 || size == 0) {
+        return std::nullopt;
+    }
+
+    void* addr = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
     if (addr == MAP_FAILED) {
         return std::nullopt;
     }
