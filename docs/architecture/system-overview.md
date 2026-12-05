@@ -31,6 +31,7 @@ flowchart TB
         EXEC["ExecutionStrategy (Sequential, DedicatedThread, ThreadPool)"]
         CONF["Core::Config::Configuration (Value-Based Store, Ir::Value AST, Valid by Default)"]
         ENV["EnvelopeView, MessageView, & EnvelopeEncoder"]
+        IO_MAT["Core::Io (FileType, PayloadFile, PayloadFileMaterializer)"]
         MC["MetadataCatalog (Decentralized Protocol Reflection)"]
         STAT["MetricsRegistry & StatsDExporter"]
     end
@@ -42,13 +43,14 @@ flowchart TB
         B_UDS["backend-uds (Unix Domain Sockets)"]
         B_INP["backend-inproc (Lock-Free In-Memory Queues)"]
         B_SIM["backend-sim (Simulation & Step-wise Hold Sockets)"]
-        B_FILE["backend-file (Directory & File Queues)"]
+        B_FILE["backend-file (Directory, Batch, & Segmented Log Queues)"]
         B_VEND["backend-vendor (3rd-Party Transport SDK & Leased Views)"]
     end
 
     subgraph Foundation ["Common Foundation (common/*)"]
         COMPAT["Common::Compat (span, jthread, stop_token, latch, atomic_wait)"]
         MEM["BufferPool, NotNull, Borrow, SmallSpanBuffer, ByteView"]
+        HASH["Common::Hash (crc32)"]
         QUEUES["Lock-Free ConcurrentQueue & BlockingConcurrentQueue"]
     end
 

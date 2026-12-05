@@ -8,6 +8,7 @@ import struct
 import tempfile
 import time
 import unittest
+import zlib
 
 from tools.proxy_runner.wiretap import (
     ChannelWiretapManager,
@@ -95,6 +96,48 @@ class TestWiretap(unittest.TestCase):
             self.assertFalse(msgs[1]["is_envelope"])
             self.assertEqual(msgs[1]["payload_text"], "raw-frame-two")
 
+    def test_file_wiretap_pxlg_log_tailing_and_seal(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ch_dir = Path(tmpdir) / "log_orders"
+            ch_dir.mkdir()
+            (ch_dir / "cursors").mkdir()
+            (ch_dir / "cursors" / "consumer_a.cur").write_bytes(b"PXCR" + b"\x00" * 24)
+
+            wiretap = FileWiretap(ch_dir)
+            seg_path = ch_dir / "log_0000000000000001.seg"
+
+            def pack_record(payload: bytes) -> bytes:
+                return struct.pack("<II", len(payload), zlib.crc32(payload) & 0xFFFFFFFF) + payload
+
+            f1 = pack_envelope(b"log-one", version=1, protocol=1, timestamp_ns=100)
+            seg_path.write_bytes(b"PXLG" + struct.pack("<II", 1, 0) + pack_record(f1))
+
+            msgs1 = wiretap.read_available()
+            self.assertEqual(len(msgs1), 1)
+            self.assertTrue(msgs1[0]["is_envelope"])
+            self.assertEqual(msgs1[0]["payload_text"], "log-one")
+            self.assertEqual(msgs1[0]["transport"]["magic"], "PXLG")
+            self.assertEqual(msgs1[0]["transport"]["offset"], 12)
+            self.assertEqual(msgs1[0]["transport"]["segment"], "log_0000000000000001.seg")
+            self.assertTrue(msgs1[0]["transport"]["crc32"].startswith("0x"))
+            self.assertEqual(wiretap.read_available(), [])
+
+            # Append a second record + seal sentinel to the same segment; wiretap must tail it.
+            with open(seg_path, "ab") as fh:
+                fh.write(pack_record(b"log-two"))
+                fh.write(struct.pack("<II", 0xFFFFFFFF, 0))
+
+            msgs2 = wiretap.read_available()
+            self.assertEqual(len(msgs2), 1)
+            self.assertEqual(msgs2[0]["payload_text"], "log-two")
+            self.assertIn(seg_path, wiretap.seen_files)
+
+            # Wiretap must never create cursor files in cursors/.
+            self.assertEqual(
+                [p.name for p in (ch_dir / "cursors").iterdir()],
+                ["consumer_a.cur"],
+            )
+
     def test_shm_wiretap_non_destructive(self):
         with tempfile.NamedTemporaryFile(delete=False) as f:
             shm_path = Path(f.name)
@@ -149,6 +192,48 @@ class TestWiretap(unittest.TestCase):
             # Ensure readIndex was NOT modified by snooper (non-destructive)
             read_idx = struct.unpack_from("<Q", mm, 72)[0]
             self.assertEqual(read_idx, 0)
+
+            snooper.close()
+            mm.close()
+            os.close(fd)
+        finally:
+            if shm_path.exists():
+                shm_path.unlink()
+
+    def test_shm_wiretap_v6_with_slab_tail(self):
+        with tempfile.NamedTemporaryFile(delete=False) as f:
+            shm_path = Path(f.name)
+
+        try:
+            capacity = 4
+            slot_size = 2048
+            slot_payload = 1976
+            header_size = 512
+            slab_tail = 4096  # Simulates slab allocator metadata + blocks after slots
+            total_size = header_size + (capacity * slot_size) + slab_tail
+
+            with open(shm_path, "wb") as f:
+                f.write(b"\x00" * total_size)
+
+            fd = os.open(str(shm_path), os.O_RDWR)
+            mm = mmap.mmap(fd, 0, access=mmap.ACCESS_WRITE)
+
+            struct.pack_into("<IIII", mm, 0, 0x50525859, 6, capacity, slot_payload)
+            struct.pack_into("<Q", mm, 64, 1)  # writeIndex = 1
+            payload_data = b"SHM v6 Payload"
+            struct.pack_into("<QII", mm, header_size, 1, len(payload_data), 0)
+            mm[header_size + 16 : header_size + 16 + len(payload_data)] = payload_data
+
+            snooper = ShmWiretap(shm_path, from_beginning=True)
+            self.assertTrue(snooper.open())
+            self.assertEqual(snooper.header_size, 512)
+            msgs = snooper.read_available()
+            self.assertEqual(len(msgs), 1)
+            self.assertEqual(msgs[0]["payload_text"], "SHM v6 Payload")
+            self.assertEqual(msgs[0]["transport"]["backend"], "shm")
+            self.assertEqual(msgs[0]["transport"]["version"], 6)
+            self.assertEqual(msgs[0]["transport"]["storage"], "inline")
+            self.assertEqual(msgs[0]["transport"]["slot_index"], 0)
 
             snooper.close()
             mm.close()

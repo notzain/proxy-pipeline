@@ -472,3 +472,248 @@ TEST_CASE("FileBackend: performance benchmark", "[.benchmark][file]")
                   << "avg=" << avgUs << "us, p50=" << p50Us << "us, p95=" << p95Us << "us\n";
     }
 }
+
+TEST_CASE("FileBackend Log mode: append, roll segments, ack, and reclaim", "[backend][file][log]")
+{
+    TempDirGuard guard("proxy_test_file_log_roll");
+    auto pool = std::make_shared<Common::Memory::BufferPool>();
+
+    Proxy::Backend::File::FileLogOptions writerOpts;
+    writerOpts.maxSegmentBytes = 96; // Force frequent rolling across small messages.
+    Proxy::Backend::File::FileOutputChannel output(
+        "out", guard.dir, Proxy::Backend::File::FileTransportMode::Log, writerOpts);
+
+    Proxy::Backend::File::FileLogOptions readerOpts;
+    readerOpts.consumerId = "consumer_a";
+    Proxy::Backend::File::FileInputChannel input(
+        "in", guard.dir, pool, Proxy::Backend::File::FileTransportMode::Log, readerOpts);
+
+    constexpr std::size_t kTotal = 12;
+    for (std::size_t i = 0; i < kTotal; ++i) {
+        const std::string payload = "log-msg-" + std::to_string(i) + "-padding-bytes";
+        REQUIRE(output.send(Common::Compat::span<const std::byte>(
+            reinterpret_cast<const std::byte*>(payload.data()), payload.size())));
+    }
+
+    // Multiple rolled segments should exist before consumption.
+    REQUIRE(countRegularFiles(guard.dir) >= 2);
+
+    std::vector<std::string> received;
+    std::array<Backend::IngressFrame, 4> frames;
+    while (received.size() < kTotal) {
+        auto res = input.receiveBatch(frames, std::chrono::milliseconds(100));
+        REQUIRE(res.isOk());
+        const std::size_t n = res.unwrap();
+        for (std::size_t i = 0; i < n; ++i) {
+            received.emplace_back(
+                reinterpret_cast<const char*>(frames[i].payload().data()), frames[i].size());
+            frames[i].ack();
+        }
+    }
+
+    REQUIRE(received.size() == kTotal);
+    for (std::size_t i = 0; i < kTotal; ++i) {
+        REQUIRE(received[i] == "log-msg-" + std::to_string(i) + "-padding-bytes");
+    }
+
+    // Trigger one more poll so reader sees the trailing seal marker if the last segment was sealed.
+    auto tailRes = input.receiveBatch(frames, std::chrono::milliseconds(20));
+    REQUIRE_FALSE(tailRes.isOk());
+
+    // All sealed segments should have been reclaimed, leaving at most 1 active unsealed segment.
+    REQUIRE(countRegularFiles(guard.dir) <= 1);
+}
+
+TEST_CASE("FileBackend Log mode: crash recovery resumes from persisted consumer cursor", "[backend][file][log]")
+{
+    TempDirGuard guard("proxy_test_file_log_recovery");
+    auto pool = std::make_shared<Common::Memory::BufferPool>();
+
+    Proxy::Backend::File::FileLogOptions writerOpts;
+    writerOpts.maxSegmentBytes = 128;
+    Proxy::Backend::File::FileOutputChannel output(
+        "out", guard.dir, Proxy::Backend::File::FileTransportMode::Log, writerOpts);
+
+    for (std::size_t i = 0; i < 6; ++i) {
+        const std::string msg = "persist-" + std::to_string(i);
+        REQUIRE(output.send(Common::Compat::span<const std::byte>(
+            reinterpret_cast<const std::byte*>(msg.data()), msg.size())));
+    }
+
+    // First consumer session: read & ack only the first 3 messages, then "crash" (destroy channel).
+    {
+        Proxy::Backend::File::FileLogOptions readerOpts;
+        readerOpts.consumerId = "worker_1";
+        Proxy::Backend::File::FileInputChannel input(
+            "in", guard.dir, pool, Proxy::Backend::File::FileTransportMode::Log, readerOpts);
+
+        std::array<Backend::IngressFrame, 3> frames;
+        auto res = input.receiveBatch(frames, std::chrono::milliseconds(100));
+        REQUIRE(res.isOk());
+        REQUIRE(res.unwrap() == 3);
+        for (std::size_t i = 0; i < 3; ++i) {
+            REQUIRE(std::string(reinterpret_cast<const char*>(frames[i].payload().data()), frames[i].size())
+                == "persist-" + std::to_string(i));
+            frames[i].ack();
+        }
+    }
+
+    // Rebooted consumer with the same consumerId must resume at message 3 (no duplicates).
+    {
+        Proxy::Backend::File::FileLogOptions readerOpts;
+        readerOpts.consumerId = "worker_1";
+        Proxy::Backend::File::FileInputChannel input(
+            "in", guard.dir, pool, Proxy::Backend::File::FileTransportMode::Log, readerOpts);
+
+        std::vector<std::string> remaining;
+        std::array<Backend::IngressFrame, 8> frames;
+        while (remaining.size() < 3) {
+            auto res = input.receiveBatch(frames, std::chrono::milliseconds(100));
+            REQUIRE(res.isOk());
+            for (std::size_t i = 0; i < res.unwrap(); ++i) {
+                remaining.emplace_back(
+                    reinterpret_cast<const char*>(frames[i].payload().data()), frames[i].size());
+                frames[i].ack();
+            }
+        }
+        REQUIRE(remaining == std::vector<std::string> { "persist-3", "persist-4", "persist-5" });
+    }
+}
+
+TEST_CASE("FileBackend Log mode: unsettled release redelivers record", "[backend][file][log]")
+{
+    TempDirGuard guard("proxy_test_file_log_release");
+    auto pool = std::make_shared<Common::Memory::BufferPool>();
+
+    Proxy::Backend::File::FileOutputChannel output(
+        "out", guard.dir, Proxy::Backend::File::FileTransportMode::Log);
+    Proxy::Backend::File::FileInputChannel input(
+        "in", guard.dir, pool, Proxy::Backend::File::FileTransportMode::Log);
+
+    const std::string msg = "redeliver-log-record";
+    REQUIRE(output.send(Common::Compat::span<const std::byte>(
+        reinterpret_cast<const std::byte*>(msg.data()), msg.size())));
+
+    {
+        std::array<Backend::IngressFrame, 2> frames;
+        auto res = input.receiveBatch(frames, std::chrono::milliseconds(100));
+        REQUIRE(res.isOk());
+        REQUIRE(res.unwrap() == 1);
+        // Destroyed without ack -> settles with Release.
+    }
+
+    std::array<Backend::IngressFrame, 2> retryFrames;
+    auto retryRes = input.receiveBatch(retryFrames, std::chrono::milliseconds(100));
+    REQUIRE(retryRes.isOk());
+    REQUIRE(retryRes.unwrap() == 1);
+    REQUIRE(std::string(reinterpret_cast<const char*>(retryFrames[0].payload().data()), retryFrames[0].size()) == msg);
+    retryFrames[0].ack();
+}
+
+TEST_CASE("FileBackend Log mode: multi-consumer reclamation waits for slowest consumer", "[backend][file][log]")
+{
+    TempDirGuard guard("proxy_test_file_log_multi_consumer");
+    auto pool = std::make_shared<Common::Memory::BufferPool>();
+
+    Proxy::Backend::File::FileLogOptions writerOpts;
+    writerOpts.maxSegmentBytes = 64;
+    Proxy::Backend::File::FileOutputChannel output(
+        "out", guard.dir, Proxy::Backend::File::FileTransportMode::Log, writerOpts);
+
+    Proxy::Backend::File::FileLogOptions optsA;
+    optsA.consumerId = "fast_consumer";
+    Proxy::Backend::File::FileInputChannel consumerA(
+        "in_a", guard.dir, pool, Proxy::Backend::File::FileTransportMode::Log, optsA);
+
+    Proxy::Backend::File::FileLogOptions optsB;
+    optsB.consumerId = "slow_consumer";
+    Proxy::Backend::File::FileInputChannel consumerB(
+        "in_b", guard.dir, pool, Proxy::Backend::File::FileTransportMode::Log, optsB);
+
+    // Write enough messages to span at least 2 segments.
+    for (std::size_t i = 0; i < 6; ++i) {
+        const std::string msg = "multi-msg-payload-" + std::to_string(i);
+        REQUIRE(output.send(Common::Compat::span<const std::byte>(
+            reinterpret_cast<const std::byte*>(msg.data()), msg.size())));
+    }
+    const std::size_t initialSegments = countRegularFiles(guard.dir);
+    REQUIRE(initialSegments >= 2);
+
+    // Slow consumer reads & acks just 1 message so its cursor is registered on segment 1.
+    std::array<Backend::IngressFrame, 8> frames;
+    {
+        auto res = consumerB.receiveBatch(Common::Compat::span<Backend::IngressFrame>(frames.data(), 1),
+            std::chrono::milliseconds(100));
+        REQUIRE(res.isOk());
+        REQUIRE(res.unwrap() == 1);
+        frames[0].ack();
+    }
+
+    // Fast consumer drains all 6 messages across all segments.
+    std::size_t fastCount = 0;
+    while (fastCount < 6) {
+        auto res = consumerA.receiveBatch(frames, std::chrono::milliseconds(100));
+        REQUIRE(res.isOk());
+        for (std::size_t i = 0; i < res.unwrap(); ++i) {
+            frames[i].ack();
+            ++fastCount;
+        }
+    }
+
+    // Segment 1 must NOT be deleted yet because slow_consumer is still on segment 1.
+    REQUIRE(countRegularFiles(guard.dir) == initialSegments);
+
+    // Now slow_consumer catches up on the remaining 5 messages.
+    std::size_t slowCount = 1;
+    while (slowCount < 6) {
+        auto res = consumerB.receiveBatch(frames, std::chrono::milliseconds(100));
+        REQUIRE(res.isOk());
+        for (std::size_t i = 0; i < res.unwrap(); ++i) {
+            frames[i].ack();
+            ++slowCount;
+        }
+    }
+    (void)consumerB.receiveBatch(frames, std::chrono::milliseconds(20));
+
+    // Once both consumers have moved past the sealed segments, older segments are reclaimed.
+    REQUIRE(countRegularFiles(guard.dir) < initialSegments);
+}
+
+TEST_CASE("FileBackend Log mode: oversized record (> 256 KiB) uses zero-copy mmap", "[backend][file][log]")
+{
+    TempDirGuard guard("proxy_test_file_log_oversized_mmap");
+    auto pool = std::make_shared<Common::Memory::BufferPool>();
+
+    Proxy::Backend::File::FileLogOptions writerOpts;
+    writerOpts.maxSegmentBytes = 128ULL * 1024ULL;
+    Proxy::Backend::File::FileOutputChannel output(
+        "out", guard.dir, Proxy::Backend::File::FileTransportMode::Log, writerOpts);
+
+    Proxy::Backend::File::FileLogOptions readerOpts;
+    readerOpts.consumerId = "mmap_reader";
+    Proxy::Backend::File::FileInputChannel input(
+        "in", guard.dir, pool, Proxy::Backend::File::FileTransportMode::Log, readerOpts);
+
+    constexpr std::size_t kLargeSize = 512ULL * 1024ULL;
+    std::vector<std::byte> payload(kLargeSize);
+    for (std::size_t i = 0; i < kLargeSize; ++i) {
+        payload[i] = static_cast<std::byte>((i * 31u + 7u) & 0xFFu);
+    }
+
+    REQUIRE(output.send(Common::Compat::span<const std::byte>(payload.data(), payload.size())));
+
+    std::array<Backend::IngressFrame, 4> frames;
+    auto res = input.receiveBatch(frames, std::chrono::milliseconds(100));
+    REQUIRE(res.isOk());
+    REQUIRE(res.unwrap() == 1);
+    REQUIRE(frames[0].size() == kLargeSize);
+    const auto leased = frames[0].backing().get<Backend::LeasedFrameBacking>();
+    REQUIRE(leased.has_value());
+    REQUIRE(leased->get().lease.describeBacking() == "file:log-mmap");
+    REQUIRE(std::equal(payload.begin(), payload.end(), frames[0].payload().begin()));
+    frames[0].ack();
+
+    // Poll once to consume the trailing seal marker and reclaim the oversized segment.
+    (void)input.receiveBatch(frames, std::chrono::milliseconds(20));
+    REQUIRE(countRegularFiles(guard.dir) == 0);
+}

@@ -1,4 +1,5 @@
 #include "backend/file/FileOutputChannel.hpp"
+#include "FileLogWriter.hpp"
 #include "FileSegmentFormat.hpp"
 #include "log/Log.hpp"
 #include <cerrno>
@@ -60,7 +61,11 @@ namespace {
 
 } // namespace
 
-FileOutputChannel::FileOutputChannel(std::string name, std::filesystem::path outputDir, FileTransportMode mode)
+FileOutputChannel::FileOutputChannel(
+    std::string name,
+    std::filesystem::path outputDir,
+    FileTransportMode mode,
+    FileLogOptions logOptions)
     : ::Backend::IOutputChannel(std::move(name))
     , m_outputDir(std::move(outputDir))
     , m_mode(mode)
@@ -69,13 +74,32 @@ FileOutputChannel::FileOutputChannel(std::string name, std::filesystem::path out
     std::error_code ec;
     std::filesystem::create_directories(m_outputDir, ec);
     m_dirFd.reset(openDirectoryFd(m_outputDir));
+    if (m_mode == FileTransportMode::Log) {
+        m_logWriter = std::make_unique<FileLogWriter>(m_dirFd.get(), logOptions.maxSegmentBytes);
+    }
     PROXY_LOG_INFO("Configured output directory: '{directory}' (mode={mode})",
         m_outputDir.string(),
-        m_mode == FileTransportMode::Batch ? "batch" : "file");
+        toString(m_mode));
 }
+
+FileOutputChannel::~FileOutputChannel() = default;
 
 bool FileOutputChannel::send(Common::Compat::span<const std::byte> message)
 {
+    if (m_mode == FileTransportMode::Log) {
+        if (!m_logWriter) {
+            return false;
+        }
+        std::error_code ec;
+        if (!m_logWriter->append(message, ec)) {
+            PROXY_LOG_ERROR_EVERY(std::chrono::seconds(5),
+                "Failed to append log message in '{directory}': {errorMessage}",
+                m_outputDir.string(), ec.message());
+            return false;
+        }
+        return true;
+    }
+
     if (m_mode == FileTransportMode::Batch) {
         const Common::Compat::span<const std::byte> single[1] = { message };
         return sendBatch(Common::Compat::span<const Common::Compat::span<const std::byte>>(single, 1)) == 1;
@@ -152,6 +176,20 @@ std::size_t FileOutputChannel::sendBatch(
 {
     if (messages.empty()) {
         return 0;
+    }
+
+    if (m_mode == FileTransportMode::Log) {
+        if (!m_logWriter) {
+            return 0;
+        }
+        std::error_code ec;
+        const std::size_t sent = m_logWriter->appendBatch(messages, ec);
+        if (sent < messages.size() && ec) {
+            PROXY_LOG_ERROR_EVERY(std::chrono::seconds(5),
+                "Failed to append log batch in '{directory}': {errorMessage}",
+                m_outputDir.string(), ec.message());
+        }
+        return sent;
     }
 
     if (m_mode == FileTransportMode::File) {
