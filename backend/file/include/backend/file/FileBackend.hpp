@@ -32,20 +32,20 @@ public:
     /**
      * @brief Creates an input channel watching a directory configured for this channel.
      *
-     * Checks "channel.<name>.path", falling back to "file.path" or "/tmp/watch/<name>".
+     * Checks "channel.<name>.path", falling back to "file.path" or "/tmp/proxy_file_<name>".
      */
     std::unique_ptr<::Backend::IInputChannel> createInputChannel(std::string_view name, const ::Backend::IConfig& config) override;
 
     /**
      * @brief Creates an output channel writing files into a directory configured for this channel.
      *
-     * Checks "channel.<name>.path", falling back to "file.path" or "/tmp/watch/<name>".
+     * Checks "channel.<name>.path", falling back to "file.path" or "/tmp/proxy_file_<name>".
      */
     std::unique_ptr<::Backend::IOutputChannel> createOutputChannel(std::string_view name, const ::Backend::IConfig& config) override;
 
 private:
-    std::filesystem::path m_watchDirectory { "/tmp/watch" };
-    FileTransportMode m_defaultMode { FileTransportMode::File };
+    std::filesystem::path m_watchDirectory { "/tmp/proxy_file" };
+    FileTransportMode m_defaultMode { FileTransportMode::Log };
 };
 
 } // namespace Proxy::Backend::File

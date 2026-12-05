@@ -1,6 +1,7 @@
 #include "backend/file/FileInputChannel.hpp"
 #include "FileDirectoryWatcher.hpp"
 #include "FileInFlightRegistry.hpp"
+#include "FileLogReader.hpp"
 #include "FileSegmentFormat.hpp"
 #include "backend/memory/Lease.hpp"
 #include "backend/memory/Settlement.hpp"
@@ -215,7 +216,8 @@ FileInputChannel::FileInputChannel(
     std::string name,
     std::filesystem::path watchDir,
     std::shared_ptr<Common::Memory::BufferPool> pool,
-    FileTransportMode mode)
+    FileTransportMode mode,
+    FileLogOptions logOptions)
     : ::Backend::IInputChannel(std::move(name))
     , m_watchDir(std::move(watchDir))
     , m_mode(mode)
@@ -227,9 +229,15 @@ FileInputChannel::FileInputChannel(
     m_inFlight->dirFd.reset(openDirectoryFd(m_watchDir));
     m_inFlight->retryInstanceId = generateRetryInstanceId();
     m_watcher = std::make_unique<FileDirectoryWatcher>(m_watchDir);
+    if (m_mode == FileTransportMode::Log) {
+        const std::string_view consumerId = logOptions.consumerId.empty()
+            ? std::string_view(this->name())
+            : std::string_view(logOptions.consumerId);
+        m_logReader = std::make_unique<FileLogReader>(m_watchDir, consumerId);
+    }
     PROXY_LOG_INFO("Watching directory: '{directory}' (mode={mode})",
         m_watchDir.string(),
-        m_mode == FileTransportMode::Batch ? "batch" : "file");
+        toString(m_mode));
 }
 
 FileInputChannel::~FileInputChannel() = default;
@@ -298,6 +306,49 @@ bool FileInputChannel::scanDirectory(std::error_code& outError)
     return true;
 }
 
+FileInputChannel::BatchResult FileInputChannel::receiveLogBatch(
+    Common::Compat::span<::Backend::IngressFrame> frames,
+    Timeout timeout)
+{
+    if (!m_logReader) {
+        return BatchResult::err({ 0, Common::Net::ReceiveFailure { std::make_error_code(std::errc::invalid_argument) } });
+    }
+
+    const std::size_t poolBudget = m_poolWindow.prepare(frames.size());
+    if (poolBudget == 0) {
+        return BatchResult::err({ 0, Common::Net::ReceiveTimeout { } });
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (true) {
+        std::size_t poolUsed = 0;
+        std::error_code ec;
+        const std::size_t received = m_logReader->readBatch(frames, m_poolWindow, poolUsed, ec);
+        m_poolWindow.consumeFirst(poolUsed);
+        if (ec) {
+            return BatchResult::err({ received, Common::Net::ReceiveFailure { ec } });
+        }
+        if (received > 0) {
+            return BatchResult::ok(received);
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            break;
+        }
+
+        auto waitBudget = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now);
+        // Appends to an existing file don't always trigger directory-level events; cap wait while tailing.
+        if (m_logReader->isTailingActiveSegment() || m_logReader->hasInFlight()) {
+            waitBudget = std::min(waitBudget, std::chrono::nanoseconds(std::chrono::milliseconds(5)));
+        }
+        m_pendingFiles.clear();
+        m_watcher->waitForChange(waitBudget, m_pendingFiles);
+    }
+
+    return BatchResult::err({ 0, Common::Net::ReceiveTimeout { } });
+}
+
 FileInputChannel::BatchResult FileInputChannel::receiveBatch(
     Common::Compat::span<::Backend::IngressFrame> frames,
     Timeout timeout)
@@ -307,6 +358,10 @@ FileInputChannel::BatchResult FileInputChannel::receiveBatch(
     }
     for (auto& frame : frames) {
         frame.reset();
+    }
+
+    if (m_mode == FileTransportMode::Log) {
+        return receiveLogBatch(frames, timeout);
     }
 
     std::size_t received = 0;

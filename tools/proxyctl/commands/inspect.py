@@ -4,17 +4,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import mmap
-import os
 from pathlib import Path
-import select
-import socket
-import struct
 import sys
 import time
+from typing import Optional
 
-from ..core.envelope import DecodedEnvelope, unpack_envelope
+from ..core.envelope import unpack_envelope
 from ..core.ui import Colors, colorize, error, info, warn
+from proxy_runner.wiretap import FileWiretap, ShmWiretap
 
 
 def register_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -62,8 +59,16 @@ def _format_hex(data: bytes) -> str:
     return "\n".join(lines)
 
 
-def _print_message(msg_bytes: bytes, fmt: str, index: int) -> None:
+def _print_message(
+    msg_bytes: bytes,
+    fmt: str,
+    index: int,
+    transport: Optional[dict] = None,
+) -> None:
     print(colorize(f"--- [Message #{index} ({len(msg_bytes)} bytes)] ---", Colors.BOLD + Colors.CYAN))
+    if transport:
+        details = ", ".join(f"{k}={v}" for k, v in transport.items())
+        print(colorize(f"  Transport:   {details}", Colors.MAGENTA))
 
     if fmt == "raw":
         try:
@@ -168,11 +173,26 @@ def _resolve_chain_channels(chain_path: Path) -> list[tuple[str, str, str, str]]
         ch_def = channels_def.get(ch, {})
         target = ""
         if backend == "shm":
-            target = ch_def.get("path", f"/tmp/proxy_shm_{ch}.dat")
+            target = (
+                ch_def.get("path")
+                or global_cfg.get(f"channel.{ch}.path")
+                or global_cfg.get("shm.path")
+                or f"/tmp/proxy_shm_{ch}.dat"
+            )
         elif backend == "file":
-            target = ch_def.get("path", f"/tmp/proxy_file_{ch}")
+            target = (
+                ch_def.get("path")
+                or global_cfg.get(f"channel.{ch}.path")
+                or global_cfg.get("file.path")
+                or f"/tmp/proxy_file_{ch}"
+            )
         elif backend == "uds":
-            target = ch_def.get("path", f"/tmp/proxy_uds_{ch}.sock")
+            target = (
+                ch_def.get("path")
+                or global_cfg.get(f"channel.{ch}.path")
+                or global_cfg.get("uds.path")
+                or f"/tmp/proxy_uds_{ch}.sock"
+            )
         elif backend == "socket":
             port = ch_def.get("port") or global_cfg.get(f"channel.{ch}.port", 9001)
             host = ch_def.get("host") or global_cfg.get(f"channel.{ch}.host", "127.0.0.1")
@@ -333,32 +353,24 @@ def run_inspect(args: argparse.Namespace) -> int:
 
     elif backend == "file":
         path = Path(target)
-        if not path.exists():
-            error(f"Path does not exist: {path}")
-            return 1
-
-        info(f"Watching directory/file: {path}... (Ctrl+C to stop)")
-        seen_files: set[Path] = set()
-
         try:
+            if not path.exists():
+                info(f"Waiting for channel path to appear: {path}... (Ctrl+C to stop)")
+                while not path.exists():
+                    time.sleep(0.02)
+
+            info(f"Watching file channel: {path}... (Ctrl+C to stop)")
+            snooper = FileWiretap(path)
             while True:
-                if path.is_file():
-                    with open(path, "rb") as f:
-                        data = f.read()
+                batch_limit = (count - captured) if count else 50
+                messages = snooper.read_available(max_messages=batch_limit)
+                for msg in messages:
                     captured += 1
-                    _print_message(data, fmt, captured)
-                    break
-                elif path.is_dir():
-                    for f in sorted(path.glob("*")):
-                        if f.is_file() and f not in seen_files:
-                            seen_files.add(f)
-                            captured += 1
-                            with open(f, "rb") as fh:
-                                data = fh.read()
-                            _print_message(data, fmt, captured)
-                            if count and captured >= count:
-                                return 0
-                time.sleep(0.2)
+                    _print_message(bytes(msg["raw_bytes"]), fmt, captured, transport=msg.get("transport"))
+                    if count and captured >= count:
+                        return 0
+                if not messages:
+                    time.sleep(0.02)
         except KeyboardInterrupt:
             print()
             info(f"Stopped inspection. Captured {captured} message(s).")
@@ -366,75 +378,34 @@ def run_inspect(args: argparse.Namespace) -> int:
 
     elif backend == "shm":
         path = Path(target)
-        if not path.is_file():
-            error(f"Shared memory file does not exist: {path}")
-            return 1
-
+        waited = not path.is_file()
+        snooper = ShmWiretap(path, from_beginning=waited)
         try:
-            fd = os.open(str(path), os.O_RDONLY)
-            mm = mmap.mmap(fd, 0, access=mmap.ACCESS_READ)
-        except Exception as ex:
-            error(f"Failed to open shared memory file '{path}': {ex}")
-            return 1
-
-        try:
-            if mm.size() < 64:
-                error(f"Shared memory file '{path}' is too small to contain a valid header.")
-                return 1
-
-            magic, version, capacity, slot_payload_size = struct.unpack_from("<IIII", mm, 0)
-            if magic != 0x50525859:  # 'PRXY'
-                error(f"Invalid shared memory magic in '{path}': expected 0x50525859, found 0x{magic:08X}")
-                return 1
-
-            slot_size = 2048
-            header_size = mm.size() - (capacity * slot_size)
-            if header_size <= 0:
-                header_size = 576
-
-            # Start snooping from the current writeIndex
-            current_write_idx = struct.unpack_from("<Q", mm, 64)[0]
-            read_pos = current_write_idx
-
-            info(
-                f"Snooping shared memory ring buffer at {path} [capacity: {capacity}, writeIndex: {read_pos}]... (Ctrl+C to stop)"
-            )
-
-            mask = capacity - 1
-            while True:
-                write_idx = struct.unpack_from("<Q", mm, 64)[0]
-                if read_pos < write_idx:
-                    # Catch up if producer has lapped us
-                    if write_idx - read_pos > capacity:
-                        read_pos = write_idx - capacity
-
-                    while read_pos < write_idx:
-                        slot_offset = header_size + ((read_pos & mask) * slot_size)
-                        seq = struct.unpack_from("<Q", mm, slot_offset)[0]
-                        diff = seq - (read_pos + 1)
-                        if diff >= 0:
-                            # Slot write committed
-                            length = struct.unpack_from("<I", mm, slot_offset + 8)[0]
-                            if length <= slot_payload_size:
-                                payload = bytes(mm[slot_offset + 16 : slot_offset + 16 + length])
-                                captured += 1
-                                _print_message(payload, fmt, captured)
-                                if count and captured >= count:
-                                    return 0
-                        read_pos += 1
-                else:
+            if not snooper.open():
+                info(f"Waiting for shared memory file to appear: {path}... (Ctrl+C to stop)")
+                snooper.from_beginning = True
+                while not snooper.open():
                     time.sleep(0.01)
 
+            info(
+                f"Snooping shared memory ring buffer at {path} [capacity: {snooper.capacity}, readPos: {snooper.read_pos}]... (Ctrl+C to stop)"
+            )
+            while True:
+                batch_limit = (count - captured) if count else 50
+                messages = snooper.read_available(max_messages=batch_limit)
+                for msg in messages:
+                    captured += 1
+                    _print_message(bytes(msg["raw_bytes"]), fmt, captured, transport=msg.get("transport"))
+                    if count and captured >= count:
+                        return 0
+                if not messages:
+                    time.sleep(0.01)
         except KeyboardInterrupt:
             print()
             info(f"Stopped inspection. Captured {captured} message(s).")
             return 0
         finally:
-            try:
-                mm.close()
-                os.close(fd)
-            except Exception:
-                pass
+            snooper.close()
         return 0
 
     else:
